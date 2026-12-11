@@ -1,0 +1,48 @@
+# humanoid_control: ROS-free centroidal MPC + whole-body control for the Unitree G1 (23-DoF).
+# Build-time dependencies come from the uv environment (.venv, see pyproject.toml / uv.lock)
+# and from pinned FetchContent sources (cmake/Dependencies.cmake). No Python at runtime.
+cmake_minimum_required(VERSION 3.28)
+project(humanoid_control VERSION 0.0.1 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)            # C++17: Jetson toolchain (nvcc 11.4 / gcc 9) compatibility
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(HC_BUILD_TESTS "Build unit and smoke tests" ON)
+option(HC_BUILD_BENCHMARKS "Build microbenchmarks" ON)
+option(HC_WITH_MUJOCO "Build MuJoCo-dependent components (simulation only)" ON)
+option(HC_WITH_CUDA "Build optional CUDA components" OFF)
+
+# NOTE: no -march=native. libpinocchio is a prebuilt wheel compiled for the baseline ISA; Eigen
+# fixed-size members in pinocchio::Model/Data change alignment with vectorization flags, so mixing
+# flags across the library boundary would be an ODR/ABI violation. See docs/DECISIONS.md (D-007).
+
+include(cmake/Dependencies.cmake)
+
+# pinocchio::pinocchio propagates OpenMP::OpenMP_CXX (-fopenmp) to consumers. With _OPENMP defined,
+# Eigen silently parallelizes large dynamic-size products with OpenMP threads, which is unacceptable
+# for real-time threads (hidden thread pools, scheduler-dependent latency) and made a pinned M0
+# benchmark ~1000x slower. The prebuilt Pinocchio/coal libraries import no OpenMP symbols, so
+# disabling Eigen's parallelization in our translation units is sufficient. See D-008.
+add_compile_definitions(EIGEN_DONT_PARALLELIZE)
+
+# Warning set applied to our own targets only (never to third-party code).
+add_library(hc_warnings INTERFACE)
+target_compile_options(hc_warnings INTERFACE
+  $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wconversion -Wno-sign-conversion>)
+
+set(HC_ROBOTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/robots")
+
+if(HC_WITH_CUDA)
+  include(cmake/Cuda.cmake)
+endif()
+
+if(HC_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+
+if(HC_BUILD_BENCHMARKS)
+  add_subdirectory(bench)
+endif()

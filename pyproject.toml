@@ -1,0 +1,32 @@
+# Build-time dependency pins for the C++ framework (no Python at runtime).
+# `uv sync --locked` reproduces the toolchain and C++ libraries shipped as cmeel wheels.
+[project]
+name = "humanoid-control-build-env"
+version = "0.0.0"
+description = "Pinned build-time dependencies for the humanoid_control C++ framework"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "cmake==4.5.1",
+    "ninja==1.13.2",
+    "libpinocchio==4.1.0",
+    "proxsuite==0.8.4",
+    # Eigen is not bundled with libpinocchio; cmeel builds of libcoal/libpinocchio 4.1.0 used cmeel-eigen 3.4.1.
+    "cmeel-eigen==3.4.1",
+    # Required by pinocchioConfig.cmake (find_dependency) but only in cmeel-urdfdom[build]; version matches
+    # PINOCCHIO_URDFDOM_HEADERS_*_VERSION=3.0.0 recorded in the exported targets.
+    "cmeel-urdfdom-headers==3.0.0",
+    # Header-only; required by proxsuiteConfig.cmake (find_dependency) but only in proxsuite[build].
+    "cmeel-cereal==1.3.2",
+]
+
+[tool.uv]
+package = false
+# Lock for the two platforms we build on: dev laptop (x86_64) and the G1 Jetson (aarch64).
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]

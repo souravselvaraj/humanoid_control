@@ -1,0 +1,18 @@
+# Build outputs and environments (never committed)
+/build/
+/.venv/
+/_deps/
+*.o
+*.a
+*.so
+*.so.*
+compile_commands.json
+# Benchmark/log outputs are summarized in docs/BENCHMARKS.md; raw files stay local
+/logs/
+/bench_results/
+# Local toolchains fetched by scripts (e.g. CUDA redistributables)
+/.toolchains/
+# Editors
+.vscode/
+.idea/
+*.swp
