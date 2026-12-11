@@ -18,3 +18,18 @@ if(HC_WITH_MUJOCO)
   target_link_libraries(test_smoke_mujoco PRIVATE mujoco::mujoco)
   target_compile_definitions(test_smoke_mujoco PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
 endif()
+
+# M1: optimal-control layer.
+add_library(hc_test_support STATIC support/dense_qp.cpp support/random_ocp_qp.cpp)
+target_include_directories(hc_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hc_test_support PUBLIC hc_ocp Eigen3::Eigen PRIVATE hc_warnings)
+
+hc_add_test(test_ocp_qp_hpipm ocp/test_ocp_qp_hpipm.cpp)
+target_link_libraries(test_ocp_qp_hpipm PRIVATE hc_qp_hpipm hc_test_support proxsuite::proxsuite)
+
+hc_add_test(test_qp_failure_paths ocp/test_qp_failure_paths.cpp)
+target_link_libraries(test_qp_failure_paths PRIVATE hc_qp_hpipm hc_test_support)
+
+# Interposes malloc: only in this executable (incompatible with sanitizer builds).
+hc_add_test(test_qp_allocation ocp/test_qp_allocation.cpp support/malloc_counter.cpp)
+target_link_libraries(test_qp_allocation PRIVATE hc_qp_hpipm hc_test_support)

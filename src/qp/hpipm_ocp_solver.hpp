@@ -1,0 +1,82 @@
+// HPIPM (interior point, Riccati-based, BLASFEO) backend for ocp::OcpQp.
+//
+// - All HPIPM memory is allocated in the constructor; solve() does not allocate.
+// - x0 is eliminated (HPIPM nx[0] = 0), see docs/MATHEMATICS.md §3.
+// - Inputs are validated before HPIPM is called (sizes, finiteness, masks, bound ordering).
+// - The returned status reports what HPIPM did. Whether a solution is acceptable is decided by the
+//   caller with the independent ocp::KktChecker; a returned vector is never valid by itself.
+#pragma once
+
+#include "ocp/ocp_qp.hpp"
+
+#include <memory>
+#include <vector>
+
+namespace hc::qp {
+
+enum class HpipmMode { SpeedAbs, Speed, Balance, Robust };
+
+// None: cold start. Primal: HPIPM warm_start = 1 (uses u, x). PrimalDual: warm_start = 2 (uses u, x,
+// pi, lambda and the constraint slacks t, which this wrapper recomputes from the primal guess).
+enum class WarmStart { None, Primal, PrimalDual };
+
+// Per-solve options. The mode and the iteration cap are construction-time parameters because they
+// change HPIPM's workspace layout (Riccati variant, LQ factorization, statistics storage).
+struct HpipmSettings {
+  int iter_max = 50;  // must be <= the solver's iteration cap
+  double tol_stat = 1e-8;
+  double tol_eq = 1e-8;
+  double tol_ineq = 1e-8;
+  double tol_comp = 1e-8;
+  WarmStart warm_start = WarmStart::None;
+  double mu0 = 0.0;        // <= 0: HPIPM mode default
+  double reg_prim = -1.0;  // < 0: HPIPM mode default
+};
+
+enum class QpStatus {
+  Success,               // HPIPM converged to its tolerances (still check with KktChecker)
+  MaxIterations,         // iteration limit reached: not converged
+  MinStep,               // step length below minimum: not converged (typical for infeasible problems)
+  NaNSolution,           // NaN detected inside HPIPM
+  InconsistentEquality,  // HPIPM INCONS_EQ
+  InvalidInput,          // non-finite data, mask not in {0,1}, or active lb > ub; HPIPM not called
+  DimensionMismatch,     // problem data does not match the solver dimensions; HPIPM not called
+};
+
+const char* toString(QpStatus status);
+
+struct QpSolveInfo {
+  QpStatus status = QpStatus::InvalidInput;
+  int iterations = 0;
+  // Residuals as reported by HPIPM (for diagnostics only; acceptance uses KktChecker).
+  double res_stat = 0.0, res_eq = 0.0, res_ineq = 0.0, res_comp = 0.0;
+  double pack_us = 0.0, solve_us = 0.0, unpack_us = 0.0;
+};
+
+class HpipmOcpSolver {
+ public:
+  explicit HpipmOcpSolver(const std::vector<ocp::StageDims>& dims, HpipmMode mode = HpipmMode::Balance,
+                          int iteration_cap = 100);
+  ~HpipmOcpSolver();
+  HpipmOcpSolver(const HpipmOcpSolver&) = delete;
+  HpipmOcpSolver& operator=(const HpipmOcpSolver&) = delete;
+
+  // Solves qp. `sol` is read as the warm start when settings.warm_start != None. Unless the status
+  // is InvalidInput or DimensionMismatch (HPIPM not called), `sol` is overwritten with HPIPM's final
+  // iterate, also when HPIPM did not converge: callers must check the status and the residuals.
+  QpSolveInfo solve(const ocp::OcpQp& qp, ocp::OcpQpSolution& sol, const HpipmSettings& settings);
+
+  // Riccati quantities of the last factorization, stage >= 1 (x0 is eliminated). K is nu x nx,
+  // P is nx x nx. Meaning: see docs/MATHEMATICS.md (feedback gains are not a constrained policy).
+  void riccatiGain(int stage, Eigen::MatrixXd& K) const;
+  void riccatiCostToGo(int stage, Eigen::MatrixXd& P) const;
+
+  HpipmMode mode() const;
+  int iterationCap() const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace hc::qp

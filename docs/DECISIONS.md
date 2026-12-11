@@ -133,3 +133,36 @@ The prebuilt libpinocchio, coal and parser libraries import no OpenMP symbols (c
 - apt install: needs sudo.
 - Full runfile: about 5 GB.
 - pip CUDA wheels: their split layout is fragile for CMake.
+
+## D-011 HPIPM configuration: BALANCE mode, tolerances 1e-8, equalities as masked lb = ub rows (2026-12-11, M1)
+
+**Evidence.** Measured on random feasible structured QPs, including the humanoid-shaped stage (nx = nu = 35, 32 one-sided cone rows, 12 stance equalities, contact schedule):
+- **SPEED:** fails with MinStep on every problem containing lb = ub equality rows (stationarity stuck at 0.1–2.8). It converges only when there are no equality rows.
+- **BALANCE / ROBUST:** converge at tolerance 1e-8 in 14–20 iterations.
+- **Tolerance 1e-10:** beyond attainable accuracy for lb = ub pairs, because both slacks go to zero. Each mode failed on at least one case, and the final iterate degraded (stationarity up to 2.4e2).
+
+**Decision.**
+- Mode BALANCE. All four tolerances (stat, eq, ineq, comp) default to 1e-8.
+- The mode and iteration cap are construction-time parameters, because they change the workspace layout.
+- Equalities are two-sided rows with masks, which allows mode changes without reallocation.
+- HPIPM's `reduce_eq_dof` was rejected: it eliminates equality-bounded variables by changing dimensions, so every contact-mode change would require a reallocation.
+- x0 is eliminated rather than fixed with lb = ub (MATHEMATICS.md §3).
+
+**Acceptance rule (everywhere).** HPIPM status Success **and** the independent `KktChecker` passes. A returned vector is never valid by itself: a MaxIterations iterate showed stationarity of 2.4e2.
+
+## D-012 Nearly dependent stage equalities: detect and mask before solving (2026-12-11, M1)
+
+**Evidence.** One stance equality row duplicated with 1e-8 noise (consistent right-hand side). HPIPM fails in **every mode**: MaxIterations or MinStep, with stationarity about 1e15. The multiplier split between the two near-identical rows is undetermined and diverges.
+
+This is the M7 risk: straight-knee stance rank loss and redundant contact rows.
+
+**Decision.** `ocp::maskDependentEqualityRows`:
+- runs a per-stage column-pivoted QR of the active equality rows [C D];
+- uses rank threshold |R_ii| ≤ 10⁻⁶ |R_00|;
+- deactivates the dependent rows through masks, with no dimension change.
+
+The dropped rows must be checked on the solution, because they are only redundant if consistent. In the test, exactly one row per stance stage is dropped, HPIPM converges, and the dropped rows hold to ≤ 1e-6.
+
+**Open** (M6/M7):
+- The routine currently allocates.
+- Its use inside the SQP loop and the threshold choice for real centroidal constraints are to be decided with actual Jacobians.

@@ -38,6 +38,8 @@ if(HC_WITH_CUDA)
   include(cmake/Cuda.cmake)
 endif()
 
+add_subdirectory(src)
+
 if(HC_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
