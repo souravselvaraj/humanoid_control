@@ -77,4 +77,4 @@ scripts/fetch_cuda_redist.sh   # laptop only, user space; then use the release-c
 - Small, logically scoped.
 - Never commit build outputs, `.venv/`, `.toolchains/`, `bench_results/`, meshes or other downloaded third-party files, or credentials.
 - Show the commit message in the session before committing.
-- Commit messages end with: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- **No `Co-Authored-By: Claude` (or any Claude attribution) trailer in commit messages** — owner's instruction (2026-12-11).

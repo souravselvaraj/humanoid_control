@@ -19,7 +19,7 @@ Only measured results are recorded here. Each entry states hardware state, softw
 **Method**
 - Each row is the per-call wall-clock latency of an individual call (`std::chrono::steady_clock`), not a batch average.
 - CPU: 2000 warm-up calls, then 20 000 samples.
-- GPU latencies include `cudaStreamSynchronize`, i.e. what a waiting host thread observes.
+- GPU latencies include `cudaStreamSynchronize`, i.e. what a waiting host thread observes. They were measured with the default device schedule flag (`cudaDeviceScheduleAuto`, which spin-waits for short waits) and an **unpinned** host thread. Blocking-sync scheduling or a pinned thread would change these numbers.
 - Binaries: `bench/bench_m0_cpu.cpp`, `bench/bench_m0_gpu.cu`.
 
 ### CPU: dense kernels at MPC block sizes (µs; GFLOP/s at the median)
@@ -74,7 +74,9 @@ Shared-memory right-looking Cholesky, one block per matrix, 128 threads:
 ### Interpretation
 These are preliminary microbenchmarks, not solver comparisons.
 
-- **Per-stage linearization is cheap on the CPU.** It takes about 10 µs per stage on one P-core, i.e. 0.25 ms for N = 25 and 0.5 ms for N = 50, before parallelization across stages. Moving it to the GPU (M10) would have to beat this end-to-end.
+- **The Pinocchio part of per-stage linearization is about 10 µs on one P-core.** That is about 0.25 ms for N = 25 and 0.5 ms for N = 50, before parallelization across stages.
+  - This is a **lower bound** on stage linearization. It excludes `dIntegrate`, the A_b solve, chain-rule assembly of A_k/B_k and the constraint Jacobians, which will run in baseline-ISA Eigen (D-007). The full figure is measured in M6.
+  - A GPU alternative (M10) has to beat the full figure end-to-end.
 - **Single-problem GPU latency is dominated by synchronization and sequential dependencies:**
   - A host-observed round trip costs ≥ 6 µs.
   - A *naive* per-matrix GPU Cholesky (n = 35, FP64) takes 39 µs, against 0.54 µs for BLASFEO on one core.

@@ -420,6 +420,8 @@ There is no upper/lower-body split. A single weighted QP; HQP only if a requirem
 - infeasibility handling;
 - allocation behavior.
 
+**Fairness caveat (recorded in M0).** ProxQP is header-only Eigen code. Under D-007 it is compiled for the baseline ISA (SSE2), whereas HPIPM-dense uses AVX2/FMA BLASFEO kernels. In M0, baseline-ISA Eigen GEMM reached about 22 GFLOP/s against 63–67 GFLOP/s for BLASFEO. The comparison must report this; any timing difference smaller than this ISA gap cannot be attributed to the algorithms.
+
 ### 6.8 Estimation
 **Initial estimator:** a linear contact-aided KF.
 - State: base p, v and stance-foot positions in W.
@@ -539,7 +541,7 @@ No fallback (zero torque, gravity compensation, joint hold, damping) is assumed 
 
 ## 10. Dependencies and reproducibility
 **`uv.lock` pins the build-time environment** for both x86_64 and aarch64:
-- CMake ≥ 3.24 and Ninja;
+- CMake ≥ 3.28 (pinned 4.5.1) and Ninja;
 - libpinocchio 4.1.0 and its cmeel dependencies;
 - Eigen, which must match the Eigen the wheel was built against (checked in M0);
 - ProxSuite.
@@ -663,7 +665,7 @@ A milestone does not advance with unresolved [C] or [S] failures.
 - [C] `uv sync --locked` and a clean CMake configure/build with pinned dependencies.
 - [C] Smoke tests pass:
   - Pinocchio loads G1 rev_1_0 (nq=30, nv=29, 23 actuated);
-  - MuJoCo loads and steps the mesh-free rev_1_0 MJCF (nq=30, nv=29, nu=23);
+  - MuJoCo loads and steps the rev_1_0 MJCF with the pinned meshes (nq=30, nv=29, nu=23; 47 mesh geoms, 20 of them collision geoms);
   - HPIPM solves a small OCP-QP that matches an independent dense KKT solve, with scale-aware tolerance;
   - ProxQP links and solves.
 - [M] CPU and GPU microbenchmarks, with hardware state recorded.
@@ -682,6 +684,15 @@ A milestone does not advance with unresolved [C] or [S] failures.
 - [C] Pinocchio vs MuJoCo agreement within justified scale-aware tolerances: kinematics, M, b, CoM, centroidal momentum. Every discrepancy is explained.
 - [C] Model-revision check.
 - [C] Configuration/velocity converter round trips.
+- [C] Validated and documented, model side (hardware side in M12/M13):
+  - joint names, slot mappings and joint directions;
+  - joint position offsets (zero conventions);
+  - torque signs;
+  - velocity conventions;
+  - IMU frames;
+  - inertial parameters and armature;
+  - actuator transmission assumptions (incl. ankle PR mode);
+  - contact geometry.
 
 **M3 — MuJoCo simulation runtime**
 - [C] Direct MuJoCo RobotIO.
@@ -748,7 +759,7 @@ A milestone does not advance with unresolved [C] or [S] failures.
 **M12 — SDK2 and hardware-equivalent simulation**
 - [C] SDK2 RobotIO.
 - [C] DDS compatibility.
-- [C] Maps and semantics.
+- [C] Maps and semantics: joint directions, position offsets, torque signs, velocity conventions, IMU frames, motor-command semantics (combined PD + feedforward), actuator limits, timestamps.
 - [C] Independent CRC test.
 - [C] Watchdogs.
 - [M] Latency.

@@ -66,7 +66,7 @@ Each entry records the decision, the evidence behind it, the rejected alternativ
 - Python is used only at configure time, to locate the cmeel prefix.
 
 **Findings while setting this up:**
-- **Eigen headers.** libpinocchio does not ship Eigen headers. Its cmeel build depends on an unpinned `cmeel-eigen`, which resolved to 3.4.1 (released 2025-10, before the 4.1.0 build). We pin `cmeel-eigen==3.4.1` so our code uses the same Eigen headers. CMake also requires the exact version.
+- **Eigen headers.** libpinocchio does not ship Eigen headers. Its cmeel build depends on an unpinned `cmeel-eigen`. *Inference, not verified:* that resolved to 3.4.1, the latest release at build time (3.4.1 was released 2025-10, libpinocchio 4.1.0 in 2026-07). We pin `cmeel-eigen==3.4.1` so our code uses the same Eigen headers. CMake also requires the exact version.
 - **Missing config dependencies.** `pinocchioConfig.cmake` needs `urdfdom_headers`, and `proxsuiteConfig.cmake` needs `cereal`. Both appear only in `[build]` extras, so they are pinned explicitly: `cmeel-urdfdom-headers==3.0.0`, which matches the `PINOCCHIO_URDFDOM_HEADERS_*_VERSION=3.0.0` recorded in the exported targets, and `cmeel-cereal==1.3.2`.
 - **ProxSuite component.** Only the scalar `proxsuite` component is requested. The vectorized components need simde, which is unused.
 
@@ -95,9 +95,13 @@ Each entry records the decision, the evidence behind it, the rejected alternativ
 
 **Decision.** All code is compiled for the baseline ISA.
 
+**Verified (M0):** `objdump -d` of the wheel's `libpinocchio_default.so` finds no AVX (`%ymm`) and no FMA instructions, so it is a baseline-ISA (SSE2) build.
+
 **Rationale.** `pinocchio::Model` and `Data` contain fixed-size Eigen members whose alignment and layout depend on vectorization flags. Compiling our code with AVX flags against a baseline-ISA libpinocchio would be an ODR/ABI violation.
 
 **Consequence**, measured in M0: Eigen dynamic-size GEMM reaches about 22 GFLOP/s, against 63–67 GFLOP/s for BLASFEO on the same core. Performance-critical dense linear algebra therefore goes through BLASFEO/HPIPM.
+
+This also biases the M4 WBC solver comparison: ProxQP is Eigen code at the baseline ISA, HPIPM-dense uses AVX2 BLASFEO (PLAN.md §6.7).
 
 **Revisit** if WBC (Eigen-heavy) timing is insufficient. The option then is to build Pinocchio from source with matching flags, a pinned source build.
 
