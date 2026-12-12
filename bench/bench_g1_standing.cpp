@@ -118,7 +118,7 @@ struct Out {
   bool usable = false;
   std::string status;
   int iterations = 0;
-  double us = 0.0;
+  double us = 0.0, stat = std::nan(""), primal = std::nan("");
   std::map<std::string, double> t;
 };
 
@@ -134,6 +134,8 @@ Out fromSqp(const ocp::SqpResult& r) {
   o.status = ocp::toString(r.status);
   o.iterations = r.iterations;
   o.us = r.time_total_us;
+  o.stat = r.residuals.stationarity;
+  o.primal = r.residuals.maxPrimal();
   const auto& t = r.timings;
   o.t = {{"eval", t.evaluate_derivatives + t.evaluate_values}, {"linearize", t.linearize}, {"project", t.qp_project + t.qp_recreate},
          {"hpipm", t.qp_solve}, {"pack+recover", t.qp_pack + t.qp_recover + t.qp_unpack}, {"checks", t.qp_check + t.residuals},
@@ -146,6 +148,8 @@ Out fromIpm(const ocp::IpmResult& r) {
   o.status = ocp::toString(r.status);
   o.iterations = r.iterations;
   o.us = r.time_total_us;
+  o.stat = r.residuals.stationarity;
+  o.primal = r.residuals.maxPrimal();
   const auto& t = r.timings;
   o.t = {{"eval", t.evaluate_derivatives + t.evaluate_values}, {"linearize", t.linearize}, {"condense", t.condense},
          {"project", t.qp_project}, {"hpipm", t.qp_solve}, {"pack+recover", t.qp_pack + t.qp_recover},
@@ -207,6 +211,7 @@ struct Gate {
   std::string reason;
   double cop_margin_mm = 1e9, friction_use = 0.0, cone_violation = 0.0, swing_wrench = 0.0;
   double sole_vel_lin = 0.0, sole_vel_ang = 0.0, joint_limit_violation = 0.0, joint_vel_violation = 0.0;
+  int unloaded_stance = 0;
 };
 
 void wrenchMetrics(const mpc::CentroidalOcp& ocp, int k, const VectorXd& u, Gate& g) {
@@ -223,8 +228,12 @@ void wrenchMetrics(const mpc::CentroidalOcp& ocp, int k, const VectorXd& u, Gate
     wl.tail<3>() = RA.transpose() * tq;
     g.cone_violation = std::max(g.cone_violation, (ocp.cone() * wl).maxCoeff());
     const double fz = wl(2);
-    g.friction_use = std::max(g.friction_use, fz > 0 ? wl.head<2>().norm() / (mu * fz) : 1e9);
-    const double copx = fz > 0 ? -wl(4) / fz : 1e9, copy = fz > 0 ? wl(3) / fz : 1e9;
+    if (fz <= 1e-9) {  // unloaded stance foot: no CoP; counted, friction ratio undefined
+      ++g.unloaded_stance;
+      continue;
+    }
+    g.friction_use = std::max(g.friction_use, wl.head<2>().norm() / (mu * fz));
+    const double copx = -wl(4) / fz, copy = wl(3) / fz;
     g.cop_margin_mm = std::min(g.cop_margin_mm, 1e3 * std::min(X - std::abs(copx), Y - std::abs(copy)));
   }
 }
@@ -295,6 +304,7 @@ struct RunResult {
   Defects def3, defN;
   double min_cop_margin = 1e9, max_friction = 0, max_drift_mm = 0, max_sole_vel_mms = 0, max_drift_after_td_mm = 0;
   double min_joint_margin = 1e9, max_com_dev_mm = 0;
+  int unloaded = 0;
 };
 
 RunResult closedLoop(const World& w, const Scenario& sc, const std::string& option, int budget, double o3_scale = 1.0) {
@@ -369,6 +379,7 @@ RunResult closedLoop(const World& w, const Scenario& sc, const std::string& opti
     Gate applied;
     wrenchMetrics(*ocp, 0, u_apply, applied);
     res.min_cop_margin = std::min(res.min_cop_margin, applied.cop_margin_mm);
+    res.unloaded += applied.unloaded_stance;
     res.max_friction = std::max(res.max_friction, applied.friction_use);
     // Plant: 10 substeps with u_apply held.
     for (int s = 0; s < 10; ++s) {
@@ -408,10 +419,10 @@ void printRun(const Scenario& sc, const std::string& name, const RunResult& r, c
   for (const auto& [k, v] : r.reject_reasons) rr += k + ":" + std::to_string(v) + " ";
   std::printf("  %-22s %-18s lat[med %7.0f p95 %7.0f p99 %7.0f max %7.0f] it %4.1f alloc %4.0f | rej %3d (trans %d) %s| "
               "defect h %.1e m/s pos %.2f mm ori %.2f mrad q %.2f mrad (stages 0-2: pos %.2f mm q %.2f mrad) | CoP margin min %.1f mm "
-              "friction max %.2f | drift max %.2f mm (after TD %.2f) sole vel max %.1f mm/s | q margin min %.3f rad | CoM dev vs ref %.1f mm\n",
+              "friction max %.2f unloaded-stance ticks %d | drift max %.2f mm (after TD %.2f) sole vel max %.1f mm/s | q margin min %.3f rad | CoM dev vs ref %.1f mm\n",
               sc.name.c_str(), name.c_str(), st.median_us, st.p95_us, st.p99_us, st.max_us, median(r.iters), maxOf(r.allocs),
               r.rejected, r.rejected_transition, rr.c_str(), r.defN.hlin, r.defN.pos_mm, r.defN.ori_mrad, r.defN.joint_mrad,
-              r.def3.pos_mm, r.def3.joint_mrad, r.min_cop_margin, r.max_friction, r.max_drift_mm, r.max_drift_after_td_mm,
+              r.def3.pos_mm, r.def3.joint_mrad, r.min_cop_margin, r.max_friction, r.unloaded, r.max_drift_mm, r.max_drift_after_td_mm,
               r.max_sole_vel_mms, r.min_joint_margin, dev);
   if (!r.lat_transition.empty()) {
     const auto tt = hc::bench::summarize(r.lat_transition);
@@ -466,10 +477,19 @@ void coldStart(const World& w) {
     std::vector<VectorXd> xs(kN + 1, w.x_stand), us(kN, w.u_ds);
     const Out r = c.solve(x, xs, us, option == "O2" ? 300 : 100);
     const Gate g = judge(*ocp, x, xs, us);
+    {  // diagnostic: stance rows of stage 0 at (x_init, u0) versus the judge's sole velocity
+      ocp::StageEvaluation e0;
+      e0.allocate(ocp->structure(0), 36, 35);
+      ocp->evaluate(0, x, us[0], false, e0);
+      const auto ss = ocp->soleState(x, us[0]);
+      std::printf("    diag: stance rows |g| %.2e (L) %.2e (R) | sole vel L %.3e R %.3e | xs0-x %.2e\n",
+                  e0.g.segment<6>(32).norm(), e0.g.segment<6>(38).norm(), ss.velocity[0].norm(), ss.velocity[1].norm(),
+                  (xs[0] - x).norm());
+    }
     const Defects d = planDefects(*ocp, xs, us, kN);
-    std::printf("  %-3s status %-15s it %3d time %8.1f ms | gate %s %s | defect h %.1e pos %.3f mm q %.3f mrad | CoP margin %.1f mm "
+    std::printf("  %-3s status %-15s it %3d time %8.1f ms (NLP stat %.1e primal %.1e) | gate %s %s | defect h %.1e pos %.3f mm q %.3f mrad | CoP margin %.1f mm "
                 "friction %.2f | cone viol %.2e\n",
-                option.c_str(), r.status.c_str(), r.iterations, r.us * 1e-3, g.pass ? "pass" : "FAIL", g.reason.c_str(), d.hlin,
+                option.c_str(), r.status.c_str(), r.iterations, r.us * 1e-3, r.stat, r.primal, g.pass ? "pass" : "FAIL", g.reason.c_str(), d.hlin,
                 d.pos_mm, d.joint_mrad, g.cop_margin_mm, g.friction_use, g.cone_violation);
   }
   std::fflush(stdout);

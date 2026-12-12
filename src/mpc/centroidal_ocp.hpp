@@ -59,7 +59,8 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   void setAnchor(model::Side side, const pinocchio::SE3& pose);
   const pinocchio::SE3& anchor(model::Side side) const;
   void setSwingReference(int k, model::Side side, double z_ref, double zdot_ref);
-  void setStateReference(const Eigen::VectorXd& x_ref);
+  void setStateReference(const Eigen::VectorXd& x_ref);           // all stages
+  void setStateReference(int k, const Eigen::VectorXd& x_ref);    // one stage
   void setInputReference(const Eigen::VectorXd& u_ref);           // all stages
   void setInputReference(int k, const Eigen::VectorXd& u_ref);    // one stage (mode-consistent references)
   const Eigen::VectorXd& inputReference(int k) const { return u_ref_[static_cast<std::size_t>(k)]; }
@@ -72,6 +73,15 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   Eigen::VectorXd gravityCompensation(const Eigen::VectorXd& x) const { return referenceInput(x, true, true); }
   // State x = (0, q).
   static Eigen::VectorXd stateFromConfiguration(const Eigen::VectorXd& q);
+
+  // Diagnostics in physical units (allocates; NOT for real-time use): sole poses, sole spatial
+  // velocities in the sole frame [lin; ang] for input u (v_b recovered as in the dynamics), CoM.
+  struct SoleState {
+    pinocchio::SE3 pose[2];
+    Eigen::Matrix<double, 6, 1> velocity[2];
+    Eigen::Vector3d com;
+  };
+  SoleState soleState(const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;
 
   const CentroidalSettings& settings() const { return s_; }
   const model::RobotModel& robot() const { return robot_; }
@@ -88,8 +98,8 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   std::vector<std::array<bool, 2>> stance_;
   std::vector<std::array<double, 4>> swing_ref_;  // z_L, zdot_L, z_R, zdot_R
   pinocchio::SE3 anchor_[2];
-  Eigen::VectorXd x_ref_, wx_, wu_;
-  std::vector<Eigen::VectorXd> u_ref_;
+  Eigen::VectorXd wx_, wu_;
+  std::vector<Eigen::VectorXd> x_ref_, u_ref_;
 };
 
 }  // namespace hc::mpc

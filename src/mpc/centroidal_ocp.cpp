@@ -91,7 +91,7 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
   (void)L;
   stance_.assign(static_cast<std::size_t>(s_.N + 1), {true, true});
   swing_ref_.assign(static_cast<std::size_t>(s_.N + 1), {0.0, 0.0, 0.0, 0.0});
-  x_ref_ = VectorXd::Zero(kNxq);
+  x_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNxq));
   u_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNu));
   wx_ = VectorXd::Zero(kNx);
   wx_.segment<3>(0).setConstant(1.0 / s_.sigma_hlin);
@@ -118,7 +118,37 @@ void CentroidalOcp::setSwingReference(int k, Side side, double z_ref, double zdo
   r[2 * static_cast<int>(side)] = z_ref;
   r[2 * static_cast<int>(side) + 1] = zdot_ref;
 }
-void CentroidalOcp::setStateReference(const VectorXd& x_ref) { x_ref_ = x_ref; }
+void CentroidalOcp::setStateReference(const VectorXd& x_ref) {
+  for (auto& x : x_ref_) x = x_ref;
+}
+void CentroidalOcp::setStateReference(int k, const VectorXd& x_ref) { x_ref_.at(static_cast<std::size_t>(k)) = x_ref; }
+
+CentroidalOcp::SoleState CentroidalOcp::soleState(const VectorXd& x, const VectorXd& u) const {
+  const pinocchio::Model& model = robot_.model();
+  pinocchio::Data d(model);
+  const VectorXd q = x.tail(kNq);
+  pinocchio::computeCentroidalMap(model, d, q);
+  pinocchio::updateFramePlacements(model, d);
+  SoleState out;
+  out.com = d.com[0];
+  VectorXd v = VectorXd::Zero(kNv);
+  if (u.size() == kNu) {
+    Eigen::Matrix<double, 6, 1> rhs = mass_ * x.head<6>();
+    rhs.noalias() -= d.Ag.rightCols(kNj) * u.tail(kNj);
+    v.head<6>() = Eigen::Matrix<double, 6, 6>(d.Ag.leftCols<6>()).partialPivLu().solve(rhs);
+    v.tail(kNj) = u.tail(kNj);
+  }
+  pinocchio::computeJointJacobians(model, d, q);
+  MatrixXd J = MatrixXd::Zero(6, kNv);
+  for (int i = 0; i < 2; ++i) {
+    const auto frame = robot_.soleFrame(static_cast<Side>(i));
+    out.pose[i] = d.oMf[frame];
+    J.setZero();  // getFrameJacobian writes only the columns of the frame's support chain
+    pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL, J);
+    out.velocity[i] = J * v;
+  }
+  return out;
+}
 void CentroidalOcp::setInputReference(const VectorXd& u_ref) {
   for (auto& u : u_ref_) u = u_ref;
 }
@@ -200,9 +230,10 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
 
   // ---- cost: 1/2 |Wx (x (-) x_ref)|^2 + 1/2 |Wu (u - u_ref)|^2 (Gauss-Newton) -------------------------
   const double tf = terminal ? s_.terminal_factor : 1.0;
-  pinocchio::difference(model, x_ref_.tail(kNq), q, w.dq);
+  const VectorXd& x_ref = x_ref_[ks];
+  pinocchio::difference(model, x_ref.tail(kNq), q, w.dq);
   double cost = 0.0;
-  for (int i = 0; i < 6; ++i) cost += 0.5 * tf * std::pow(wx_(i) * (hb(i) - x_ref_(i)), 2);
+  for (int i = 0; i < 6; ++i) cost += 0.5 * tf * std::pow(wx_(i) * (hb(i) - x_ref(i)), 2);
   for (int i = 0; i < kNv; ++i) cost += 0.5 * tf * std::pow(wx_(6 + i) * w.dq(i), 2);
   const VectorXd& u_ref = u_ref_[ks];
   if (!terminal)
@@ -366,12 +397,12 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
 
   if (derivatives) {
     // ---- cost derivatives (Gauss-Newton) ------------------------------------------------------------
-    pinocchio::dDifference(model, x_ref_.tail(kNq), q, w.Jd, pinocchio::ARG1);
+    pinocchio::dDifference(model, x_ref.tail(kNq), q, w.Jd, pinocchio::ARG1);
     e.gx.setZero();
     e.Hxx.setZero();
     for (int i = 0; i < 6; ++i) {
       const double wi2 = tf * wx_(i) * wx_(i);
-      e.gx(i) = wi2 * (hb(i) - x_ref_(i));
+      e.gx(i) = wi2 * (hb(i) - x_ref(i));
       e.Hxx(i, i) = wi2;
     }
     const auto W2 = (tf * wx_.tail(kNv).array().square()).matrix();
