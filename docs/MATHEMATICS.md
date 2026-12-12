@@ -141,3 +141,20 @@ So A_k = J_d F_x, B_k = J_d F_u, b_k = d_k. In Euclidean space J_d = I.
 3. **Modes.**
    - **Full SQP** (initialization and offline testing): iterate until all NLP residuals are below tolerance → `Converged`.
    - **RTI / iteration-limited**: stop after a fixed number of iterations → `IterationLimit`, with the same residuals reported. Whether that is sufficient is a closed-loop question, measured, not assumed (BENCHMARKS.md).
+
+### Soft (relaxed) constraints in the SQP
+A soft row lb − s_l ≤ v ≤ ub + s_u with s ≥ 0 adds z_l s_l + ½ Z_l s_l² (and likewise for the upper side) to the cost. Small Z > 0 regularizes HPIPM.
+
+- The QP receives the slacks explicitly.
+- **The merit charges the soft penalty on the current violation**, so soft rows are not multiplied by μ.
+- **The NLP residuals recompute each slack from the current violation of active sides only.** A masked side has no slack.
+- The largest slack is reported as `max_soft_slack`. Relaxation is never hidden: the test compares it with the violation measured on an independent rollout.
+
+Measured cost in M1: exact-ℓ1 soft rows raise HPIPM's iteration count from about 6–15 to 41–66 on the pendulum.
+
+## 5. Preparation for contact switching (M1 scope)
+- **Fixed dimensions per stage, activation by masks.** Contact-mode changes alter only mask values and bounds, so no memory is reallocated. This is verified by a malloc-interposition test at nx = nu = 35 across a schedule change with a warm start.
+- **Equalities are rows with lb = ub** on both active sides. HPIPM's interior point handles them in BALANCE/ROBUST mode at tolerance 1e-8 (D-011).
+- **Dependent equalities.** (Nearly) dependent active equality rows make the interior point diverge (D-012). Before solving, `maskDependentEqualityRows` computes a per-stage column-pivoted QR of the active rows [C D] and masks the dependent ones. Each dropped row must hold on the solution, since it is redundant only if consistent.
+- **Warm start across a mode change.** A primal or primal-dual guess from the previous mode converges to the same solution as a cold start. In the primal-dual case the wrapper recomputes the IPM slacks t from the guess.
+- **Not in M1.** Contact dynamics, wrench cones and stabilized stance constraints come in M6/M7.

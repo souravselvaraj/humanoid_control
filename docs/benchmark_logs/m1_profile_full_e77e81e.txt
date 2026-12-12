@@ -1,0 +1,111 @@
+# bench_m1_profile: CPU 2, 100 samples/variant, compiler 11.4.0 (optimized, NDEBUG), BLASFEO X64_INTEL_HASWELL=1, Eigen 3.4.1
+# times in us; 'extra' = unpack (wrapper) | cond+expand (partial condensing) | projection (A5)
+A  nx=nu=24 N=25  (rows/stage: 24 input boxes, 12 state boxes, 32 cone + 12 equality general rows; 5-stage contact schedule)
+  A1 wrapper BALANCE 1e-8 (reference)            n= 100 total[med   5831.4 p95   7872.7 p99   8758.0 max   9447.3] pack   77.8 solve   5743.4 extra     1.5 | ipm it mean  17.5 max  21 | accepted 100.0%
+  A1 raw HPIPM BALANCE 1e-8                      n= 100 total[med   5633.8 p95   7846.5 p99   9030.6 max   9468.2] pack   32.5 solve   5601.6 extra     0.0 | ipm it mean  17.5 max  21 | accepted 100.0%
+  A2 raw SPEED_ABS 1e-8                          n= 100 total[med   2891.2 p95  20595.1 p99  21195.5 max  24556.8] pack   33.6 solve   2857.1 extra     0.0 | ipm it mean  51.5 max 100 | accepted   0.0%
+  A2 raw SPEED 1e-8                              n= 100 total[med   5726.7 p95   8782.1 p99  13155.5 max  19479.2] pack   34.5 solve   5693.6 extra     0.0 | ipm it mean  29.4 max  90 | accepted   0.0%
+  A2 raw SPEED 1e-6                              n= 100 total[med   5248.9 p95   9064.6 p99  11448.8 max  13220.1] pack   34.8 solve   5213.2 extra     0.0 | ipm it mean  25.4 max  64 | accepted  23.0%
+  A2 raw BALANCE 1e-6                            n= 100 total[med   4406.5 p95   5222.9 p99   5386.9 max   5825.4] pack   32.7 solve   4372.3 extra     0.0 | ipm it mean  15.5 max  17 | accepted 100.0%
+  A2 raw ROBUST 1e-8                             n= 100 total[med  10548.8 p95  14111.5 p99  18940.1 max  67863.4] pack   33.1 solve  10516.5 extra     0.0 | ipm it mean  20.6 max 100 | accepted  99.0%
+  A3 masked rows removed, BALANCE 1e-8           n= 100 total[med   4648.4 p95   6477.6 p99   7219.0 max   7340.3] pack   26.6 solve   4621.8 extra     0.0 | ipm it mean  17.5 max  21 | accepted 100.0%
+  A4 no constraints (OCS2 projected), SPEED      n= 100 total[med     99.6 p95    114.8 p99    118.1 max    128.3] pack   17.4 solve     82.2 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 no constraints (OCS2 projected), BALANCE    n= 100 total[med     94.3 p95    114.7 p99    122.0 max    122.6] pack   16.4 solve     77.9 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 equalities only (OCS2 unprojected), SPEED   n= 100 total[med    496.3 p95    509.9 p99    540.4 max    543.3] pack   19.2 solve    476.9 extra     0.0 | ipm it mean   4.0 max   4 | accepted 100.0%
+  A4 equalities only, BALANCE                    n= 100 total[med    828.4 p95    886.4 p99    931.3 max    971.9] pack   19.2 solve    809.3 extra     0.0 | ipm it mean   6.0 max   6 | accepted 100.0%
+  A5 equalities projected out, BALANCE           n= 100 total[med   3058.1 p95   3433.8 p99   3598.0 max   3617.2] pack   52.7 solve   2420.5 extra   578.1 | ipm it mean  16.1 max  17 | accepted 100.0% | max |u-u_ref| 1.4e-05
+  A5 equalities projected out, SPEED             n= 100 total[med   5949.3 p95  14690.7 p99  15728.3 max  16069.4] pack   52.5 solve   5309.0 extra   595.2 | ipm it mean  53.4 max 100 | accepted  59.0% | max |u-u_ref| 5.6e-03
+  A6 partial condensing N2=5, BALANCE 1e-8       n= 100 total[med  21872.2 p95  27487.5 p99  30709.3 max  34625.2] pack   43.0 solve  21537.3 extra   265.7 | ipm it mean  17.0 max  21 | accepted 100.0%
+  A6 partial condensing N2=12, BALANCE 1e-8      n= 100 total[med   8736.9 p95  12201.8 p99  13703.6 max  99999.7] pack   36.3 solve   8573.0 extra   130.3 | ipm it mean  17.9 max 100 | accepted  99.0%
+B  nx=nu=24 N=25  SQP on the same structure with nonlinear dynamics (gamma = 0.3)
+  B0 SqpSolver construction (all workspaces incl. HPIPM): median 228.0 us (once, never in the loop)
+  B1 full SQP, perturbed guess n= 10 total[med  34177.1 p95  39489.7 p99  39489.7 max  39489.7] sqp it 6.50 ipm it 88.4 ls evals 6.50 converged 10/10
+    status: Converged=10
+    median us: eval(values) 265.2 | eval(values+derivatives) 878.0 | linearize 312.3 | qp pack 593.0 | HPIPM solve 31897.1 | unpack 10.7 | qp KKT check 417.1 | line search 95.6 | NLP residuals 409.6 | logging 0.20
+    RTI initialization: Converged after 6 iterations
+  B2 RTI warm (1 it/tick)      n=200 total[med   4800.2 p95   6338.7 p99   7051.7 max   7601.3] sqp it 1.00 ipm it 13.2 ls evals 1.00 converged 0/200
+    status: IterationLimit=200
+    median us: eval(values) 36.1 | eval(values+derivatives) 217.7 | linearize 76.0 | qp pack 84.7 | HPIPM solve 4261.1 | unpack 1.5 | qp KKT check 57.1 | line search 13.0 | NLP residuals 58.3 | logging 0.03
+    heap allocations inside 200 RTI solves: 0
+A  nx=nu=24 N=50  (rows/stage: 24 input boxes, 12 state boxes, 32 cone + 12 equality general rows; 5-stage contact schedule)
+  A1 wrapper BALANCE 1e-8 (reference)            n= 100 total[med  12979.9 p95  16059.9 p99  18106.4 max  19921.6] pack  181.4 solve  12797.6 extra     3.5 | ipm it mean  18.0 max  21 | accepted 100.0%
+  A1 raw HPIPM BALANCE 1e-8                      n= 100 total[med  12958.0 p95  16057.7 p99  17313.6 max  18763.6] pack   89.1 solve  12864.7 extra     0.0 | ipm it mean  18.0 max  21 | accepted 100.0%
+  A2 raw SPEED_ABS 1e-8                          n= 100 total[med  41076.4 p95  43655.4 p99  44406.4 max  44941.3] pack  144.6 solve  40905.9 extra     0.0 | ipm it mean  83.7 max 100 | accepted   0.0%
+  A2 raw SPEED 1e-8                              n= 100 total[med  10859.2 p95  16818.6 p99  24741.1 max  28106.1] pack   99.3 solve  10765.6 extra     0.0 | ipm it mean  25.3 max  55 | accepted   0.0%
+  A2 raw SPEED 1e-6                              n= 100 total[med  11016.8 p95  17258.1 p99  21652.3 max  24883.1] pack  100.6 solve  10923.5 extra     0.0 | ipm it mean  24.9 max  55 | accepted   5.0%
+  A2 raw BALANCE 1e-6                            n= 100 total[med   9775.7 p95  11323.1 p99  12487.2 max  12664.9] pack   88.0 solve   9689.6 extra     0.0 | ipm it mean  15.8 max  17 | accepted 100.0%
+  A2 raw ROBUST 1e-8                             n= 100 total[med  22744.8 p95  25653.2 p99  36054.1 max  42327.7] pack   94.0 solve  22645.9 extra     0.0 | ipm it mean  20.3 max  33 | accepted 100.0%
+  A3 masked rows removed, BALANCE 1e-8           n= 100 total[med   9782.1 p95  12376.2 p99  13042.6 max  14154.3] pack   62.5 solve   9714.6 extra     0.0 | ipm it mean  18.0 max  21 | accepted 100.0%
+  A4 no constraints (OCS2 projected), SPEED      n= 100 total[med    197.3 p95    206.8 p99    213.3 max    220.6] pack   36.0 solve    161.0 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 no constraints (OCS2 projected), BALANCE    n= 100 total[med    202.5 p95    237.0 p99    243.8 max    245.6] pack   37.7 solve    164.3 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 equalities only (OCS2 unprojected), SPEED   n= 100 total[med   1475.8 p95   1627.0 p99   1751.7 max   1817.5] pack   42.8 solve   1432.5 extra     0.0 | ipm it mean   6.0 max   6 | accepted 100.0%
+  A4 equalities only, BALANCE                    n= 100 total[med   1958.9 p95   2186.7 p99   2258.2 max   2355.8] pack   43.1 solve   1915.0 extra     0.0 | ipm it mean   7.0 max   7 | accepted 100.0%
+  A5 equalities projected out, BALANCE           n= 100 total[med   6646.6 p95   7468.9 p99   7604.7 max   7691.9] pack  107.3 solve   5384.3 extra  1160.5 | ipm it mean  17.8 max  19 | accepted 100.0% | max |u-u_ref| 9.9e-06
+  A5 equalities projected out, SPEED             n= 100 total[med  27965.7 p95  29991.1 p99  33006.5 max  36238.3] pack  112.2 solve  26653.6 extra  1247.8 | ipm it mean  79.8 max 100 | accepted  21.0% | max |u-u_ref| 9.5e-03
+  A6 partial condensing N2=10, BALANCE 1e-8      n= 100 total[med  46087.0 p95  53466.1 p99  62172.9 max  69022.6] pack  150.1 solve  45295.6 extra   665.8 | ipm it mean  17.6 max  21 | accepted 100.0%
+  A6 partial condensing N2=25, BALANCE 1e-8      n= 100 total[med  18935.7 p95  22685.2 p99  25168.3 max  26562.0] pack  108.4 solve  18504.6 extra   330.0 | ipm it mean  18.0 max  20 | accepted 100.0%
+B  nx=nu=24 N=50  SQP on the same structure with nonlinear dynamics (gamma = 0.3)
+  B0 SqpSolver construction (all workspaces incl. HPIPM): median 487.4 us (once, never in the loop)
+  B1 full SQP, perturbed guess n= 10 total[med  83451.1 p95  97487.8 p99  97487.8 max  97487.8] sqp it 7.20 ipm it 103.5 ls evals 7.20 converged 10/10
+    status: Converged=10
+    median us: eval(values) 972.1 | eval(values+derivatives) 2430.3 | linearize 1061.1 | qp pack 1292.4 | HPIPM solve 77632.1 | unpack 31.8 | qp KKT check 1196.0 | line search 265.9 | NLP residuals 916.2 | logging 0.20
+    RTI initialization: Converged after 8 iterations
+  B2 RTI warm (1 it/tick)      n=200 total[med  11704.6 p95  13814.8 p99  15277.9 max  15722.1] sqp it 1.00 ipm it 14.2 ls evals 1.00 converged 0/200
+    status: IterationLimit=200
+    median us: eval(values) 109.8 | eval(values+derivatives) 522.1 | linearize 230.2 | qp pack 182.6 | HPIPM solve 10264.7 | unpack 3.8 | qp KKT check 142.2 | line search 33.4 | NLP residuals 128.6 | logging 0.03
+    heap allocations inside 200 RTI solves: 0
+A  nx=nu=35 N=25  (rows/stage: 35 input boxes, 12 state boxes, 32 cone + 12 equality general rows; 5-stage contact schedule)
+  A1 wrapper BALANCE 1e-8 (reference)            n= 100 total[med  11161.2 p95  15044.9 p99  17902.0 max  20221.1] pack  150.2 solve  10915.3 extra     2.2 | ipm it mean  16.1 max  20 | accepted 100.0%
+  A1 raw HPIPM BALANCE 1e-8                      n= 100 total[med  10754.1 p95  15180.5 p99  17662.6 max  19225.0] pack   78.3 solve  10677.0 extra     0.0 | ipm it mean  16.1 max  20 | accepted 100.0%
+  A2 raw SPEED_ABS 1e-8                          n= 100 total[med   5576.2 p95  42317.0 p99  44507.5 max  49751.4] pack   78.5 solve   5487.2 extra     0.0 | ipm it mean  40.4 max 100 | accepted   0.0%
+  A2 raw SPEED 1e-8                              n= 100 total[med   8869.3 p95  11838.9 p99  13332.9 max  14815.8] pack   85.0 solve   8762.8 extra     0.0 | ipm it mean  20.5 max  34 | accepted   0.0%
+  A2 raw SPEED 1e-6                              n= 100 total[med   8406.9 p95  11653.1 p99  12653.8 max  14868.5] pack   81.3 solve   8322.4 extra     0.0 | ipm it mean  19.6 max  34 | accepted   8.0%
+  A2 raw BALANCE 1e-6                            n= 100 total[med   8252.7 p95   9631.3 p99  10401.2 max  12316.2] pack   78.3 solve   8175.6 extra     0.0 | ipm it mean  14.0 max  15 | accepted 100.0%
+  A2 raw ROBUST 1e-8                             n= 100 total[med  22673.0 p95  24654.2 p99  28824.4 max  44130.0] pack   79.1 solve  22593.5 extra     0.0 | ipm it mean  18.5 max  33 | accepted 100.0%
+  A3 masked rows removed, BALANCE 1e-8           n= 100 total[med   9632.8 p95  12741.0 p99  14775.7 max  16253.2] pack   64.0 solve   9563.2 extra     0.0 | ipm it mean  16.1 max  20 | accepted 100.0%
+  A4 no constraints (OCS2 projected), SPEED      n= 100 total[med    234.2 p95    252.1 p99    269.8 max    288.5] pack   41.3 solve    192.6 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 no constraints (OCS2 projected), BALANCE    n= 100 total[med    234.0 p95    241.3 p99    299.4 max    303.5] pack   41.3 solve    192.7 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 equalities only (OCS2 unprojected), SPEED   n= 100 total[med    866.4 p95    880.6 p99    893.6 max    931.7] pack   47.4 solve    818.4 extra     0.0 | ipm it mean   3.0 max   3 | accepted 100.0%
+  A4 equalities only, BALANCE                    n= 100 total[med   1867.7 p95   1931.0 p99   2097.5 max   2247.0] pack   47.7 solve   1820.6 extra     0.0 | ipm it mean   6.0 max   6 | accepted 100.0%
+  A5 equalities projected out, BALANCE           n= 100 total[med   7921.8 p95   8443.4 p99   8794.9 max   9003.1] pack  122.8 solve   6204.8 extra  1526.3 | ipm it mean  16.4 max  18 | accepted 100.0% | max |u-u_ref| 2.4e-05
+  A5 equalities projected out, SPEED             n= 100 total[med  20900.7 p95  36755.6 p99  37404.6 max  38841.3] pack  129.8 solve  19257.9 extra  1603.8 | ipm it mean  61.3 max 100 | accepted  17.0% | max |u-u_ref| 3.0e-02
+  A6 partial condensing N2=5, BALANCE 1e-8       n= 100 total[med  39728.7 p95  50438.8 p99  51893.8 max  59167.0] pack  120.1 solve  38927.9 extra   699.5 | ipm it mean  16.0 max  19 | accepted 100.0%
+  A6 partial condensing N2=12, BALANCE 1e-8      n= 100 total[med  16728.4 p95  20560.7 p99  25584.9 max  31186.3] pack   89.2 solve  16290.3 extra   354.4 | ipm it mean  16.1 max  21 | accepted 100.0%
+B  nx=nu=35 N=25  SQP on the same structure with nonlinear dynamics (gamma = 0.3)
+  B0 SqpSolver construction (all workspaces incl. HPIPM): median 415.5 us (once, never in the loop)
+  B1 full SQP, perturbed guess n= 10 total[med  78666.2 p95  88634.1 p99  88634.1 max  88634.1] sqp it 6.90 ipm it 96.8 ls evals 6.90 converged 10/10
+    status: Converged=10
+    median us: eval(values) 704.5 | eval(values+derivatives) 1945.5 | linearize 865.3 | qp pack 1070.9 | HPIPM solve 72939.3 | unpack 17.9 | qp KKT check 865.2 | line search 136.7 | NLP residuals 733.0 | logging 0.20
+    RTI initialization: Converged after 8 iterations
+  B2 RTI warm (1 it/tick)      n=200 total[med  11643.5 p95  15274.3 p99  17127.5 max  19489.2] sqp it 1.00 ipm it 13.8 ls evals 1.00 converged 0/200
+    status: IterationLimit=200
+    median us: eval(values) 90.0 | eval(values+derivatives) 463.7 | linearize 208.2 | qp pack 152.9 | HPIPM solve 10475.0 | unpack 2.6 | qp KKT check 113.7 | line search 18.8 | NLP residuals 104.0 | logging 0.03
+    heap allocations inside 200 RTI solves: 0
+A  nx=nu=35 N=50  (rows/stage: 35 input boxes, 12 state boxes, 32 cone + 12 equality general rows; 5-stage contact schedule)
+  A1 wrapper BALANCE 1e-8 (reference)            n= 100 total[med  31159.3 p95  35377.8 p99  36901.1 max  42925.9] pack  483.5 solve  30616.7 extra     8.4 | ipm it mean  18.0 max  20 | accepted 100.0%
+  A1 raw HPIPM BALANCE 1e-8                      n= 100 total[med  30812.5 p95  34890.4 p99  40560.3 max  42124.4] pack  231.5 solve  30587.7 extra     0.0 | ipm it mean  18.0 max  20 | accepted 100.0%
+  A2 raw SPEED_ABS 1e-8                          n= 100 total[med  89139.4 p95  93867.7 p99  95519.1 max  96560.2] pack  319.6 solve  88812.4 extra     0.0 | ipm it mean  82.9 max 100 | accepted   0.0%
+  A2 raw SPEED 1e-8                              n= 100 total[med  20002.9 p95  32805.5 p99  48052.5 max  57608.9] pack  274.5 solve  19746.7 extra     0.0 | ipm it mean  22.4 max  59 | accepted   0.0%
+  A2 raw SPEED 1e-6                              n= 100 total[med  19830.4 p95  32034.7 p99  46870.0 max  57674.5] pack  285.7 solve  19476.5 extra     0.0 | ipm it mean  21.9 max  59 | accepted   7.0%
+  A2 raw BALANCE 1e-6                            n= 100 total[med  20289.9 p95  23742.6 p99  25332.4 max  29129.0] pack  211.9 solve  20076.6 extra     0.0 | ipm it mean  15.2 max  16 | accepted 100.0%
+  A2 raw ROBUST 1e-8                             n= 100 total[med  51821.2 p95  56016.5 p99  66459.2 max  72254.4] pack  262.6 solve  51476.8 extra     0.0 | ipm it mean  20.1 max  26 | accepted 100.0%
+  A3 masked rows removed, BALANCE 1e-8           n= 100 total[med  24378.2 p95  28761.9 p99  30948.7 max  32756.1] pack  168.6 solve  24216.0 extra     0.0 | ipm it mean  18.0 max  20 | accepted 100.0%
+  A4 no constraints (OCS2 projected), SPEED      n= 100 total[med    526.7 p95    582.6 p99    621.2 max    636.7] pack  109.9 solve    414.6 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 no constraints (OCS2 projected), BALANCE    n= 100 total[med    515.9 p95    576.5 p99    595.4 max    597.7] pack  109.3 solve    406.7 extra     0.0 | ipm it mean   0.0 max   0 | accepted 100.0%
+  A4 equalities only (OCS2 unprojected), SPEED   n= 100 total[med   2445.3 p95   2649.9 p99   2793.0 max   3241.7] pack  121.6 solve   2324.0 extra     0.0 | ipm it mean   4.0 max   4 | accepted 100.0%
+  A4 equalities only, BALANCE                    n= 100 total[med   4108.7 p95   4578.6 p99   4719.4 max   4754.5] pack  122.2 solve   3986.7 extra     0.0 | ipm it mean   6.0 max   6 | accepted 100.0%
+  A5 equalities projected out, BALANCE           n= 100 total[med  18097.2 p95  19144.6 p99  19842.9 max  22043.0] pack  268.8 solve  14570.4 extra  3258.2 | ipm it mean  17.8 max  20 | accepted 100.0% | max |u-u_ref| 2.2e-05
+  A5 equalities projected out, SPEED             n= 100 total[med  24527.5 p95  63200.0 p99  78067.5 max  80021.6] pack  277.6 solve  20904.1 extra  3369.6 | ipm it mean  37.9 max 100 | accepted   9.0% | max |u-u_ref| 1.2e-02
+  A6 partial condensing N2=10, BALANCE 1e-8      n= 100 total[med 103044.6 p95 121972.5 p99 130968.1 max 136760.9] pack  341.5 solve 101105.5 extra  1556.3 | ipm it mean  17.9 max  20 | accepted 100.0%
+  A6 partial condensing N2=25, BALANCE 1e-8      n= 100 total[med  42782.8 p95  49346.7 p99  50631.2 max  50775.3] pack  352.0 solve  41410.9 extra   957.6 | ipm it mean  17.9 max  19 | accepted 100.0%
+B  nx=nu=35 N=50  SQP on the same structure with nonlinear dynamics (gamma = 0.3)
+  B0 SqpSolver construction (all workspaces incl. HPIPM): median 1578.7 us (once, never in the loop)
+  B1 full SQP, perturbed guess n= 10 total[med 202606.9 p95 228124.0 p99 228124.0 max 228124.0] sqp it 7.70 ipm it 110.3 ls evals 7.70 converged 10/10
+    status: Converged=10
+    median us: eval(values) 3011.2 | eval(values+derivatives) 6430.1 | linearize 2911.6 | qp pack 2756.1 | HPIPM solve 188085.0 | unpack 62.0 | qp KKT check 3389.5 | line search 550.5 | NLP residuals 1808.8 | logging 0.54
+    RTI initialization: Converged after 9 iterations
+  B2 RTI warm (1 it/tick)      n=200 total[med  26622.4 p95  31304.8 p99  35091.3 max  51041.5] sqp it 1.00 ipm it 14.0 ls evals 1.00 converged 0/200
+    status: IterationLimit=200
+    median us: eval(values) 359.3 | eval(values+derivatives) 1304.0 | linearize 546.2 | qp pack 350.4 | HPIPM solve 23258.4 | unpack 9.3 | qp KKT check 491.9 | line search 75.9 | NLP residuals 230.1 | logging 0.03
+    heap allocations inside 200 RTI solves: 0
+exit 0

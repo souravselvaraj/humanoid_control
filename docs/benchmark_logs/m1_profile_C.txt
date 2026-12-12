@@ -1,0 +1,59 @@
+# bench_m1_profile: CPU 2, 60 samples/variant, compiler 11.4.0 (optimized, NDEBUG), BLASFEO X64_INTEL_HASWELL=1, Eigen 3.4.1
+# times in us; 'extra' = unpack (wrapper) | cond+expand (partial condensing) | projection (A5)
+C  nx=nu=24 N=25  per-iteration cost (cost/it in units of one unconstrained Riccati solve)
+  unconstrained LQ (reference Riccati), BALANCE        solve med     97.4 us | ipm it   0.0 | per it    97.4 us =  1.00 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  constrained, BALANCE (lq_fact=1, itref_corr=2)       solve med   6056.8 us | ipm it  17.5 | per it   350.7 us =  3.60 Riccati | LQ-fallback its  18.1% | itref steps/it 0.32 | accepted 100.0%
+  constrained, BALANCE lq_fact=0                       solve med   5856.1 us | ipm it  23.4 | per it   262.6 us =  2.70 Riccati | LQ-fallback its   0.0% | itref steps/it 0.85 | accepted   0.0%
+  constrained, BALANCE itref_corr=0                    solve med  59309.9 us | ipm it 100.0 | per it   593.1 us =  6.09 Riccati | LQ-fallback its  80.0% | itref steps/it 0.00 | accepted   0.0%
+  constrained, BALANCE lq_fact=0 itref_corr=0          solve med   5432.8 us | ipm it  28.8 | per it   205.6 us =  2.11 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  constrained, SPEED                                   solve med   5647.6 us | ipm it  28.6 | per it   209.7 us =  2.15 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  inequalities only (no eq rows), BALANCE              solve med   2871.1 us | ipm it  17.3 | per it   179.5 us =  1.84 Riccati | LQ-fallback its   7.7% | itref steps/it 0.13 | accepted  98.3%
+  inequalities only, BALANCE lq_fact=0 itref_corr=0    solve med   3907.1 us | ipm it  25.3 | per it   153.3 us =  1.57 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  38.3%
+  inequalities only, SPEED                             solve med   4415.4 us | ipm it  34.1 | per it   154.5 us =  1.59 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  21.7%
+  equalities projected, BALANCE 1e-8                   solve med   2418.8 us | ipm it  16.2 | per it   150.5 us =  1.55 Riccati | LQ-fallback its   0.0% | itref steps/it 0.03 | accepted 100.0%
+  equalities projected, BALANCE 1e-6                   solve med   2232.3 us | ipm it  14.6 | per it   149.8 us =  1.54 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  equalities projected, BALANCE lq_fact=0 itref_corr=0 solve med   2076.2 us | ipm it  34.4 | per it   127.3 us =  1.31 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  71.7%
+  in-place re-creation of dim/qp/sol/arg/ws (no heap allocation): median 60.9 us
+C  nx=nu=24 N=50  per-iteration cost (cost/it in units of one unconstrained Riccati solve)
+  unconstrained LQ (reference Riccati), BALANCE        solve med    162.3 us | ipm it   0.0 | per it   162.3 us =  1.00 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  constrained, BALANCE (lq_fact=1, itref_corr=2)       solve med  12838.1 us | ipm it  18.0 | per it   710.7 us =  4.38 Riccati | LQ-fallback its  17.4% | itref steps/it 0.33 | accepted 100.0%
+  constrained, BALANCE lq_fact=0                       solve med  12712.3 us | ipm it  22.8 | per it   578.6 us =  3.56 Riccati | LQ-fallback its   0.0% | itref steps/it 0.78 | accepted   0.0%
+  constrained, BALANCE itref_corr=0                    solve med 122843.8 us | ipm it 100.0 | per it  1228.4 us =  7.57 Riccati | LQ-fallback its  81.2% | itref steps/it 0.00 | accepted   0.0%
+  constrained, BALANCE lq_fact=0 itref_corr=0          solve med  11246.6 us | ipm it  29.1 | per it   447.0 us =  2.75 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  constrained, SPEED                                   solve med  10754.0 us | ipm it  25.2 | per it   451.9 us =  2.78 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  inequalities only (no eq rows), BALANCE              solve med   6486.3 us | ipm it  19.0 | per it   361.1 us =  2.22 Riccati | LQ-fallback its   7.3% | itref steps/it 0.16 | accepted  98.3%
+  inequalities only, BALANCE lq_fact=0 itref_corr=0    solve med   8793.0 us | ipm it  28.9 | per it   307.9 us =  1.90 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  15.0%
+  inequalities only, SPEED                             solve med   8354.3 us | ipm it  27.6 | per it   313.7 us =  1.93 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   1.7%
+  equalities projected, BALANCE 1e-8                   solve med   5392.0 us | ipm it  17.8 | per it   300.0 us =  1.85 Riccati | LQ-fallback its   0.0% | itref steps/it 0.05 | accepted 100.0%
+  equalities projected, BALANCE 1e-6                   solve med   4722.1 us | ipm it  16.0 | per it   295.1 us =  1.82 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  equalities projected, BALANCE lq_fact=0 itref_corr=0 solve med  13271.0 us | ipm it  53.9 | per it   258.4 us =  1.59 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  26.7%
+  in-place re-creation of dim/qp/sol/arg/ws (no heap allocation): median 148.5 us
+C  nx=nu=35 N=25  per-iteration cost (cost/it in units of one unconstrained Riccati solve)
+  unconstrained LQ (reference Riccati), BALANCE        solve med    191.2 us | ipm it   0.0 | per it   191.2 us =  1.00 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  constrained, BALANCE (lq_fact=1, itref_corr=2)       solve med  11035.3 us | ipm it  16.2 | per it   689.8 us =  3.61 Riccati | LQ-fallback its  17.5% | itref steps/it 0.34 | accepted 100.0%
+  constrained, BALANCE lq_fact=0                       solve med   9263.1 us | ipm it  18.4 | per it   530.2 us =  2.77 Riccati | LQ-fallback its   0.0% | itref steps/it 0.66 | accepted   0.0%
+  constrained, BALANCE itref_corr=0                    solve med 132824.2 us | ipm it 100.0 | per it  1328.2 us =  6.95 Riccati | LQ-fallback its  82.5% | itref steps/it 0.00 | accepted   0.0%
+  constrained, BALANCE lq_fact=0 itref_corr=0          solve med   9002.9 us | ipm it  21.7 | per it   431.0 us =  2.25 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  constrained, SPEED                                   solve med   8580.4 us | ipm it  20.1 | per it   432.7 us =  2.26 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  inequalities only (no eq rows), BALANCE              solve med   6411.6 us | ipm it  16.4 | per it   381.2 us =  1.99 Riccati | LQ-fallback its   0.0% | itref steps/it 0.05 | accepted 100.0%
+  inequalities only, BALANCE lq_fact=0 itref_corr=0    solve med   9525.6 us | ipm it  28.0 | per it   335.7 us =  1.76 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  36.7%
+  inequalities only, SPEED                             solve med  15991.7 us | ipm it  56.0 | per it   351.6 us =  1.84 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  20.0%
+  equalities projected, BALANCE 1e-8                   solve med   6175.9 us | ipm it  16.4 | per it   384.1 us =  2.01 Riccati | LQ-fallback its   0.0% | itref steps/it 0.06 | accepted 100.0%
+  equalities projected, BALANCE 1e-6                   solve med   5661.1 us | ipm it  14.6 | per it   379.5 us =  1.98 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  equalities projected, BALANCE lq_fact=0 itref_corr=0 solve med   9361.7 us | ipm it  28.9 | per it   334.5 us =  1.75 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  35.0%
+  in-place re-creation of dim/qp/sol/arg/ws (no heap allocation): median 131.4 us
+C  nx=nu=35 N=50  per-iteration cost (cost/it in units of one unconstrained Riccati solve)
+  unconstrained LQ (reference Riccati), BALANCE        solve med    414.8 us | ipm it   0.0 | per it   414.8 us =  1.00 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  constrained, BALANCE (lq_fact=1, itref_corr=2)       solve med  30862.9 us | ipm it  17.9 | per it  1710.1 us =  4.12 Riccati | LQ-fallback its  20.7% | itref steps/it 0.36 | accepted 100.0%
+  constrained, BALANCE lq_fact=0                       solve med  21460.6 us | ipm it  21.2 | per it  1209.0 us =  2.91 Riccati | LQ-fallback its   0.0% | itref steps/it 0.73 | accepted   0.0%
+  constrained, BALANCE itref_corr=0                    solve med 289396.8 us | ipm it 100.0 | per it  2894.0 us =  6.98 Riccati | LQ-fallback its  84.3% | itref steps/it 0.00 | accepted   0.0%
+  constrained, BALANCE lq_fact=0 itref_corr=0          solve med  20799.4 us | ipm it  22.6 | per it   969.3 us =  2.34 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  constrained, SPEED                                   solve med  20416.7 us | ipm it  22.3 | per it   975.0 us =  2.35 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  inequalities only (no eq rows), BALANCE              solve med  18385.6 us | ipm it  19.5 | per it   941.3 us =  2.27 Riccati | LQ-fallback its   3.5% | itref steps/it 0.15 | accepted 100.0%
+  inequalities only, BALANCE lq_fact=0 itref_corr=0    solve med  19258.6 us | ipm it  28.2 | per it   707.7 us =  1.71 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  inequalities only, SPEED                             solve med  16917.1 us | ipm it  25.3 | per it   706.1 us =  1.70 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted   0.0%
+  equalities projected, BALANCE 1e-8                   solve med  14640.3 us | ipm it  17.7 | per it   817.1 us =  1.97 Riccati | LQ-fallback its   0.0% | itref steps/it 0.08 | accepted 100.0%
+  equalities projected, BALANCE 1e-6                   solve med  12853.0 us | ipm it  16.0 | per it   803.3 us =  1.94 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted 100.0%
+  equalities projected, BALANCE lq_fact=0 itref_corr=0 solve med  19043.3 us | ipm it  26.3 | per it   693.0 us =  1.67 Riccati | LQ-fallback its   0.0% | itref steps/it 0.00 | accepted  16.7%
+  in-place re-creation of dim/qp/sol/arg/ws (no heap allocation): median 258.6 us
+exit 0

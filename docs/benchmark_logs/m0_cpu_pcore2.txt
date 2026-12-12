@@ -1,0 +1,26 @@
+# bench_m0_cpu: pinned to CPU 2; BLASFEO target X64_INTEL_HASWELL; Eigen 3.4.1; Pinocchio 4.1.0
+# 'extra' column: GFLOP/s at the median for dense kernels
+benchmark                                     median_us     p95_us     p99_us     max_us      extra        n
+blasfeo dgemm_nt C+=AB' n=24                      0.410      0.445      0.478      3.538      67.43    20000
+blasfeo dpotrf_l n=24                             0.256      0.270      0.274      1.941      18.00    20000
+eigen gemm C+=AB' n=24                            1.205      1.332      1.618     84.518      22.94    20000
+eigen LLT n=24                                    0.616      0.764      0.805      4.736       7.48    20000
+blasfeo dgemm_nt C+=AB' n=35                      1.369      1.613      1.850      6.283      62.64    20000
+blasfeo dpotrf_l n=35                             0.537      0.608      0.739      9.569      26.61    20000
+eigen gemm C+=AB' n=35                            4.023      4.878      5.568     11.499      21.31    20000
+eigen LLT n=35                                    2.310      2.640      3.097     11.088       6.19    20000
+blasfeo dgemm_nt C+=AB' n=48                      3.284      3.817      4.223     17.705      67.35    20000
+blasfeo dpotrf_l n=48                             0.915      1.125      1.261      6.056      40.29    20000
+eigen gemm C+=AB' n=48                            9.442     11.574     12.695     54.932      23.43    20000
+eigen LLT n=48                                    3.929      4.682      5.401    141.061       9.38    20000
+blasfeo dgemm_nt C+=AB' n=70                     10.781     13.334     14.194     46.600      63.63    20000
+blasfeo dpotrf_l n=70                             2.448      2.898      3.216     10.461      46.70    20000
+eigen gemm C+=AB' n=70                           28.905     35.126     38.330    100.256      23.73    20000
+eigen LLT n=70                                   10.510     12.548     13.619    130.913      10.88    20000
+pin FK+frame placements                           0.876      1.117      1.214     14.336        nan    20000
+pin computeCentroidalMap (A_G)                    1.181      1.345      1.464      9.968        nan    20000
+pin joint Jacobians + 2 foot frame Jacobians      1.333      1.639      1.886      9.301        nan    20000
+pin centroidal dynamics derivatives               7.448      8.552      9.687     76.051        nan    20000
+pin MPC stage bundle (A_G + J + cent.deriv)       9.964     11.894     13.574     32.227        nan    20000
+pin crba (M)                                      1.670      2.049      2.226      6.794        nan    20000
+pin nonLinearEffects (b)                          2.279      2.705      2.895     16.643        nan    20000

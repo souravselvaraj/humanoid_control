@@ -1,0 +1,13 @@
+# bench_m1_mpc_pendulum: N = 30, dt = 0.05 s, 200 ticks, plant RK4 x10 substeps, disturbance 0.2 N m
+A disturbance                  SQP converged    lat_us[med    98.8 p95   120.1 p99   184.0 max   405.0] iters/tick  1.04 cost     0.246 final_err 0.0172 wall_viol 0.0000 rejected   0 max_stat 3.8e-07 max_primal 9.3e-09
+A disturbance                  RTI-1 LS         lat_us[med    95.1 p95   110.9 p99   123.4 max   181.8] iters/tick  1.00 cost     0.246 final_err 0.0172 wall_viol 0.0000 rejected   0 max_stat 1.7e-04 max_primal 1.6e-04
+A disturbance                  RTI-1 no-LS      lat_us[med    91.4 p95   106.4 p99   121.4 max   189.9] iters/tick  1.00 cost     0.246 final_err 0.0172 wall_viol 0.0000 rejected   0 max_stat 1.7e-04 max_primal 1.6e-04
+A disturbance                  RTI-2 LS         lat_us[med   100.9 p95   125.3 p99   196.6 max   296.8] iters/tick  1.04 cost     0.246 final_err 0.0172 wall_viol 0.0000 rejected   0 max_stat 3.8e-07 max_primal 9.3e-09
+B disturbance+kick             SQP converged    lat_us[med  1889.3 p95  2178.2 p99  2355.9 max  2769.3] iters/tick  8.79 cost  2893.714 final_err 0.2198 wall_viol 0.1000 rejected  15 max_stat 9.6e-07 max_primal 9.3e-09
+B disturbance+kick             RTI-1 LS         lat_us[med   229.5 p95   562.3 p99   630.0 max  1005.5] iters/tick  0.74 cost  1384.006 final_err 2.6021 wall_viol 0.1000 rejected  51 max_stat 3.2e+02 max_primal 8.4e-01
+B disturbance+kick             RTI-1 no-LS      lat_us[med   252.4 p95   591.2 p99   679.4 max  1126.0] iters/tick  0.58 cost  1457.583 final_err 2.9774 wall_viol 0.1000 rejected  84 max_stat 4.5e+02 max_primal 7.7e-01
+B disturbance+kick             RTI-2 LS         lat_us[med   347.1 p95   445.2 p99   513.0 max   691.8] iters/tick  1.79 cost  2893.422 final_err 0.2200 wall_viol 0.1000 rejected  15 max_stat 2.8e+01 max_primal 4.5e-02
+C unholdable start (soft)      SQP converged    lat_us[med  5269.1 p95 50840.7 p99 61233.2 max 70264.6] iters/tick  8.22 cost  1078.180 final_err 2.4493 wall_viol 0.0876 rejected   0 max_stat 2.8e-04 max_primal 3.5e-11
+C unholdable start (soft)      RTI-1 LS         lat_us[med  1209.5 p95  1597.9 p99  1909.8 max  2063.8] iters/tick  1.00 cost  1057.580 final_err 2.7240 wall_viol 0.0878 rejected   0 max_stat 2.7e+03 max_primal 6.4e-01
+C unholdable start (soft)      RTI-1 no-LS      lat_us[med  1163.6 p95  1654.5 p99  1859.9 max  1898.1] iters/tick  1.00 cost  1058.528 final_err 2.6878 wall_viol 0.0878 rejected   0 max_stat 5.3e+03 max_primal 2.4e+00
+C unholdable start (soft)      RTI-2 LS         lat_us[med  2349.2 p95  3370.7 p99  3756.9 max  3894.0] iters/tick  2.00 cost  1069.497 final_err 2.5501 wall_viol 0.0878 rejected   0 max_stat 2.3e+02 max_primal 2.0e-01

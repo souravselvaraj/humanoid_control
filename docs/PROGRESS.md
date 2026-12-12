@@ -36,3 +36,49 @@
 
 ### Next: M1 — minimal CPU optimization
 Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verification. Synthetic humanoid-sized OCP-QP timing (n_x = n_u ∈ {24, 35}, N ∈ {10, 25, 50, 100}).
+
+## M1 — Minimal CPU optimization (2026-12-11)
+
+**Status:** numerical-correctness criteria pass; performance investigated. **Blocked: architectural decision on the MPC QP strategy** (BENCHMARKS.md, "Architectural decision required"). M2 is not started, as instructed.
+
+### Correctness (all tests pass)
+- **Unit and integration tests:** 41 across 9 executables.
+- **QP layer:**
+  - LQR matches the analytical Riccati solution, including the costate and HPIPM's exported P and K.
+  - Random asymmetric constrained QPs agree with ProxQP.
+  - Masked rows are verifiably ignored.
+  - A mode switch reuses the solver.
+  - Humanoid-shaped equalities agree with ProxQP.
+  - Dependent-equality compression is verified.
+  - All failure paths are tested.
+  - Zero heap allocations.
+- **SQP:**
+  - All Jacobians are finite-difference validated, including the SO(3) difference Jacobian.
+  - It converges to the QP solution in one step on QPs.
+  - Pendulum and SO(3) solutions are verified by independent rollouts (states, objective, constraints).
+  - Time-varying equalities are enforced.
+  - Infeasible problems are never reported as Converged.
+  - With soft state constraints, the reported slack equals the measured violation.
+  - Warm starts are faster and reach the same solution.
+  - RTI reports its residuals.
+  - Zero heap allocations.
+
+### Bugs found and fixed in M1
+- `idxs_rev` must be NULL when ns = 0 (HPIPM segfault).
+- Degenerate LICQ test design.
+- **The NLP residuals ignored masks for soft slacks.**
+- Armijo noise near convergence (D-013).
+- Monotone penalty inflation (Powell update, D-013).
+- Units, guess and allocation-accounting bugs in the benchmarks themselves; all documented.
+
+### Performance findings (D-015, D-016, BENCHMARKS.md)
+- **No unexplained overhead.** Our wrapper equals raw HPIPM on identical data, and the SQP's own work is 10–13% of a tick.
+- **The cost is the inequality-constrained QP:** 16–18 IPM iterations × about 4 Riccati-equivalents. The second factor comes from lb = ub equality pairs and is removable by projection.
+- **OCS2's SQP never gives HPIPM inequalities.** Its subproblem costs 0.09–0.52 ms on the same data.
+- **One SQP iteration per tick is insufficient after large disturbances** (pendulum: RTI-1 falls, RTI-2 matches converged SQP).
+
+### Open
+- Architectural decision O1/O2/O3 (above).
+- Poorly conditioned QPs (7.9% accepted).
+- SPEED failing on projected QPs.
+- Jetson inspection and benchmarks (still blocked: no access).

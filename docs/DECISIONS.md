@@ -166,3 +166,54 @@ The dropped rows must be checked on the solution, because they are only redundan
 **Open** (M6/M7):
 - The routine currently allocates.
 - Its use inside the SQP loop and the threshold choice for real centroidal constraints are to be decided with actual Jacobians.
+
+## D-013 SQP globalization details (2026-12-11, M1)
+
+**Decision.** Three rules, each prompted by a measured failure:
+- **ℓ1-merit penalty: Powell's update** μ_k = max(μ_min, κ‖λ‖, ½(μ_{k−1} + κ‖λ‖)), reset every solve. **Evidence:** a monotone μ inflated by a poor initial guess (6.8e6) dominated the merit's rounding noise until the end of the solve.
+- **Armijo noise allowance** 100·ε·(magnitude of the summed merit terms). **Evidence:** without it the line search failed at stationarity of about 3e-6, because merit differences were at the 1e-12 relative level.
+- **Rejected steps.** If no step is accepted the solve fails with `LineSearchFailure`. Steps are never forced.
+
+**Bug fixed in M1.** The NLP residuals recomputed soft slacks without masks and reported a fictitious relaxation of about 1. The true relaxation in that test was 0.0995, matching the rollout.
+
+## D-014 Hard versus relaxed state constraints in SQP (2026-12-11, M1)
+
+**Evidence.** From an unholdable state (pendulum at π − 0.4 with u_max = 2), the first linearized QP with hard state constraints is infeasible. HPIPM reports MinStep, and the SQP correctly returns `QpFailure` without publishing.
+
+With exact-ℓ1 soft state constraints the SQP converges and reports the relaxation it needed. Inputs stay hard.
+
+**Decision.** This confirms PLAN.md §6.4. MPC *state* constraints such as joint position limits are relaxed with exact-ℓ1 slacks, explicitly reported and bounded by the policy-acceptance rule. *Input* constraints (cones, velocity limits) stay hard. The cost is more IPM iterations (D-013 measurement), budgeted in M7.
+
+## D-015 HPIPM primal-dual warm start: not used (2026-12-11, M1)
+
+**Evidence.** Receding-horizon sequences with x0 perturbed per solve (`bench_m1_ocp_qp`, humanoid-shaped QPs):
+- **Primal-dual warm start (HPIPM `warm_start = 2`):** accepted on 0.2% of solves at nx = nu = 24, N = 10, mostly MinStep. P95 rose to 29 ms (iteration cap).
+- **Primal warm start:** reduced mean IPM iterations from 15.6 to 13.1, with 100% accepted.
+- **Likely mechanism:** lb = ub equality rows have both slacks ≈ 0, which HPIPM clips to 0.1, while each one-sided multiplier is individually large. The warm start therefore lies far from the central path. HPIPM's source carries the TODO "lam and t on relaxed central path instead of clipping".
+
+**Decision.**
+- Warm starts use `WarmStart::None` or `Primal` only.
+- `PrimalDual` stays in the wrapper for experiments; the checker rejects its failures. It is not used by the SQP.
+- **Revisit** only with a central-path-consistent dual initialization.
+
+## D-016 M1 performance diagnosis: the cost is the inequality-constrained QP, not overhead (2026-12-11)
+
+Evidence is in BENCHMARKS.md, "M1 performance investigation".
+
+**Breakdown.** In a warm RTI tick, HPIPM's `d_ocp_qp_ipm_solve` is 87–90% of the time; it runs 13–14 IPM iterations (commit `e77e81e`).
+- On identical data, our wrapper and raw HPIPM give the same solve time. Validation and copying add 1–2%.
+- The rest of the SQP (evaluation, linearization, independent KKT check, line search, residuals) is the remaining 10–13%.
+- There is no workspace reallocation (0 heap allocations per solve) and no numerical differentiation.
+- Builds are `-O3 -DNDEBUG`, with BLASFEO on X64_INTEL_HASWELL kernels.
+
+**Comparison with OCS2.** OCS2's SQP (`ocs2_sqp` @2638675, `HpipmInterface.cpp:252–284`) gives HPIPM no box or inequality rows. Inequalities are relaxed-barrier cost terms; equalities are projected out. Its subproblem is therefore an unconstrained LQ, one Riccati pass. On our data the equivalent subproblem solves in 0.10–0.52 ms, against 5–31 ms for our hard-constrained QP: **50–60×**.
+
+**Implications for the alternatives.**
+- **acados:** calls the same HPIPM on the same constrained QP, so it would not change this. Its default partial condensing measured 1.5–3.5× *slower* here (nx = nu).
+- **Extracting OCS2's SQP core:** it is fast only because it does not solve the constrained QP.
+
+**Per-iteration cost (part C, corrected after review).** A BALANCE IPM iteration on our constrained QP costs 3.6–4.4 unconstrained-Riccati-equivalents. About 1 iteration in 5 falls back from Cholesky to an LQ factorization, and there are about 0.33 iterative-refinement steps per iteration. Both are *required* for accuracy with lb = ub equality pairs: disabling either gives 0% acceptance. With the equalities projected out, the cost is 1.5–2.0 per iteration and no fallbacks occur.
+
+A hard-constrained RTI tick is therefore about 16–18 × 2–4 ≈ **30–70 Riccati-equivalents**, or about 30–35 after projection. An OCS2-style subproblem needs about 1.
+
+**Open (architectural decision required).** The options, their measured or inferred costs, and the experiment that decides each are in BENCHMARKS.md, "Architectural decision required". **M2 does not start until this is decided.**

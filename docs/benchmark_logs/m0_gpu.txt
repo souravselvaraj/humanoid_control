@@ -1,0 +1,34 @@
+# device: NVIDIA GeForce RTX 5060 Laptop GPU, sm_120, 26 SMs, max SM clock 1560 MHz, 7.5 GiB, smem/block opt-in 101376 B
+# CUDA driver 13000, runtime 12090, integrated=0
+benchmark                                     median_us     p95_us     p99_us     max_us      extra        n
+empty kernel launch + stream sync                 6.257      7.297      7.869     21.783        nan    10000
+empty kernel enqueue only (no sync)               1.858      2.562      2.697     12.153        nan    10000
+20 kernels launched individually + sync          41.970     44.884     45.221    186.415        nan     2500
+20-kernel CUDA graph launch + sync               12.839     13.381     14.092    124.612        nan     2500
+H2D pinned 4 KiB + sync (extra=GB/s)              6.009      6.465      7.693    159.945       0.68     2000
+D2H pinned 4 KiB + sync (extra=GB/s)              5.513      5.913     12.362     13.727       0.74     2000
+H2D pinned 64 KiB + sync (extra=GB/s)             8.819      9.329     10.342    513.516       7.43     2000
+D2H pinned 64 KiB + sync (extra=GB/s)             7.628      7.979     15.747     28.870       8.59     2000
+H2D pinned 1024 KiB + sync (extra=GB/s)         132.922    144.900    160.819    686.222       7.89     2000
+D2H pinned 1024 KiB + sync (extra=GB/s)         143.660    163.042    171.601    221.077       7.30     2000
+H2D pinned 8192 KiB + sync (extra=GB/s)        1024.689   1213.373   1571.840   1798.563       8.19     2000
+D2H pinned 8192 KiB + sync (extra=GB/s)        1062.347   1256.527   1288.640   1355.514       7.90     2000
+# FMA throughput: FP32 16892 GFLOP/s, FP64 291 GFLOP/s, ratio FP32/FP64 = 58.0
+chol 1 matrix launch+sync fp64 n=24              25.052     26.929     28.057    152.776        nan     5000
+chol batch=256 launch+sync fp64 n=24 (extra=us/mat)     41.604     43.478     48.906    160.133       0.16     2000
+  chol fp64 n=24 residual max ||LL'-A||/||A|| = 2.50e-16
+chol 1 matrix launch+sync fp32 n=24              15.764     17.193     20.609    131.370        nan     5000
+chol batch=256 launch+sync fp32 n=24 (extra=us/mat)     22.061     23.981     25.049     44.079       0.09     2000
+  chol fp32 n=24 residual max ||LL'-A||/||A|| = 1.20e-07
+chol 1 matrix launch+sync fp64 n=35              39.239     41.098     42.494     99.625        nan     5000
+chol batch=256 launch+sync fp64 n=35 (extra=us/mat)    106.096    109.538    111.678    226.990       0.41     2000
+  chol fp64 n=35 residual max ||LL'-A||/||A|| = 3.45e-16
+chol 1 matrix launch+sync fp32 n=35              23.163     24.742     30.947    143.190        nan     5000
+chol batch=256 launch+sync fp32 n=35 (extra=us/mat)     42.788     44.985     49.239    155.357       0.17     2000
+  chol fp32 n=35 residual max ||LL'-A||/||A|| = 1.48e-07
+chol 1 matrix launch+sync fp64 n=70             130.800    132.668    133.815    244.215        nan     5000
+chol batch=256 launch+sync fp64 n=70 (extra=us/mat)    642.455    646.474    736.018    812.879       2.51     2000
+  chol fp64 n=70 residual max ||LL'-A||/||A|| = 3.64e-16
+chol 1 matrix launch+sync fp32 n=70              85.892     87.774     89.393    140.802        nan     5000
+chol batch=256 launch+sync fp32 n=70 (extra=us/mat)    281.368    283.628    294.646    409.941       1.10     2000
+  chol fp32 n=70 residual max ||LL'-A||/||A|| = 1.90e-07
