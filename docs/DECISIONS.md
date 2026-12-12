@@ -267,3 +267,21 @@ The reruns corrected these. **Read literally, D-017 gives no clear winner.** No 
 - **O3** (relaxed barriers) is the reference only.
 - **Next:** the minimal G1 centroidal standing problem, which needs model work from M2/M3. The solver decision is made on its physically representative results.
 - **No further general-purpose solver development.** Recovery (elastic mode) and the adaptive budget stay as measured prototypes until the robot problem shows they are needed.
+
+## D-019 Minimal G1 standing problem: modelling choices and deviations (2026-12-12)
+**Purpose.** Compare O1 / O2 / O3 on a physically representative problem (owner request, D-018). The formulation is MATHEMATICS.md §9.
+
+**Choices not fixed by PLAN.md**, each an assumption to verify:
+- **Friction coefficient μ = 0.6** (rubber on a hard floor; not measured). A sensitivity check with μ = 0.4 is part of the benchmark. The inscribed pyramid uses μ/√2.
+- **Sole rectangle:** PLAN §6.3 simulation geometry (X = 0.085, Y = 0.025, margin 0.85). Not measured on the robot.
+- **Standing posture:**
+  - hip pitch −0.25, knee 0.5, ankle pitch solved by forward kinematics so that each sole is flat; all other joints 0;
+  - base height from the sole height;
+  - a reference choice, not a robot parameter.
+- **Stance stabilization gain:** K_c = 10 s⁻¹.
+- **Cost tolerances** σ: momentum 0.05 m/s and 0.05 m²/s, base position 0.01 m, base orientation 0.05 rad, joints 0.2 rad, forces 50 N, torques 5 N m, joint velocities 1 rad/s.
+
+**Deviations from PLAN.md**, temporary and for this comparison only:
+1. **Joint position limits are hard** for all options. PLAN §6.4 specifies exact-ℓ1 softening, but O2 has no soft rows. In standing the limits are far from active; the benchmark reports their distance.
+2. **The closed-loop "plant" is the centroidal model itself** (Euler, 10 substeps per MPC step) with injected disturbances. MuJoCo needs the WBC to apply centroidal plans (M4/M5). Disturbance-recovery and contact-transition results are therefore model-based only.
+3. **No Pinocchio–MuJoCo agreement test yet** (M2 acceptance). Pending.

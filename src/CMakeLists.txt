@@ -17,3 +17,18 @@ target_link_libraries(hc_sqp PUBLIC hc_ocp hc_qp_hpipm PRIVATE hc_warnings)
 add_library(hc_nlp_ipm ocp/nlp_ipm_solver.cpp)
 target_include_directories(hc_nlp_ipm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(hc_nlp_ipm PUBLIC hc_sqp PRIVATE hc_warnings)
+
+# Robot model (Pinocchio). Control libraries never link MuJoCo.
+add_library(hc_model model/robot_model.cpp)
+target_include_directories(hc_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hc_model PUBLIC pinocchio::pinocchio Eigen3::Eigen PRIVATE hc_warnings)
+
+# Contact geometry (robot-agnostic, Eigen only).
+add_library(hc_contact contact/wrench_cone.cpp)
+target_include_directories(hc_contact PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hc_contact PUBLIC Eigen3::Eigen PRIVATE hc_warnings)
+
+# G1 kinematic-centroidal MPC problem (Pinocchio; never MuJoCo).
+add_library(hc_mpc mpc/centroidal_ocp.cpp)
+target_include_directories(hc_mpc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hc_mpc PUBLIC hc_model hc_contact hc_ocp PRIVATE hc_warnings)

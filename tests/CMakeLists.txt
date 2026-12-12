@@ -59,3 +59,11 @@ target_link_libraries(test_qp_scaling PRIVATE hc_qp_hpipm hc_test_support)
 # EXPERIMENTAL O2 (interposes malloc for the allocation test).
 hc_add_test(test_nlp_ipm ocp/test_nlp_ipm.cpp support/malloc_counter.cpp)
 target_link_libraries(test_nlp_ipm PRIVATE hc_nlp_ipm hc_test_support)
+
+# M2/M3 (G1 standing problem): contact geometry and robot model.
+hc_add_test(test_wrench_cone contact/test_wrench_cone.cpp)
+target_link_libraries(test_wrench_cone PRIVATE hc_contact proxsuite::proxsuite)
+hc_add_test(test_robot_model model/test_robot_model.cpp)
+target_link_libraries(test_robot_model PRIVATE hc_model)
+hc_add_test(test_centroidal_ocp mpc/test_centroidal_ocp.cpp)
+target_link_libraries(test_centroidal_ocp PRIVATE hc_mpc hc_sqp hc_test_support)
