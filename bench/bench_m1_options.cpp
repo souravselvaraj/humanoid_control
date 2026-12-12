@@ -288,13 +288,13 @@ void partS(int n, int N, bool structured, int ticks) {
     Controller cold, rti;  // evaluateOriginal always judges the hard problem `prob`
   };
   std::vector<Opt> opts;
-  opts.push_back({"O1", sqpController("O1 cold", prob, sqpBudget(100), 100), sqpController("O1 RTI-1", prob, sqpBudget(1), 100)});
-  opts.push_back({"O1a", sqpController("O1 cold", prob, sqpBudget(100), 100), sqpController("O1 adaptive<=4", prob, sqpBudget(4, true), 100)});
+  opts.push_back({"O1", sqpController("O1 cold", prob, sqpBudget(100), 200), sqpController("O1 RTI-1", prob, sqpBudget(1), 200)});
+  opts.push_back({"O1a", sqpController("O1 cold", prob, sqpBudget(100), 200), sqpController("O1 adaptive<=4", prob, sqpBudget(4, true), 200)});
   opts.push_back({"O2k", ipmController("O2 cold", prob, ipmBudget(200, "keep")), ipmController("O2 RTI-1 keep", prob, ipmBudget(1, "keep"))});
   opts.push_back({"O2f", ipmController("O2 cold", prob, ipmBudget(200, "fixed1e-4")), ipmController("O2 RTI-1 fixed1e-4", prob, ipmBudget(1, "fixed1e-4"))});
   opts.push_back({"O2a", ipmController("O2 cold", prob, ipmBudget(200, "keep")), ipmController("O2 adaptive<=4 keep", prob, ipmBudget(4, "keep", true))});
-  opts.push_back({"O3", sqpController("O3 cold (0.1,5)", o3_ocs2, sqpBudget(100), 100), sqpController("O3 RTI-1 (0.1,5)", o3_ocs2, sqpBudget(1), 100)});
-  opts.push_back({"O3t", sqpController("O3 cold (1e-2,0.1)", o3_tight, sqpBudget(100), 100), sqpController("O3 RTI-1 (1e-2,0.1)", o3_tight, sqpBudget(1), 100)});
+  opts.push_back({"O3", sqpController("O3 cold (0.1,5)", o3_ocs2, sqpBudget(100), 200), sqpController("O3 RTI-1 (0.1,5)", o3_ocs2, sqpBudget(1), 200)});
+  opts.push_back({"O3t", sqpController("O3 cold (1e-2,0.1)", o3_tight, sqpBudget(100), 200), sqpController("O3 RTI-1 (1e-2,0.1)", o3_tight, sqpBudget(1), 200)});
 
   std::mt19937 rng(3);
   std::normal_distribution<double> rel(0.0, 0.01), pert(0.0, 0.05);
@@ -380,8 +380,8 @@ void partC(int n, int N) {
     const test::RandomOcp rnd = test::makeRandomOcp(o);
     const test::LinearOcp p(rnd.qp, o.gamma, rnd.M);
     const test::RelaxedBarrierOcp p3(p, {1e-2, 0.1});
-    std::vector<Controller> cs = {sqpController("O1", p, sqpBudget(100), 100), ipmController("O2", p, ipmBudget(200, "keep")),
-                                  sqpController("O3 (1e-2,0.1)", p3, sqpBudget(100), 100)};
+    std::vector<Controller> cs = {sqpController("O1", p, sqpBudget(100), 200), ipmController("O2", p, ipmBudget(200, "keep")),
+                                  sqpController("O3 (1e-2,0.1)", p3, sqpBudget(100), 200)};
     for (Controller& c : cs) {
       std::vector<VectorXd> xs = rnd.x_nominal, us = rnd.u_nominal;
       const Out r = c.solve(rnd.qp.x0(), xs, us);
