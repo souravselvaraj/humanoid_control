@@ -92,7 +92,7 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
   stance_.assign(static_cast<std::size_t>(s_.N + 1), {true, true});
   swing_ref_.assign(static_cast<std::size_t>(s_.N + 1), {0.0, 0.0, 0.0, 0.0});
   x_ref_ = VectorXd::Zero(kNxq);
-  u_ref_ = VectorXd::Zero(kNu);
+  u_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNu));
   wx_ = VectorXd::Zero(kNx);
   wx_.segment<3>(0).setConstant(1.0 / s_.sigma_hlin);
   wx_.segment<3>(3).setConstant(1.0 / s_.sigma_hang);
@@ -119,7 +119,10 @@ void CentroidalOcp::setSwingReference(int k, Side side, double z_ref, double zdo
   r[2 * static_cast<int>(side) + 1] = zdot_ref;
 }
 void CentroidalOcp::setStateReference(const VectorXd& x_ref) { x_ref_ = x_ref; }
-void CentroidalOcp::setInputReference(const VectorXd& u_ref) { u_ref_ = u_ref; }
+void CentroidalOcp::setInputReference(const VectorXd& u_ref) {
+  for (auto& u : u_ref_) u = u_ref;
+}
+void CentroidalOcp::setInputReference(int k, const VectorXd& u_ref) { u_ref_.at(static_cast<std::size_t>(k)) = u_ref; }
 
 VectorXd CentroidalOcp::stateFromConfiguration(const VectorXd& q) {
   VectorXd x = VectorXd::Zero(kNxq);
@@ -127,22 +130,29 @@ VectorXd CentroidalOcp::stateFromConfiguration(const VectorXd& q) {
   return x;
 }
 
-VectorXd CentroidalOcp::gravityCompensation(const VectorXd& x) const {
+VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right) const {
   pinocchio::Data data(robot_.model());
   const VectorXd q = x.tail(kNq);
   pinocchio::framesForwardKinematics(robot_.model(), data, q);
   const Vector3d c = pinocchio::centerOfMass(robot_.model(), data, q);
   const Vector3d pl = data.oMf[robot_.soleFrame(Side::Left)].translation();
   const Vector3d pr = data.oMf[robot_.soleFrame(Side::Right)].translation();
-  // Lever rule along y for the vertical forces; residual moment about the CoM shared as sole torques.
-  const double alpha = (c.y() - pr.y()) / (pl.y() - pr.y());
-  const Vector3d fl(0, 0, alpha * mg_), fr(0, 0, (1.0 - alpha) * mg_);
-  const Vector3d moment = (pl - c).cross(fl) + (pr - c).cross(fr);
   VectorXd u = VectorXd::Zero(kNu);
-  u.segment<3>(0) = fl;
-  u.segment<3>(3) = -0.5 * moment;
-  u.segment<3>(6) = fr;
-  u.segment<3>(9) = -0.5 * moment;
+  if (left && right) {
+    // Lever rule along y for the vertical forces; residual moment about the CoM shared as sole torques.
+    const double alpha = (c.y() - pr.y()) / (pl.y() - pr.y());
+    const Vector3d fl(0, 0, alpha * mg_), fr(0, 0, (1.0 - alpha) * mg_);
+    const Vector3d moment = (pl - c).cross(fl) + (pr - c).cross(fr);
+    u.segment<3>(0) = fl;
+    u.segment<3>(3) = -0.5 * moment;
+    u.segment<3>(6) = fr;
+    u.segment<3>(9) = -0.5 * moment;
+  } else if (left || right) {
+    const Vector3d ps = left ? pl : pr, f(0, 0, mg_);
+    const int o = left ? 0 : 6;
+    u.segment<3>(o) = f;
+    u.segment<3>(o + 3) = -(ps - c).cross(f);
+  }
   return u;
 }
 
@@ -194,8 +204,9 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
   double cost = 0.0;
   for (int i = 0; i < 6; ++i) cost += 0.5 * tf * std::pow(wx_(i) * (hb(i) - x_ref_(i)), 2);
   for (int i = 0; i < kNv; ++i) cost += 0.5 * tf * std::pow(wx_(6 + i) * w.dq(i), 2);
+  const VectorXd& u_ref = u_ref_[ks];
   if (!terminal)
-    for (int i = 0; i < kNu; ++i) cost += 0.5 * std::pow(wu_(i) * (u(i) - u_ref_(i)), 2);
+    for (int i = 0; i < kNu; ++i) cost += 0.5 * std::pow(wu_(i) * (u(i) - u_ref(i)), 2);
   e.cost = cost;
 
   // ---- state bounds (joint positions, stages >= 1) ----------------------------------------------------
@@ -338,7 +349,8 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
         e.Gx.block(r, 6, 6, kNv) = w.tmp6;
         // Swing row from LOCAL quantities: zdot = e_z^T R (J_lin v). With R(q (+) d) = R Exp(J_ang d):
         //   d/dd = e_z^T R (d(J_lin v)/dq + J_lin dv/dq) - e_z^T R [J_lin v]x J_ang, and dz/dd = (J_LWA)_z.
-        // (Pinocchio's LOCAL_WORLD_ALIGNED velocity derivative disagreed with finite differences here.)
+        // (Using getFrameVelocityDerivatives with LOCAL_WORLD_ALIGNED instead failed the finite-difference
+        //  test; most likely a convention mismatch in our use of it -- not investigated, not a library claim.)
         const int rs = kRowSwing + i;
         const Eigen::RowVector3d rz = R[i].row(2);
         const Vector3d a = w.Jl[i].topRows<3>() * w.v;
@@ -366,7 +378,7 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
     e.gx.tail(kNv).noalias() = w.Jd.transpose() * W2.cwiseProduct(w.dq);
     e.Hxx.bottomRightCorner(kNv, kNv).noalias() = w.Jd.transpose() * W2.asDiagonal() * w.Jd;
     if (!terminal) {
-      e.gu = wu_.array().square().matrix().cwiseProduct(u - u_ref_);
+      e.gu = wu_.array().square().matrix().cwiseProduct(u - u_ref);
       e.Huu.setZero();
       e.Huu.diagonal() = wu_.array().square().matrix();
       e.Hux.setZero();

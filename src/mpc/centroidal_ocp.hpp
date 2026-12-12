@@ -60,11 +60,16 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   const pinocchio::SE3& anchor(model::Side side) const;
   void setSwingReference(int k, model::Side side, double z_ref, double zdot_ref);
   void setStateReference(const Eigen::VectorXd& x_ref);
-  void setInputReference(const Eigen::VectorXd& u_ref);
+  void setInputReference(const Eigen::VectorXd& u_ref);           // all stages
+  void setInputReference(int k, const Eigen::VectorXd& u_ref);    // one stage (mode-consistent references)
+  const Eigen::VectorXd& inputReference(int k) const { return u_ref_[static_cast<std::size_t>(k)]; }
 
-  // Gravity-compensating input at state x (both feet in stance): vertical force split by the lever rule
-  // along y, remaining moment about the CoM shared equally as sole torques; v_j = 0.
-  Eigen::VectorXd gravityCompensation(const Eigen::VectorXd& x) const;
+  // Gravity-compensating input at state x for the given stance feet (v_j = 0, swing wrench 0):
+  //   double support: vertical force split by the lever rule along y, the remaining moment about the
+  //   CoM shared equally as sole torques; single support: m g on the stance foot, moment balanced by
+  //   its own torque.
+  Eigen::VectorXd referenceInput(const Eigen::VectorXd& x, bool left, bool right) const;
+  Eigen::VectorXd gravityCompensation(const Eigen::VectorXd& x) const { return referenceInput(x, true, true); }
   // State x = (0, q).
   static Eigen::VectorXd stateFromConfiguration(const Eigen::VectorXd& q);
 
@@ -83,7 +88,8 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   std::vector<std::array<bool, 2>> stance_;
   std::vector<std::array<double, 4>> swing_ref_;  // z_L, zdot_L, z_R, zdot_R
   pinocchio::SE3 anchor_[2];
-  Eigen::VectorXd x_ref_, u_ref_, wx_, wu_;
+  Eigen::VectorXd x_ref_, wx_, wu_;
+  std::vector<Eigen::VectorXd> u_ref_;
 };
 
 }  // namespace hc::mpc

@@ -8,7 +8,10 @@
 #include "support/fd_check.hpp"
 #include "support/original_problem.hpp"
 
+#include <pinocchio/algorithm/aba.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
 #include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/kinematics.hpp>
 #include <pinocchio/multibody/data.hpp>
 
 #include <memory>
@@ -79,6 +82,54 @@ TEST(CentroidalOcp, DerivativesMatchFiniteDifferencesOnTheManifold) {
       SCOPED_TRACE("sample " + std::to_string(t) + " stage " + std::to_string(k));
       test::checkStage(p, k, x, k < 4 ? u : VectorXd(), 2e-6);
     }
+  }
+}
+
+// Independent check of the momentum equation (not self-consistent with the model's own formulas):
+// Pinocchio's forward dynamics (ABA) with the sole wrenches as external forces and arbitrary joint
+// torques and velocities, then the centroidal momentum rate dh_G/dt; it must equal m * hbar_dot of the
+// model (gravity, forces, lever arms about the CoM, torques; [lin; ang] ordering, world axes).
+TEST(CentroidalOcp, MomentumRateMatchesPinocchioForwardDynamicsWithExternalForces) {
+  auto pp = standingProblem(2);
+  mpc::CentroidalOcp& p = *pp;
+  const pinocchio::Model& m = robot().model();
+  pinocchio::Data d(m);
+  std::mt19937 rng(9);
+  std::uniform_real_distribution<double> ud(-1.0, 1.0);
+  for (int t = 0; t < 10; ++t) {
+    VectorXd x = mpc::CentroidalOcp::stateFromConfiguration(robot().standingConfiguration());
+    VectorXd tangent = VectorXd::Zero(35), xp(36);
+    for (int i = 6; i < 35; ++i) tangent(i) = 0.3 * ud(rng);
+    p.integrate(0, x, tangent, xp);
+    x = xp;
+    for (int i = 0; i < 6; ++i) x(i) = 0.5 * ud(rng);
+    VectorXd u(35);
+    for (int i = 0; i < 35; ++i) u(i) = ud(rng);
+    u.segment<3>(0) *= 100.0; u.segment<3>(6) *= 100.0; u.segment<3>(3) *= 10.0; u.segment<3>(9) *= 10.0;
+    ocp::StageEvaluation e;
+    e.allocate(p.structure(0), 36, 35);
+    p.evaluate(0, x, u, false, e);
+    const Eigen::Matrix<double, 6, 1> hbar_dot = (e.f.head<6>() - x.head<6>()) / p.settings().dt;
+
+    const VectorXd q = x.tail(30);
+    VectorXd v(29), tau = VectorXd::Zero(29);
+    for (int i = 0; i < 29; ++i) v(i) = ud(rng);
+    for (int i = 6; i < 29; ++i) tau(i) = 20.0 * ud(rng);
+    pinocchio::framesForwardKinematics(m, d, q);
+    PINOCCHIO_ALIGNED_STD_VECTOR(pinocchio::Force) fext(static_cast<std::size_t>(m.njoints), pinocchio::Force::Zero());
+    for (int i = 0; i < 2; ++i) {
+      const auto frame = robot().soleFrame(static_cast<Side>(i));
+      const Eigen::Vector3d pt = d.oMf[frame].translation();
+      const Eigen::Vector3d f = u.segment<3>(6 * i), tq = u.segment<3>(6 * i + 3);
+      const pinocchio::Force world(f, tq + pt.cross(f));  // about the world origin, world axes
+      const auto j = m.frames[frame].parentJoint;
+      fext[j] += d.oMi[j].actInv(world);                  // joint-local (Convention::LOCAL)
+    }
+    const VectorXd a = pinocchio::aba(m, d, q, v, tau, fext);
+    pinocchio::computeCentroidalMomentumTimeVariation(m, d, q, v, a);
+    const Eigen::Matrix<double, 6, 1> dhg = d.dhg.toVector() / robot().mass();
+    EXPECT_LE((dhg - hbar_dot).lpNorm<Eigen::Infinity>(), 1e-9 * (1.0 + hbar_dot.norm())) << "sample " << t << "\n"
+        << dhg.transpose() << "\n" << hbar_dot.transpose();
   }
 }
 

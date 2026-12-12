@@ -12,13 +12,18 @@
 #include "ocp/nonlinear_ocp.hpp"
 
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace hc::test {
 
 struct RelaxedBarrierSettings {
-  double mu = 0.1;     // OCS2 default inequalityConstraintMu (legged_control, wb_humanoid_mpc)
-  double delta = 5.0;  // OCS2 default inequalityConstraintDelta (units of the constraint row!)
+  RelaxedBarrierSettings(double mu_ = 0.1, double delta_ = 5.0) : mu(mu_), delta(delta_) {}  // NOLINT
+  double mu;     // OCS2 default inequalityConstraintMu 0.1 (legged_control, wb_humanoid_mpc)
+  double delta;  // OCS2 default inequalityConstraintDelta 5.0 (units of the constraint row!)
+  // Optional per-row parameters (kind 'u' input box, 'x' state box, 'g' general row; row index within
+  // its kind). Returns false to use (mu, delta).
+  std::function<bool(int k, char kind, int row, double& mu, double& delta)> per_row;
 };
 
 class RelaxedBarrierOcp final : public ocp::NonlinearOcp {
@@ -54,25 +59,27 @@ class RelaxedBarrierOcp final : public ocp::NonlinearOcp {
     const auto& st = inner_.structure(k);
     const auto ks = static_cast<std::size_t>(k);
     const int nbu = static_cast<int>(st.idxbu.size()), nbx = static_cast<int>(st.idxbx.size());
-    auto relax = [&](double v, double lb, double ub, double& mlb, double& mub, double& d1, double& d2) {
+    auto relax = [&](char kind, int row, double v, double lb, double ub, double& mlb, double& mub, double& d1, double& d2) {
       // Returns the barrier value; d1 = dB/dv, d2 = d2B/dv2 (sum over the active sides).
       d1 = d2 = 0.0;
       if (mlb != 0.0 && mub != 0.0 && lb == ub) return 0.0;  // equality: stays hard
+      double mu = s_.mu, dl = s_.delta;
+      if (s_.per_row && !s_.per_row(k, kind, row, mu, dl)) { mu = s_.mu; dl = s_.delta; }
       double value = 0.0;
-      if (mlb != 0.0) { value += barrier(v - lb, &d1, &d2, 1.0); mlb = 0.0; }
-      if (mub != 0.0) { value += barrier(ub - v, &d1, &d2, -1.0); mub = 0.0; }
+      if (mlb != 0.0) { value += barrier(v - lb, &d1, &d2, 1.0, mu, dl); mlb = 0.0; }
+      if (mub != 0.0) { value += barrier(ub - v, &d1, &d2, -1.0, mu, dl); mub = 0.0; }
       return value;
     };
     for (int i = 0; i < nbu; ++i) {
       const int j = st.idxbu[static_cast<std::size_t>(i)];
       double d1, d2;
-      e.cost += relax(u(j), e.lbu(i), e.ubu(i), e.mask_lbu(i), e.mask_ubu(i), d1, d2);
+      e.cost += relax('u', i, u(j), e.lbu(i), e.ubu(i), e.mask_lbu(i), e.mask_ubu(i), d1, d2);
       if (derivatives) { e.gu(j) += d1; e.Huu(j, j) += d2; }
     }
     for (int i = 0; i < nbx; ++i) {
       const int j = st.idxbx[static_cast<std::size_t>(i)];
       double d1, d2;
-      e.cost += relax(e.xb(i), e.lbx(i), e.ubx(i), e.mask_lbx(i), e.mask_ubx(i), d1, d2);
+      e.cost += relax('x', i, e.xb(i), e.lbx(i), e.ubx(i), e.mask_lbx(i), e.mask_ubx(i), d1, d2);
       if (derivatives) { e.gx(j) += d1; e.Hxx(j, j) += d2; }
     }
     if (st.ng == 0) return;
@@ -80,7 +87,7 @@ class RelaxedBarrierOcp final : public ocp::NonlinearOcp {
     Eigen::VectorXd& c = c_[ks];
     for (int i = 0; i < st.ng; ++i) {
       double d1, d2;
-      e.cost += relax(e.g(i), e.lg(i), e.ug(i), e.mask_lg(i), e.mask_ug(i), d1, d2);
+      e.cost += relax('g', i, e.g(i), e.lg(i), e.ug(i), e.mask_lg(i), e.mask_ug(i), d1, d2);
       c(i) = d1;
       w(i) = d2;
     }
@@ -99,8 +106,7 @@ class RelaxedBarrierOcp final : public ocp::NonlinearOcp {
 
  private:
   // Adds dB/dv and d2B/dv2 for h = sgn * (v - bound) and returns B(h).
-  double barrier(double h, double* d1, double* d2, double sgn) const {
-    const double mu = s_.mu, dl = s_.delta;
+  static double barrier(double h, double* d1, double* d2, double sgn, double mu, double dl) {
     if (h > dl) {
       *d1 += sgn * (-mu / h);
       *d2 += mu / (h * h);
