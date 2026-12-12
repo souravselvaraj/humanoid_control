@@ -111,6 +111,10 @@ Out fromIpm(const ocp::IpmResult& r) {
   return o;
 }
 
+// ProxQP feasibility verdict on failing O1 QPs (parts S/F). Off in part C: dense ProxQP on the poorly
+// conditioned family needs minutes per QP (observed), so its failures are classified by status only.
+bool g_proxqp_verdict = true;
+
 // ---- controller factories (each owns its solver) -------------------------------------------------
 Controller sqpController(const std::string& name, const ocp::NonlinearOcp& p, ocp::SqpSettings s, int qp_cap = 200) {
   auto solver = std::make_shared<ocp::SqpSolver>(p, qp::HpipmMode::Balance, 200, qp_cap, ocp::QpStrategy::ProjectEqualities);
@@ -125,7 +129,7 @@ Controller sqpController(const std::string& name, const ocp::NonlinearOcp& p, oc
   c.solve = [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
             Out o = fromSqp(solver->solve(x, xs, us, s));
             // Diagnose QP failures: HPIPM / projection status of the failing QP.
-            if (!o.usable && !solver->iterationLog().empty()) {
+            if (!o.usable && g_proxqp_verdict && !solver->iterationLog().empty()) {
               o.status += std::string(":") + qp::toString(solver->iterationLog().back().qp.status);
               // Independent feasibility verdict on the failing QP (ProxQP dense, infeasibility detection).
               const test::DenseQp d = test::toDense(solver->lastQp());
@@ -450,7 +454,8 @@ void partC(int n, int N) {
   test::RandomQpOptions o;
   o.nx = n; o.nu = n; o.N = N; o.nbx = 12; o.n_wrench = 12; o.n_cone = 32; o.n_equality = 12;
   o.contact_schedule = true; o.segment = 5; o.gamma = 0.3; o.cost_condition_exp = 3.0; o.state_scale_exp = 1.5;
-  std::printf("C  poorly conditioned cold convergence nx=nu=%d N=%d (8 seeds)\n", n, N);
+  g_proxqp_verdict = false;
+  std::printf("C  poorly conditioned cold convergence nx=nu=%d N=%d (8 seeds; no ProxQP verdict)\n", n, N);
   std::map<std::string, std::vector<double>> times, viol;
   std::map<std::string, int> conv;
   std::map<std::string, std::map<std::string, int>> status;
