@@ -292,7 +292,7 @@ The schedule is fixed in this table, so no re-creation occurs. Moving-schedule n
 | projected, 1 Ruiz sweep | 95 % | 50 |
 | projected, cost factor only | 28 % | 19 |
 
-**Why it fails.** HPIPM's tolerances are absolute in scaled units. With factors up to the 10⁴ clamp, a 1e-8 scaled residual maps to ~1e-4…1e-3 in original units. Scaling is kept as an option (default off) for later physical problems. It is not a fix here.
+**Why it fails (hypothesis, not measured).** HPIPM's tolerances are absolute in scaled units. With factors up to the 10⁴ clamp, a 1e-8 scaled residual would map to ~1e-4…1e-3 in original units. Consistent with this, the rejected scaled solves fail on stationarity and complementarity. Scaling is kept as an option (default off) for later physical problems. It is not a fix here.
 
 **5. SPEED / SPEED_ABS** (re-evaluated after projection and scaling).
 - Full-QP SPEED: 0 % everywhere.
@@ -349,19 +349,20 @@ Every inequality becomes a relaxed log-barrier cost; equalities stay hard (proje
 | O3 RTI-1, all three parameter sets | 2.14–2.16 (falls) | 0 | **26–43** | **26–43 N m (limit 2)** | 36–41 / 42–51 | 1 |
 
 **C. start at π − 0.4** (not holdable: m g l sin 0.4 = 3.8 > u_max).
-- Hard O1 with ≥ 2 iterations per tick "succeeds" (final error 0.017) only by holding the previous input for 46 rejected ticks: the pendulum falls and is swung up again.
+- Hard O1 with ≥ 2 iterations per tick ends at final error 0.017 after holding the previous input for 46 rejected ticks. **Inferred, trajectory not inspected:** the pendulum fell and was swung up again.
 - Elastic recovery, O2 and O3 all end at 2.1–3.0. O2 converged ends in `StepFailure` on 198/200 ticks.
 - The final error is a poor discriminator here, because the outcome depends on non-convex global behaviour (falling, re-swing-up) and on the fallback, not on the solver.
 
 **Reading (measured, this problem only).**
 - **O2 has the cheapest hard-constrained iteration**: 2.3× faster than O1 on this tiny problem.
-- **O2 does not survive the kick at any budget or barrier policy, including converged (180 Newton iterations per tick).** When the hard problem is infeasible, the infeasible-start interior point stalls and publishes poor plans. The prototype has no elastic mode.
+- **O2 (ungated) does not survive the kick at any budget or barrier policy, including converged (180 Newton iterations per tick).** It publishes unconverged iterates of an infeasible hard problem. The prototype has no elastic mode.
 - **O3 with OCS2-default parameters commands up to 43 N m against a 2 N m limit.** The actuator saturates and the pendulum falls. Penalty parameters tied to physical units must be tuned per constraint, and even the tightest pair tried violates the input limit by 26 N m.
-- **Only O1 survives the kick.** Hard O1 holds the previous input on infeasible ticks. With elastic recovery, RTI-1 survives with zero rejected ticks and classifies each failure as physical or numerical.
-- **Adaptive iteration is not uniformly better.** In B, adaptive O1 with recovery fell where RTI-1 with recovery did not: more iterations converge further on the non-convex elastic problem, toward a worse local solution. More iterations ≠ better closed loop. This must be evaluated on the real problem before an adaptive policy is chosen.
+- **Only O1 survives the kick in this run, but the comparison was unequal.** O1 rejected infeasible ticks and held the previous input; O2 published every iterate. A rerun gates O2 the same way (see "Fair-comparison reruns" below). With elastic recovery, O1 RTI-1 survives with zero rejected ticks and classifies each failure as physical or numerical.
+- **Adaptive iteration is not uniformly better (measured); the reason is not.** In B, adaptive O1 with recovery fell where RTI-1 with recovery did not. Hypothesis: more iterations converge further on the non-convex elastic problem toward a worse local solution. The adaptive policy must be evaluated on the real problem before it is chosen.
 - **Elastic solves are expensive** (exact-ℓ1 rows: 41–66 IPM iterations). Recovery ticks raised O1's P99 to 2.2 ms here.
 
 ### Synthetic humanoid-shaped OCPs, contact schedule moving every tick (`bench_m1_options … SC 100`, commit `3803fd7`)
+*First run, superseded in part by the fair-comparison reruns below. Two problems with it: this mode flips stance/swing under a warm start with the old pattern, and O2 entered the measured window after only 31 single iterations, not converged. The O1 rows and the infeasibility diagnosis stand. Read "plan ineq" as inequality rows at the nodes only: O1 RTI-1 plans carry dynamics defects up to 0.6.*
 - **Problem.** x⁺ = Ax + Bu + b + 0.3 tanh(Mx). 12 wrench inputs with 32 one-sided cone rows; 12 stance equality rows; input boxes; 12 state boxes. The 5-stage stance/swing schedule shifts by one stage per tick, so dimensions change every tick: O1 re-creates HPIPM on **100/100 ticks**, and that cost is included.
 - **Variants.**
   - "dense": equality rows on all inputs.
@@ -406,21 +407,73 @@ Every inequality becomes a relaxed log-barrier cost; equalities stay hard (proje
 - **Inferred transfer** (not measured): the Pinocchio kernels of one MPC stage take ~10 µs median on the laptop (M0 "MPC stage bundle"). A derivative evaluation would therefore cost ≥ N × 10 µs plus chain-rule assembly (unmeasured), i.e. ≥ 0.5 ms at N = 50, for every option alike.
 
 **Poorly conditioned nonlinear family** (cost weights 10^±3, state scale 10^±1.5; 24/25; 8 seeds; cold).
-- **None of O1, O2 or O3 converges** to the absolute NLP tolerances within 100 / 200 iterations.
+- **None of O1, O2 or O3 converges** to the absolute NLP tolerances within 100 / 200 iterations. Rerun with status counts (`m1_options_C2.txt`):
+  - O1: **QpFailure 8/8**. These QPs were not classified: dense ProxQP took minutes per QP on this family, so the verdict was disabled.
+  - O2: iteration limit 8/8.
+  - O3: iteration limit 7/8 and QpFailure 1/8.
 - Original violations: O1 ≤ 2.3e-3, O2 ≤ 2.1e-2, O3 ≤ 7.9e2.
 - The QP-level result above (O1 accepts 100 % of the QPs) does not carry over to NLP convergence with absolute tolerances. **Open**; not investigated further.
 
-### Decision under D-017 (rule fixed before the runs)
-1. **Pendulum kick at matched outcome.** Only O1 survives.
-   - O1 RTI-2: P99 0.53 ms, with 15 infeasible ticks rejected and the input held.
-   - O1 RTI-1 + elastic recovery: P99 2.2 ms, 0 rejected, each recovery classified as physically infeasible or numerical.
-   - O2 fails at every budget and barrier policy, including converged.
-   - O3 fails; it violates the input limit by 26–43 N m.
-2. **35/35 synthetic RTI at matched outcome** (published plans satisfy the original inequalities). Only O1 publishes hard-feasible plans per tick. O2 matches only when converged cold: 0.19–1.0 s against O1's RTI P99 of 8–38 ms.
-3. **Failures are explained.** Every O1 QP failure was independently confirmed infeasible and was correctly rejected.
+### Fair-comparison reruns (after review; commit `97fbf49`, logs `m1_options_P2/F/S2/C2`)
+Three changes from the first run:
+1. **Gated O2 in the pendulum.** O2 publishes a plan only if its inequality and equality violation at the iterate (from h(x,u)) is ≤ 1e-6; otherwise the tick is rejected and the input held, which is the same fallback O1 gets.
+2. **Converged RTI initialization.** Every RTI controller first converges with its own solver, O2 slacks and duals included.
+3. **Fixed-schedule synthetic mode** added. Dynamics defects are now reported beside every latency, together with a measured per-tick breakdown.
 
-**Outcome.** Under the pre-registered rule, **O1 is the winner among the hard-constraint options**. It wins because O2 does not produce hard-feasible plans in real-time operation; O1 does not meet the latency target.
-- **Laptop (preliminary):** 35/25 RTI P99 of 8.2 ms (dense) and 16.7 ms (structured); **35/50 P99 of 22.6–37.5 ms**, above 16 ms already on the laptop.
-- **Jetson (unmeasured):** the Orin's A78AE cores are expected to be slower per core than the laptop's P-cores. PLAN.md §3 gives a *planning estimate* of ~4×; nothing has been measured. If that holds, only 35/25 or smaller has a chance of P99 < 16 ms, and **not without further levers**: tolerance 1e-6 (measured −25 % on the QP), N = 25, BLAS-level projection and condensing, or parallel stage work.
-- O2 stays experimental and is shelved. To become viable it would need warm-start handling (slack re-initialization or shifting), an elastic mode, and cheaper condensing.
-- O3 remains a reference only: its plans violate the original inequalities by 3–130 here.
+**Pendulum B (kick).** Median / P99 µs; "defect" is the worst dynamics defect of the published plans, in rad or rad/s.
+
+| option | final err | rejected | defect | latency |
+|---|---|---|---|---|
+| O1 RTI-2 | **0.22** | 15 | 0.045 | 347 / 518 |
+| O1 RTI-1 + elastic recovery | **0.017** | 0 (45 recovered) | 0.48 | 95 / 2148 |
+| **O2 gated RTI-10 (keep μ)** | **0.22** | 28 | 0.47 | 312 / **324** |
+| O2 gated RTI-1 / RTI-3 (keep μ) | 2.56 / 2.66 | 42 / 62 | ~0.5 | 39 / 44, 99 / 105 |
+| O2 gated, fixed μ = 1e-4, RTI-1 / 3 / 10 | 2.5–2.8 | 26–133 | ~0.5–0.6 | 38–312 / 41–382 |
+| O2 gated converged | 1.25 | 148 | 0.47 | 67 / 6925 |
+
+- At matched outcome (final error 0.22), **gated O2 RTI-10 is 1.6× faster in P99 than O1 RTI-2** (324 vs 518 µs).
+- No other O2 setting survives. Elastic-recovery O1 has a far better outcome (0.017) but a far worse P99, dominated by recovery ticks.
+- In scenario A every option holds. O2 RTI-1 runs at 38 / 49 µs against O1 RTI-1 at 110 / 149 µs.
+
+**Synthetic, FIXED schedule, x_init perturbed 1 % per tick** (`m1_options_FC.txt`; median / P99 ms):
+
+| configuration | O1 RTI-1: latency, defect max, ineq max | O2 RTI-1 (keep μ): latency, defect max, **ineq max**, step | O3 RTI-1 (0.1, 5): latency, ineq max |
+|---|---|---|---|
+| dense 24/25 | 2.8 / 3.4, 5e-4, 1e-15 | 1.1 / 1.4, 5e-4, **2.2e-3**, 0.18 | 1.3 / 1.6, 29 |
+| dense 35/25 | 6.5 / 8.4, 3e-4, 1e-15 | 2.4 / 3.0, 1.7e-3, **2.5e-3**, 0.51 | 2.8 / 3.4, 22 |
+| dense 35/50 | 15.3 / 19.8, 3e-4, 1e-15 | 5.9 / 6.8, 1.4e-3, **2.9e-3**, 0.49 | 5.9 / 7.4, 40 |
+| structured 35/25 | 6.1 / 7.2, 2e-4, 7e-16 | 2.2 / 2.7, 1.1e-3, **0.16**, 0.54 | 2.5 / 2.9, 8.1 |
+| structured 35/50 | 14.7 / 16.5, 2e-4, 9e-16 | 5.1 / 5.8, 1.5e-3, **0.054**, 0.39 | 5.4 / 6.2, 8.7 |
+| structured 24/25, 24/50 | 28 % / 37 % usable (the rest ProxQP-infeasible QPs) | 1.0 / 1.1, 2.2 / 2.7, ineq 2.4e-3 / 0.16 | |
+
+- With a fixed schedule and a converged start, **O2 RTI-1 is 2.4–2.9× faster per tick than O1 RTI-1**.
+- O2's steps are healthy (median 0.18–0.54).
+- But its plans **violate the original inequalities by 2e-3 to 0.16**. O1's plans violate them by ~1e-15 at the nodes. Neither has *physical* feasibility established; see the decision below.
+- O1 adaptive (≤ 4 iterations) reduces the defects to ~1e-7 at about 3× the latency: 35/25 P99 20.9 ms.
+
+**Synthetic, MOVING schedule, converged start** (`m1_options_S2.txt`, 35/35). The O2 behaviour of the first run is confirmed: after schedule changes its steps stay at 1e-5 to 1e-3 per tick, and its plans violate inequalities by 3.6–77 and equalities by 8–87, at 2.1–5.8 ms per tick.
+- O1 RTI-1: dense 35/25 at 7.0 / 10.5 ms with defect ≤ 0.06; 35/50 at 18.4 / 22.5 ms with defect ≤ 0.61. Structured: 10.2 / 13.1 and 28.0 / 31.8 ms.
+- O1 adaptive: defects ~1e-7, at 2.5–3.5× the latency.
+
+**Where the time goes** (fixed schedule, dense 35/50, median µs per tick, measured):
+
+| | eval | linearize | condense | projection | HPIPM | KKT / step check | residuals | other | total |
+|---|---|---|---|---|---|---|---|---|---|
+| O1 RTI-1 | 1493 (10 %) | 505 | — | 1752 (11 %) | **10096 (66 %)** | 353 | 219 | ~900 | 15308 |
+| O2 RTI-1 | 1399 (24 %) | 563 | 650 (11 %) | **1484 (25 %)** | 389 (7 %) | 364 | 420 | ~650 | 5918 |
+
+O2's cost is dominated by stage-wise work: evaluation, projection, condensing, linearization, step and checks, about 85 %. All of it is independent across stages; only the Riccati inside HPIPM is sequential. **Inferred, not measured:** this makes O2's per-iteration work a better target for multithreading and later GPU batching than O1's nested IPM, which is 66 % sequential Riccati iterations. Measured parallel speedups do not exist yet.
+
+### Decision status (rule D-017, read literally; owner guidance of 2026-12-12)
+- **The literal D-017 rule gives no clear winner.**
+  - The plant violates the pendulum limits by 0.1 in every kick run, so nobody meets the "no plant violation" condition.
+  - At matched outcome, O2's P99 advantage is 1.6× (pendulum kick), below the 2× threshold.
+- **Owner guidance:** a 1.6× edge at comparable closed-loop performance can still matter, especially on the Jetson, and neither solver has demonstrated physical feasibility.
+  - O1's RTI defects reach 0.06–0.6 (moving schedule) and 3e-4 (fixed).
+  - O2's inequality violations reach 2e-3…0.16 (fixed schedule), and are large after schedule changes.
+  - Both must be evaluated in physical units on the real robot formulation.
+- **Next:** the minimal G1 centroidal standing problem (full 23-joint model, Pinocchio centroidal dynamics, two 6D contact wrenches, friction/CoP rows, stance equalities, URDF limits, N = 25), comparing O1 (baseline), O2 (experimental performance candidate) and O3 (reference). Synthetic experiments stop here.
+- **Known O2 weaknesses to watch on the robot problem** (measured above):
+  - truncated steps after contact-schedule changes;
+  - small but nonzero inequality violations in RTI;
+  - no elastic mode.

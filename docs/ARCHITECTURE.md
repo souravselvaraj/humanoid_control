@@ -27,7 +27,7 @@ src/ocp/equality_projection.*   O1: removes inactive rows, fixes inputs, elimina
 src/ocp/qp_scaling.*            structure-preserving Ruiz scaling (optional, off; §7)
 src/qp/projected_hpipm_solver.* O1 backend: projection + HPIPM with run-time dimensions (in-place re-creation)
 src/qp/scaled_backend.*         scaling decorator over either backend
-src/ocp/nlp_ipm_solver.*        EXPERIMENTAL O2: NLP primal-dual interior point (§8; shelved, D-018)
+src/ocp/nlp_ipm_solver.*        EXPERIMENTAL O2: NLP primal-dual interior point (§8; performance candidate, D-018)
 tests/support/                  test problems (QP-as-NLP with optional nonlinearity, pendulum, SO(3)),
                                 random structured QPs, dense reformulation, QP transforms, malloc counter
 bench/                          M0 micro-benchmarks; M1 QP sweep, profile (A/B/C), pendulum cases/closed loop

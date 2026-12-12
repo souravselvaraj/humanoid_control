@@ -1,0 +1,6 @@
+# bench_m1_options: CPU 2, compiler 11.4.0; O3 is a REFERENCE (relaxed barriers do not enforce inequalities)
+C  poorly conditioned cold convergence nx=nu=24 N=25 (8 seeds; no ProxQP verdict)
+  O1               converged 0/8 | med   81782.7 us | original max primal violation max 2.3e-03 | QpFailure/Failure:8 
+  O2               converged 0/8 | med  199872.5 us | original max primal violation max 2.1e-02 | IterationLimit/IterationCap:8 
+  O3 (1e-2,0.1)    converged 0/8 | med  116210.1 us | original max primal violation max 7.9e+02 | IterationLimit/IterationCap:7 QpFailure/Failure:1 
+exit 0

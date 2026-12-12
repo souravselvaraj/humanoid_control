@@ -84,7 +84,10 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - Jetson inspection and benchmarks (still blocked: no access).
 
 ## M1 follow-up — O1 / O2 / O3 comparison (2026-12-11)
-**Status:** done on the laptop. Decision recorded in D-018: **O1 selected**, and the **latency target is not met**. M2 is not started; it awaits the owner's go-ahead, because the next step (G1 standing problem) needs M2/M3.
+**Status:** done on the laptop.
+- **No winner on synthetic data** (D-018, after a fairness review and reruns).
+- **Owner decision 2026-12-12:** O1 is the baseline, O2 the experimental performance candidate, O3 the reference. Decide on the minimal G1 centroidal standing problem, which starts now (M2/M3 model work).
+- **Latency target not assessed.** Laptop only; the Jetson is unmeasured.
 
 ### Implemented (all tested; 70 tests pass)
 - **O1 `EqualityProjection` + `ProjectedHpipmSolver`:**
@@ -107,7 +110,10 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - **Correction: the earlier "7.9 % accepted" was not a numerical problem.** The QPs were infeasible.
 - **The full-QP path fails 2–55 % on distinct seeds; the projected path 0–3 %.** Projected acceptance is 100 % up to stage-Hessian condition ~1e16, regardless of `reg_prim`.
 - **Every O1 RTI QP failure in the synthetic study is genuinely infeasible**, confirmed by ProxQP.
-- **O2 fails in real time:** its steps are truncated by fraction-to-boundary. **O3 violates the hard limits by large margins.**
+- **O2 is 2.4–2.9× faster per tick with a fixed schedule,** but its plans violate inequalities by 2e-3…0.16. After contact-schedule changes its steps are truncated to 1e-5…1e-3 and its plans are not usable.
+- **Pendulum kick:** gated O2 RTI-10 matches O1 RTI-2's outcome at 1.6× lower P99.
+- **O1 RTI-1 plans:** dynamics defects of 3e-4 (fixed) to 0.6 (moving schedule).
+- **O3** violates the hard limits by large margins.
 
 ### Bugs found and fixed in this round
 - Soft-slack multipliers of removed inactive rows: λ_s = z, not 0.
@@ -117,7 +123,7 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - Bench bugs: an HPIPM iteration cap below the requested `iter_max`, which invalidated the first synthetic run (discarded, documented); an unscaled x0 perturbation (the 7.9 %).
 
 ### Open
-- Owner decision: proceed to the G1 standing problem (M2/M3) with O1, and which latency levers to apply first (D-018).
+- G1 standing comparison (next, owner-approved).
 - Elastic recovery into `src/` (prototype only).
 - NLP-level convergence on the poorly conditioned family (no option converges to the absolute tolerances).
 - Jetson: inspection, build, all benchmarks.

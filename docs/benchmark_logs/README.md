@@ -11,11 +11,15 @@ Unedited outputs. Interpretation and caveats are in `docs/BENCHMARKS.md`. All ru
 | `m1_profile_C.txt` | `bench_m1_profile 2 60 C` | `1e93f65` |
 | `m1_pendulum_cases.txt` | `bench_m1_pendulum_cases 2` | `1e93f65` |
 | `m1_mpc_pendulum.txt` | `bench_m1_mpc_pendulum 2` | `1e93f65` |
-| `m1_profile_BP_c79d4da.txt` | `bench_m1_profile 2 100 BP` (B: Full QP strategy; P: O1 `ProjectEqualities`) | `c79d4da` |
+| `m1_profile_BP_c79d4da.txt` | `bench_m1_profile 2 100 BP` (B: Full QP strategy; P: O1 `ProjectEqualities`) | built from the working tree just before `c79d4da`. The bench source equals `c79d4da`; the solver path equals `6578f9f`. `sqp_solver.cpp` (adaptive-budget checks) and `KktChecker` (an optional, disabled scale) changed later; the effect on these timings is expected to be negligible but **was not re-measured** |
 | `m1_scaling_c79d4da.txt` | `bench_m1_scaling 2 60` (parts R, F: seed-11 reproduction with the *original absolute* x0 perturbation, families, scaling, SPEED). The QP-level sources are unchanged from `c79d4da` to the final commit (`git diff` empty for `src/qp`, `equality_projection`, `qp_scaling`) | `c79d4da` |
 | `m1_scaling_diagnosis_c4c3f89.txt` | `bench_m1_scaling 2 60 D` (seed-11 feasibility diagnosis with ProxQP verdict; cost-spread × `reg_prim` sweep with Hessian condition numbers) | `c4c3f89` |
 | `m1_options_P_c4c3f89.txt` | `bench_m1_options 2 P` (closed-loop pendulum, O1/O2/O3, elastic-recovery prototype) | `c4c3f89` |
 | `m1_options_SC_3803fd7.txt` | `bench_m1_options 2 SC 100` (synthetic, moving schedule; poorly conditioned cold) | `3803fd7` |
+| `m1_options_P2_97fbf49.txt` | `bench_m1_options 2 P` (revised: gated O2, plan defects) | `97fbf49` |
+| `m1_options_FC_97fbf49.txt` | `bench_m1_options 2 FC 100`: the F part (fixed schedule, converged start, timing breakdown). Its C part hung in the ProxQP verdict and was stopped | `97fbf49` |
+| `m1_options_S2_97fbf49.txt` | `bench_m1_options 2 S 100 "35:25:d 35:50:d 35:25:s 35:50:s"` (moving schedule, converged start) | `97fbf49` |
+| `m1_options_C2.txt` | `bench_m1_options 2 C` (poorly conditioned, status counts, ProxQP verdict off) | `97fbf49` + `g_proxqp_verdict` switch (next commit) |
 | `m1_options_S_diagnosis_a1ad13a.txt` | `bench_m1_options 2 S 100 24:25:s` and `… 24:50:d` (ProxQP verdict on every O1 QP failure; O2 step lengths) | `a1ad13a` |
 
 **Superseded runs, not included:**

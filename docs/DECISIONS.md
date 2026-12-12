@@ -246,31 +246,24 @@ The user requested this comparison after D-016. Option O3 (OCS2-style relaxed ba
 
 Otherwise there is **no clear winner**. Per the user's instruction, the next step is then a minimal physically representative G1 centroidal standing problem, before more solver development. All latencies are laptop-only and preliminary; the 16 ms P99 target is a Jetson target and is not assessed here.
 
-## D-018 Outcome of the O1 / O2 / O3 comparison (2026-12-11)
-The evidence is in BENCHMARKS.md, "O1 / O2 / O3 comparison and numerical investigation". The rule is D-017.
+## D-018 Outcome of the O1 / O2 / O3 comparison: no winner on synthetic data; decide on the G1 problem (2026-12-12)
+The evidence is in BENCHMARKS.md, "O1 / O2 / O3 comparison" and "Fair-comparison reruns". The rule is D-017.
 
-**Selected: O1, SQP with equality projection, as the MPC solver path.** Under the pre-registered rule it is the only hard-constraint option that:
-- survives the pendulum kick;
-- publishes plans satisfying the original inequalities in real-time iteration with a moving contact schedule;
-- has only explained failures: every rejected QP was independently confirmed infeasible by ProxQP.
+**History.** A first version of this decision (commit `19cdb86`, not pushed) selected O1. A review found the comparison unequal:
+- O1 was allowed to reject infeasible ticks and hold the input, while O2 had to publish every iterate.
+- O2 entered the measured window unconverged.
+- The moving-schedule mode is a worst case for a warm-started interior point.
 
-`QpStrategy::ProjectEqualities` becomes the intended default for the MPC. The Full strategy stays as the reference and cross-check.
+The reruns corrected these. **Read literally, D-017 gives no clear winner.** No option met the plant-violation condition. At matched closed-loop outcome O2 was 1.6× faster in P99 (pendulum kick, gated RTI-10 against O1 RTI-2), below the 2× threshold.
 
-**Not selected.**
-- **O2 (NLP interior point):** kept as an experimental library, with no further development now.
-  - It is 2.3–3.3× cheaper per iteration.
-  - After a schedule change or disturbance, fraction-to-boundary truncates its primal steps to medians of 4e-7…6e-4 (measured), so real-time plans violate the constraints.
-  - It has no elastic mode.
-  - Cold solves take 67–180 Newton iterations, against 6–8 SQP iterations.
-- **O3 (relaxed barriers):** a reference only. Its plans violate original inequalities by 3–130 on the synthetic problems, and the pendulum input limit by 26–43 N m.
-
-**Consequences and open items (decisions for the owner).**
-1. **Latency target not met.** O1's 35/50 RTI P99 is 22.6–37.5 ms on the laptop. The Jetson is unmeasured and expected to be slower. Levers not yet applied:
-   - QP tolerance 1e-6;
-   - N = 25;
-   - BLAS-level (BLASFEO) projection;
-   - stage-parallel linearization and projection;
-   - exploiting the real problem's sparsity.
-2. **Recovery.** Infeasible linearizations are common after disturbances and schedule shifts. The elastic re-solve worked in the bench prototype: it classified each recovery as physical or numerical, and RTI-1 survived the kick. It is **not yet in `src/`**, and it is expensive (exact-ℓ1 rows: P99 2.2 ms on the pendulum).
-3. **Adaptive budget.** Implemented. It is not uniformly beneficial: once it converged further toward a worse local solution in the closed loop. The policy must be chosen on the real problem.
-4. **Next step**, per the owner's instruction in this case: a minimal physically representative G1 centroidal standing problem with O1 (requires M2/M3 model work). This needs the owner's go-ahead, since M2 was put on hold.
+**Owner decision (2026-12-12).** Do not reject O2 for missing the 2× threshold; a 1.6× edge at comparable closed-loop performance may matter on the Jetson. Neither solver has shown physical feasibility: O1's RTI dynamics defects and O2's inequality violations must be evaluated in physical units on the real robot problem. Synthetic experiments stop here.
+- **O1** (SQP + projected HPIPM) is the working baseline. `QpStrategy::ProjectEqualities` is its default for the MPC; Full remains the reference.
+- **O2** (`NlpIpmSolver`) is the experimental performance candidate. Measured weaknesses:
+  - steps truncated to 1e-5…1e-3 after contact-schedule changes;
+  - inequality violations of 2e-3…0.16 in RTI with a fixed schedule;
+  - no elastic mode.
+  
+  Its per-iteration work is about 85 % stage-wise and parallel (inferred to be the better multithreading/GPU target; not measured). No GPU work yet.
+- **O3** (relaxed barriers) is the reference only.
+- **Next:** the minimal G1 centroidal standing problem, which needs model work from M2/M3. The solver decision is made on its physically representative results.
+- **No further general-purpose solver development.** Recovery (elastic mode) and the adaptive budget stay as measured prototypes until the robot problem shows they are needed.
