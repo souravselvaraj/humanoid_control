@@ -274,3 +274,50 @@ These substitutions map the scaled KKT system exactly onto the original one. The
 After a fixed number of iterations (default 10), c = 1/max(mean column norm of H̃, ‖g̃‖_∞), clamped to [10⁻⁴, 10⁴]. The factors are computed from the QP data only; nothing generator-specific, such as the synthetic state scaling T, is used.
 
 **Limitation (stated).** Dynamics rows cannot be equilibrated independently of their state, because the tie preserves HPIPM's structure. The scaling is therefore not a full Ruiz equilibration of the KKT matrix.
+
+## 8. NLP-level primal-dual interior point (option O2, EXPERIMENTAL; `ocp::NlpIpmSolver`)
+**Design reference.** The design follows OCS2's `IpmSolver` (BSD-3, `ocs2_ipm` @2638675). The algorithmic structure was studied there and re-derived here; no code was copied. OCS2's code cannot be reused without `ocs2_core`, `ocs2_oc` and catkin.
+
+### Problem
+Every active, non-equality side i of a box or general row becomes h_i(x,u) ≥ 0:
+- lower side: h_i = v_i − lb_i;
+- upper side: h_i = ub_i − v_i.
+
+Slacks s_i > 0 and duals λ_i > 0 are introduced. For barrier parameter μ > 0:
+
+  min Σ_k ℓ_k(x_k, u_k) − μ Σ_i log s_i  s.t. dynamics, x₀ = x̂₀, equality rows, h(x,u) − s = 0
+
+Equality rows (lb = ub) stay equalities and are eliminated in the Newton step exactly as in §6. Soft rows are not supported by the prototype.
+
+### Newton step (Gauss-Newton Hessian of ℓ; constraint curvature omitted, as in the SQP)
+Let G_i be the gradient of h_i in the tangent coordinates (Δu, Δx). The linearized slack equation and the perturbed complementarity S Λ = μ give:
+
+  Δs = h + GΔz − s,  Δλ = (μ − λ∘(s + Δs)) ⊘ s
+
+Substituting Δλ into the stationarity H Δz + ∇ℓ − Gᵀ(λ + Δλ) + (dynamics and equality terms) = 0 yields a **condensed LQ problem with no inequality rows**:
+
+  H̃ = H + Gᵀ diag(λ ⊘ s) G,  g̃ = ∇ℓ − Gᵀλ + Gᵀ[(λ∘h − μ) ⊘ s]
+
+This agrees with OCS2's `condenseIneqConstraints`. The LQ problem keeps the dynamics and the equality rows: it goes through the projected backend (§6), which costs one Riccati factorization and no IPM iterations. Its π are the new dynamics multipliers and its recovered equality multipliers are the new ν. The step is checked by the independent KKT checker on the condensed QP. That matters because λ/s degrades conditioning as μ → 0.
+
+### Step length
+- Fraction to boundary (τ = 0.995): α_s = max{α ≤ 1 : s + αΔs ≥ (1−τ)s}, and likewise α_λ.
+- Primal line search from α_s on the ℓ1 barrier merit
+
+  φ = Σℓ − μ Σ log s + ν (‖defects‖₁ + ‖x₀ − x̂₀‖₁ + ‖equalities‖₁ + ‖h − s‖₁)
+
+  with Armijo condition φ(α) ≤ φ(0) + η α D + rounding allowance, where D = ∇ℓᵀΔz − μ Σ Δs_i/s_i − ν‖c‖₁ (Newton directional derivative of the ℓ1 penalty).
+- The penalty ν uses Powell's update on max |π|, |ν_eq|, |λ| (§4).
+- Duals: λ ← λ + min(α, α_λ) Δλ (OCS2's `usePrimalStepSizeForDual`).
+
+### Barrier parameter
+μ starts at μ₀ = 10⁻² (OCS2/IPOPT value). It decreases by μ ← max(μ_target, min(κ μ, μ^θ)), with κ = 0.2 and θ = 1.5, whenever the barrier-problem error is small:
+
+  E_μ = max(stationarity, ‖defects, equalities, h − s‖_∞, ‖s∘λ − μ‖_∞) ≤ κ_ε μ  (κ_ε = 10)
+
+**Warm start across MPC ticks.** s, λ and μ are kept and shifted with the trajectory. Keeping μ versus resetting it is an experiment (§ BENCHMARKS).
+
+### Convergence (identical to the SQP, §4)
+The NLP residuals are evaluated by the same `KktChecker`, on the same linearization at Δ = 0. Multipliers: π, the equality ν, and λ assigned to the lower or upper side of each row. Inequality feasibility and complementarity |λ_i h_i| are evaluated from the **constraint values h(x,u) at the iterate, never from the slacks**. Strictly positive slacks do not by themselves establish nonlinear feasibility. Convergence to the same tolerances requires μ_target ≪ tol_comp. The default μ_target is 1e-9.
+
+**Initialization** (IPOPT/OCS2): s = (1 + 0.01)·max(h, 10⁻⁴), λ = (1 + 0.01)·max(μ/s, 10⁻⁴).

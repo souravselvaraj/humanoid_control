@@ -12,3 +12,8 @@ target_link_libraries(hc_qp_hpipm PUBLIC hc_ocp PRIVATE hpipm blasfeo hc_warning
 add_library(hc_sqp ocp/sqp_solver.cpp)
 target_include_directories(hc_sqp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(hc_sqp PUBLIC hc_ocp hc_qp_hpipm PRIVATE hc_warnings)
+
+# EXPERIMENTAL (option O2): NLP-level primal-dual interior point (docs/MATHEMATICS.md §8).
+add_library(hc_nlp_ipm ocp/nlp_ipm_solver.cpp)
+target_include_directories(hc_nlp_ipm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hc_nlp_ipm PUBLIC hc_sqp PRIVATE hc_warnings)

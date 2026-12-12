@@ -171,6 +171,8 @@ KktChecker::KktChecker(const std::vector<StageDims>& dims) {
     gu_[k] = VectorXd::Zero(dims[k].nu);
     gx_[k] = VectorXd::Zero(dims[k].nx);
   }
+  au_ = gu_;
+  ax_ = gx_;
 }
 
 KktResiduals KktChecker::compute(const OcpQp& qp, const OcpQpSolution& sol, double equality_tol) {
@@ -186,6 +188,19 @@ KktResiduals KktChecker::compute(const OcpQp& qp, const OcpQpSolution& sol, doub
     VectorXd& gu = gu_[ks];
     VectorXd& gx = gx_[ks];
 
+    VectorXd& au = au_[ks];
+    VectorXd& ax = ax_[ks];
+    if (with_scale_) {
+      for (int i = 0; i < d.nu; ++i)
+        au(i) = s.R.row(i).cwiseAbs().dot(u.cwiseAbs()) + s.S.row(i).cwiseAbs().dot(x.cwiseAbs()) + std::abs(s.r(i));
+      for (int i = 0; i < d.nx; ++i)
+        ax(i) = s.Q.row(i).cwiseAbs().dot(x.cwiseAbs()) + s.S.col(i).cwiseAbs().dot(u.cwiseAbs()) + std::abs(s.q(i));
+      if (k < N) {
+        for (int i = 0; i < d.nu; ++i) au(i) += s.B.col(i).cwiseAbs().dot(sol.pi[ks].cwiseAbs());
+        for (int i = 0; i < d.nx; ++i) ax(i) += s.A.col(i).cwiseAbs().dot(sol.pi[ks].cwiseAbs());
+      }
+      if (k > 0) ax += sol.pi[ks - 1].cwiseAbs();
+    }
     // Cost gradient and objective, written element-wise to avoid temporaries.
     for (int i = 0; i < d.nu; ++i) {
       const double Ru = s.R.row(i).dot(u), Sx = s.S.row(i).dot(x);
@@ -235,12 +250,18 @@ KktResiduals KktChecker::compute(const OcpQp& qp, const OcpQpSolution& sol, doub
       if (net != 0.0) {
         if (row < d.nbu) {
           gu(s.idxbu[static_cast<std::size_t>(row)]) += net;
+          if (with_scale_) au(s.idxbu[static_cast<std::size_t>(row)]) += std::abs(net);
         } else if (row < d.nbu + d.nbx) {
           gx(s.idxbx[static_cast<std::size_t>(row - d.nbu)]) += net;
+          if (with_scale_) ax(s.idxbx[static_cast<std::size_t>(row - d.nbu)]) += std::abs(net);
         } else {
           const int i = row - d.nbu - d.nbx;
           for (int j = 0; j < d.nu; ++j) gu(j) += s.D(i, j) * net;
           for (int j = 0; j < d.nx; ++j) gx(j) += s.C(i, j) * net;
+          if (with_scale_) {
+            for (int j = 0; j < d.nu; ++j) au(j) += std::abs(s.D(i, j) * net);
+            for (int j = 0; j < d.nx; ++j) ax(j) += std::abs(s.C(i, j) * net);
+          }
         }
       }
       // Soft slack of this row, if any (linear search: ns is small; no allocation).
@@ -281,6 +302,10 @@ KktResiduals KktChecker::compute(const OcpQp& qp, const OcpQpSolution& sol, doub
 
     res.stationarity = std::max(res.stationarity, gu.size() > 0 ? gu.lpNorm<Eigen::Infinity>() : 0.0);
     if (k > 0) res.stationarity = std::max(res.stationarity, gx.size() > 0 ? gx.lpNorm<Eigen::Infinity>() : 0.0);
+    if (with_scale_) {
+      if (au.size() > 0) res.stationarity_scale = std::max(res.stationarity_scale, au.maxCoeff());
+      if (k > 0 && ax.size() > 0) res.stationarity_scale = std::max(res.stationarity_scale, ax.maxCoeff());
+    }
     res.finite = res.finite && u.allFinite() && x.allFinite();
   }
   if (qp.x0().size() > 0) res.initial_state = (sol.x[0] - qp.x0()).lpNorm<Eigen::Infinity>();

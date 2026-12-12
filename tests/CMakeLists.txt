@@ -55,3 +55,7 @@ target_link_libraries(test_sqp_projection PRIVATE hc_sqp hc_test_support)
 
 hc_add_test(test_qp_scaling ocp/test_qp_scaling.cpp support/malloc_counter.cpp)
 target_link_libraries(test_qp_scaling PRIVATE hc_qp_hpipm hc_test_support)
+
+# EXPERIMENTAL O2 (interposes malloc for the allocation test).
+hc_add_test(test_nlp_ipm ocp/test_nlp_ipm.cpp support/malloc_counter.cpp)
+target_link_libraries(test_nlp_ipm PRIVATE hc_nlp_ipm hc_test_support)

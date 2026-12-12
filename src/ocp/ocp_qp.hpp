@@ -124,6 +124,9 @@ struct KktResiduals {
   double complementarity = 0.0;  // max |lambda * slack| on active inequality sides
   double objective = 0.0;
   bool finite = true;
+  // Only with KktChecker::setComputeStationarityScale(true): max over the stationarity components of
+  // the sum of the absolute values of their terms (the magnitude that bounds its rounding error).
+  double stationarity_scale = 0.0;
 
   double maxPrimal() const;  // max of dynamics, initial_state, equality, primal
 };
@@ -143,9 +146,12 @@ class KktChecker {
  public:
   explicit KktChecker(const std::vector<StageDims>& dims);
   KktResiduals compute(const OcpQp& qp, const OcpQpSolution& sol, double equality_tol = 0.0);
+  void setComputeStationarityScale(bool on) { with_scale_ = on; }
 
  private:
   std::vector<VectorXd> gu_, gx_;  // per-stage gradient scratch
+  std::vector<VectorXd> au_, ax_;  // per-stage |term| sums (stationarity scale)
+  bool with_scale_ = false;
 };
 
 // Equality-row compression for contact switching. HPIPM's interior point does not converge when the
