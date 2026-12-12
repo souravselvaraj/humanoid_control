@@ -28,7 +28,18 @@ struct RandomQpOptions {
   double cost_condition_exp = 0.0;   // cost weights scaled by 10^U(-e, e)
   double state_scale_exp = 0.0;      // states scaled by T = diag(10^U(-e, e))
   bool infeasible = false;           // unreachable terminal box on x_N[0]
+  // Nonlinear dynamics x+ = A x + B u + b + gamma tanh(M x) (gamma = 0: linear). The nominal trajectory
+  // (around which all bounds and equalities are placed) is simulated with these dynamics, so the
+  // nonlinear problem is feasible by construction.
+  double gamma = 0.0;
 };
+
+struct RandomOcp {
+  ocp::OcpQp qp;                    // linear-quadratic data (A, B, b are the linear part)
+  std::vector<Eigen::MatrixXd> M;   // nonlinearity matrices per stage (k < N)
+  std::vector<Eigen::VectorXd> x_nominal, u_nominal;  // the feasible trajectory the constraints are built around
+};
+RandomOcp makeRandomOcp(const RandomQpOptions& opt);
 
 // Stage k is "stance" when the schedule is off or ((k + phase) / segment) is even.
 bool isStance(const RandomQpOptions& opt, int k);

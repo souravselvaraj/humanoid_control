@@ -1,5 +1,6 @@
 #include "support/malloc_counter.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -15,15 +16,19 @@ void* __libc_memalign(std::size_t, std::size_t);
 namespace {
 std::atomic<bool> g_counting{false};
 std::atomic<long> g_count{0};
-inline void note() {
-  if (g_counting.load(std::memory_order_relaxed)) g_count.fetch_add(1, std::memory_order_relaxed);
+unsigned long g_sizes[16];
+inline void note(std::size_t n = 0) {
+  if (g_counting.load(std::memory_order_relaxed)) {
+    const long i = g_count.fetch_add(1, std::memory_order_relaxed);
+    if (i < 16) g_sizes[i] = n;
+  }
 }
 }  // namespace
 
 extern "C" {
-void* malloc(std::size_t n) { note(); return __libc_malloc(n); }
-void* calloc(std::size_t a, std::size_t b) { note(); return __libc_calloc(a, b); }
-void* realloc(void* p, std::size_t n) { note(); return __libc_realloc(p, n); }
+void* malloc(std::size_t n) { note(n); return __libc_malloc(n); }
+void* calloc(std::size_t a, std::size_t b) { note(a * b); return __libc_calloc(a, b); }
+void* realloc(void* p, std::size_t n) { note(n); return __libc_realloc(p, n); }
 void free(void* p) { __libc_free(p); }
 void* memalign(std::size_t a, std::size_t n) { note(); return __libc_memalign(a, n); }
 void* aligned_alloc(std::size_t a, std::size_t n) { note(); return __libc_memalign(a, n); }
@@ -44,5 +49,10 @@ void startCountingAllocations() {
 long stopCountingAllocations() {
   g_counting.store(false);
   return g_count.load();
+}
+int recordedAllocationSizes(unsigned long* sizes, int capacity) {
+  const int n = static_cast<int>(std::min<long>(g_count.load(), std::min(capacity, 16)));
+  for (int i = 0; i < n; ++i) sizes[i] = g_sizes[i];
+  return n;
 }
 }  // namespace hc::test

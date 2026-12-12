@@ -70,12 +70,29 @@ struct SqpIterationInfo {
   NlpResiduals nlp;      // at the new iterate
 };
 
+// Wall-clock breakdown of one solve() in microseconds, accumulated over its iterations.
+struct SqpTimings {
+  double evaluate_values = 0.0;       // problem evaluate() without derivatives (line-search trials)
+  double evaluate_derivatives = 0.0;  // problem evaluate() with derivatives (values + Jacobians)
+  double linearize = 0.0;             // QP construction: defects, A = J Fx, B = J Fu, delta bounds
+  double qp_pack = 0.0;               // wrapper: validation and copying into HPIPM
+  double qp_solve = 0.0;              // d_ocp_qp_ipm_solve only
+  double qp_unpack = 0.0;             // copying the solution out of HPIPM
+  double qp_check = 0.0;              // independent KKT check of each QP solution
+  double line_search = 0.0;           // retractions, merit evaluations (excluding evaluate_values)
+  double residuals = 0.0;             // NLP KKT residuals at the new iterate
+  double logging = 0.0;               // iteration log
+  int evaluations_values = 0;         // number of evaluateAll(values) calls (line-search trials)
+  int evaluations_derivatives = 0;
+};
+
 struct SqpResult {
   SqpStatus status = SqpStatus::InvalidInput;
   int iterations = 0;
   NlpResiduals residuals;  // at the returned iterate (valid when iterations > 0)
   int qp_iterations = 0;   // total interior-point iterations
-  double time_evaluate_us = 0.0, time_qp_us = 0.0, time_line_search_us = 0.0, time_total_us = 0.0;
+  SqpTimings timings;
+  double time_total_us = 0.0;
 };
 
 class SqpSolver {

@@ -8,3 +8,14 @@ if(HC_WITH_CUDA)
   # Static CUDA runtime: no runtime dependency on the toolkit location (only the driver is needed).
   target_link_libraries(bench_m0_gpu PRIVATE CUDA::cudart_static)
 endif()
+
+# M1 benchmarks (structured QPs; SQP closed loop). Reuse the test problem generators.
+if(HC_BUILD_TESTS)
+  add_executable(bench_m1_ocp_qp bench_m1_ocp_qp.cpp)
+  target_link_libraries(bench_m1_ocp_qp PRIVATE hc_qp_hpipm hc_test_support hc_warnings)
+  # Performance investigation; interposes malloc to count allocations (not for sanitizer builds).
+  add_executable(bench_m1_profile bench_m1_profile.cpp ${CMAKE_SOURCE_DIR}/tests/support/malloc_counter.cpp)
+  target_link_libraries(bench_m1_profile PRIVATE hc_sqp hc_test_support hpipm blasfeo hc_warnings)
+  add_executable(bench_m1_mpc_pendulum bench_m1_mpc_pendulum.cpp)
+  target_link_libraries(bench_m1_mpc_pendulum PRIVATE hc_sqp hc_test_support hc_warnings)
+endif()

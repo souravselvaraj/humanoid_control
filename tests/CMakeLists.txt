@@ -20,7 +20,7 @@ if(HC_WITH_MUJOCO)
 endif()
 
 # M1: optimal-control layer.
-add_library(hc_test_support STATIC support/dense_qp.cpp support/random_ocp_qp.cpp)
+add_library(hc_test_support STATIC support/dense_qp.cpp support/random_ocp_qp.cpp support/qp_transforms.cpp)
 target_include_directories(hc_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(hc_test_support PUBLIC hc_ocp Eigen3::Eigen PRIVATE hc_warnings)
 

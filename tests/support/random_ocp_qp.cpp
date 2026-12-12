@@ -38,7 +38,9 @@ void applySchedule(const RandomQpOptions& opt, ocp::OcpQp& qp) {
 
 }  // namespace
 
-ocp::OcpQp makeRandomOcpQp(const RandomQpOptions& o) {
+ocp::OcpQp makeRandomOcpQp(const RandomQpOptions& o) { return makeRandomOcp(o).qp; }
+
+RandomOcp makeRandomOcp(const RandomQpOptions& o) {
   std::mt19937 rng(o.seed);
   std::normal_distribution<double> nd(0.0, 1.0);
   std::uniform_real_distribution<double> ud(0.0, 1.0);
@@ -58,6 +60,16 @@ ocp::OcpQp makeRandomOcpQp(const RandomQpOptions& o) {
     d.ng = k < o.N ? n_rows : 0;
   }
   ocp::OcpQp qp(dims);
+  std::vector<MatrixXd> Ms;
+  {
+    std::mt19937 rng_m(o.seed * 7919u + 13u);  // separate stream: gamma = 0 leaves the QP unchanged
+    std::normal_distribution<double> ndm;
+    for (int k = 0; k < o.N; ++k) {
+      MatrixXd M(o.nx, o.nx);
+      for (int i = 0; i < M.size(); ++i) M.data()[i] = ndm(rng_m) / std::sqrt(static_cast<double>(o.nx));
+      Ms.push_back(M);
+    }
+  }
 
   VectorXd T(o.nx);
   for (int i = 0; i < o.nx; ++i) T(i) = pow10u(o.state_scale_exp);
@@ -74,7 +86,9 @@ ocp::OcpQp makeRandomOcpQp(const RandomQpOptions& o) {
     VectorXd u = 0.3 * randv(o.nu);
     if (!isStance(o, k)) u.head(o.n_wrench).setZero();  // swing: wrench inputs are zero
     ub[static_cast<std::size_t>(k)] = u;
-    xb[static_cast<std::size_t>(k + 1)] = s.A * xb[static_cast<std::size_t>(k)] + s.B * u + s.b;
+    VectorXd next = s.A * xb[static_cast<std::size_t>(k)] + s.B * u + s.b;
+    if (o.gamma != 0.0) next += o.gamma * (Ms[static_cast<std::size_t>(k)] * xb[static_cast<std::size_t>(k)]).array().tanh().matrix();
+    xb[static_cast<std::size_t>(k + 1)] = next;
   }
   qp.x0() = xb[0];
 
@@ -150,7 +164,7 @@ ocp::OcpQp makeRandomOcpQp(const RandomQpOptions& o) {
     if (isStance(o, k)) continue;
     for (int i = 0; i < o.n_wrench; ++i) qp.stage(k).lbu(i) = qp.stage(k).ubu(i) = 0.0;
   }
-  return qp;
+  return {std::move(qp), std::move(Ms), std::move(xb), std::move(ub)};
 }
 
 }  // namespace hc::test

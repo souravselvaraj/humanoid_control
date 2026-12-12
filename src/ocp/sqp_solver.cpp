@@ -135,8 +135,13 @@ void SqpSolver::linearize(const VectorXd& x_init, const std::vector<VectorXd>& x
       problem_.difference(k + 1, xs[ks + 1], e.f, defect_[ks]);
       problem_.differenceJacobian(k + 1, xs[ks + 1], e.f, jac_[ks]);
       s.b = defect_[ks];
-      s.A.noalias() = jac_[ks] * e.Fx;
-      s.B.noalias() = jac_[ks] * e.Fu;
+      if (jac_[ks].isIdentity(0.0)) {  // Euclidean state: J_d = I exactly; skip two GEMMs (O(n^2) check)
+        s.A = e.Fx;
+        s.B = e.Fu;
+      } else {
+        s.A.noalias() = jac_[ks] * e.Fx;
+        s.B.noalias() = jac_[ks] * e.Fu;
+      }
     }
     s.Q = e.Hxx;
     s.Q.diagonal().array() += regularization;
@@ -302,22 +307,30 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
   double penalty = settings.penalty_min;
   constexpr double kEqualityTol = 0.0;  // rows with lb == ub (exactly) are equalities
 
+  SqpTimings& tm = result.timings;
   auto t = Clock::now();
-  if (!evaluateAll(xs, us, true, evals_)) {
+  const bool evaluated = evaluateAll(xs, us, true, evals_);
+  tm.evaluate_derivatives += usSince(t);
+  ++tm.evaluations_derivatives;
+  if (!evaluated) {
     result.status = SqpStatus::EvaluationFailure;
     return result;
   }
+  t = Clock::now();
   linearize(x_init, xs, us, settings.regularization);
-  result.time_evaluate_us += usSince(t);
+  tm.linearize += usSince(t);
 
   for (int it = 0; it < settings.max_iterations; ++it) {
     SqpIterationInfo info;
 
     // ---- QP subproblem: HPIPM status AND independent KKT check ----------------------------------
-    t = Clock::now();
     info.qp = qp_solver_.solve(qp_, qp_sol_, settings.qp);
+    tm.qp_pack += info.qp.pack_us;
+    tm.qp_solve += info.qp.solve_us;
+    tm.qp_unpack += info.qp.unpack_us;
+    t = Clock::now();
     info.qp_kkt = checker_.compute(qp_, qp_sol_, kEqualityTol);
-    result.time_qp_us += usSince(t);
+    tm.qp_check += usSince(t);
     result.qp_iterations += info.qp.iterations;
     if (info.qp.status != qp::QpStatus::Success || !satisfies(info.qp_kkt, settings.qp_acceptance)) {
       log_.push_back(info);
@@ -357,7 +370,13 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
         problem_.integrate(k, xs[ks], tangent_[ks], xs_trial_[ks]);
         if (k < N_) us_trial_[ks].noalias() = us[ks] + alpha * qp_sol_.u[ks];
       }
-      if (evaluateAll(xs_trial_, us_trial_, false, evals_trial_)) {
+      const auto t_eval = Clock::now();
+      const bool trial_ok = evaluateAll(xs_trial_, us_trial_, false, evals_trial_);
+      const double eval_us = usSince(t_eval);
+      tm.evaluate_values += eval_us;
+      tm.line_search -= eval_us;  // reported separately
+      ++tm.evaluations_values;
+      if (trial_ok) {
         double noise1 = 0.0;
         const double phi = merit(x_init, xs_trial_, us_trial_, evals_trial_, penalty, nullptr, nullptr, &noise1);
         // Armijo with an explicit floating-point noise allowance: near convergence the predicted
@@ -376,7 +395,7 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
       if (!settings.line_search) break;
       alpha *= settings.backtrack;
     }
-    result.time_line_search_us += usSince(t);
+    tm.line_search += usSince(t);
     info.alpha = accepted ? alpha : 0.0;
     info.penalty = penalty;
     if (!accepted) {
@@ -394,23 +413,31 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
 
     // ---- linearize at the new iterate; NLP residuals with the latest multipliers -----------------
     t = Clock::now();
-    if (!evaluateAll(xs, us, true, evals_)) {
+    const bool ok = evaluateAll(xs, us, true, evals_);
+    tm.evaluate_derivatives += usSince(t);
+    ++tm.evaluations_derivatives;
+    if (!ok) {
       log_.push_back(info);
       result.status = SqpStatus::EvaluationFailure;
       result.iterations = it + 1;
       result.time_total_us = usSince(t_total);
       return result;
     }
+    t = Clock::now();
     linearize(x_init, xs, us, settings.regularization);
+    tm.linearize += usSince(t);
+    t = Clock::now();
     info.nlp = nlpResiduals(kEqualityTol);
     double hard = 0.0, soft = 0.0;
     merit(x_init, xs, us, evals_, penalty, &hard, &soft, nullptr);
     double cost = soft;
     for (const auto& e : evals_) cost += e.cost;
     info.nlp.cost = cost;
-    result.time_evaluate_us += usSince(t);
+    tm.residuals += usSince(t);
 
+    t = Clock::now();
     log_.push_back(info);
+    tm.logging += usSince(t);
     result.iterations = it + 1;
     result.residuals = info.nlp;
     const NlpResiduals& r = info.nlp;
