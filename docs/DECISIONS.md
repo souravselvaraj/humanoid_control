@@ -217,3 +217,31 @@ Evidence is in BENCHMARKS.md, "M1 performance investigation".
 A hard-constrained RTI tick is therefore about 16–18 × 2–4 ≈ **30–70 Riccati-equivalents**, or about 30–35 after projection. An OCS2-style subproblem needs about 1.
 
 **Open (architectural decision required).** The options, their measured or inferred costs, and the experiment that decides each are in BENCHMARKS.md, "Architectural decision required". **M2 does not start until this is decided.**
+
+## D-017 O1 / O2 / O3 comparison: protocol and decision rule, fixed before the runs (2026-12-11)
+The user requested this comparison after D-016. Option O3 (OCS2-style relaxed barriers in the MPC) is a **reference only**. It cannot be selected without the user's explicit decision, because it does not enforce the inequalities (PLAN.md §6.4).
+
+**Options as implemented.**
+- **O1:** SQP with `QpStrategy::ProjectEqualities` (MATHEMATICS.md §6). HPIPM BALANCE on the reduced QP.
+- **O2:** `NlpIpmSolver`, experimental (§8).
+- **O3:** SQP with `ProjectEqualities` on `test::RelaxedBarrierOcp`. Barrier parameters: OCS2 default (μ 0.1, δ 5) plus a sweep.
+
+**Same judge for all three.**
+- O1 and O2 use the same NLP KKT residuals and tolerances.
+- All three are evaluated by `test::evaluateOriginal` on the original problem: defects, equality and inequality violation from h(x,u).
+- O3's convergence on its penalized problem is never reported as feasibility.
+
+**Unit of comparison.**
+- **Closed loop (pendulum, impulse kick).** For each option, take the cheapest per-tick budget that survives the kick with no original-constraint violation above 1e-6 on the plant trajectory. Compare complete tick latency at that budget (median, P99), alongside derivative evaluations per tick.
+- **Synthetic humanoid-shaped problems.** 24/24 and 35/35, N 25 and 50, dense and structured equality rows. Measure:
+  - warm RTI ticks with the contact schedule moving every tick, so O1's in-place re-creation is included;
+  - cold full convergence;
+  - tick cost split into solver work + n_eval × t_eval. Evaluation is cheap here and expensive with Pinocchio; the transferred figure is inferred, not measured.
+- **O2 barrier policies.** Keep μ (target 1e-9), reset to 1e-2 every tick, and fixed 1e-2 / 1e-4 (OCS2 restarts at 1e-2 and stops at 1e-4).
+
+**Decision rule.** An option is a clear winner only if all of the following hold:
+1. At matched outcome it is ≥ 2× faster in P99 tick latency than the other hard-constraint option on the pendulum kick scenario **and** on the 35/35 synthetic RTI (N = 25 and 50).
+2. It meets the same NLP and original-problem acceptance criteria.
+3. It has no unexplained failures.
+
+Otherwise there is **no clear winner**. Per the user's instruction, the next step is then a minimal physically representative G1 centroidal standing problem, before more solver development. All latencies are laptop-only and preliminary; the 16 ms P99 target is a Jetson target and is not assessed here.

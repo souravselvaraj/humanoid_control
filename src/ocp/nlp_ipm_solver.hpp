@@ -55,6 +55,10 @@ struct IpmSettings {
   // the linear solve, NOT the convergence test (which uses the absolute NLP tolerances above).
   double step_primal_tol = 1e-8;
   double step_stationarity_rtol = 1e-9;
+  // Adaptive real-time budget (same semantics as SqpSettings): see StopReason.
+  int min_iterations = 1;
+  double time_budget_us = 0.0;  // 0: off
+  double rti_primal_threshold = -1.0, rti_stationarity_threshold = -1.0;  // < 0: off
   qp::HpipmSettings qp;
 };
 
@@ -66,6 +70,7 @@ struct IpmTimings {
 
 struct IpmResult {
   IpmStatus status = IpmStatus::InvalidInput;
+  StopReason stop = StopReason::Failure;
   int iterations = 0;
   NlpResiduals residuals;     // at the returned iterate (same definition as SqpResult::residuals)
   double mu = 0.0;            // barrier parameter at return

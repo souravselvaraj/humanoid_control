@@ -44,8 +44,25 @@ struct QpBackendOptions {
   ScalingSettings scaling_settings;
 };
 
+// Why an iteration-limited solve returned (real-time iteration budget, MATHEMATICS.md §4).
+enum class StopReason {
+  Converged,     // NLP tolerances met
+  Residual,      // rti thresholds met after >= min_iterations: good enough for this tick
+  TimeBudget,    // the next iteration was predicted to overrun time_budget_us
+  IterationCap,  // max_iterations reached
+  Failure,       // QP / line search / evaluation failure (see status)
+};
+const char* toString(StopReason reason);
+
 struct SqpSettings {
-  int max_iterations = 50;  // RTI: 1 (or a small number)
+  int max_iterations = 50;  // RTI: 1 (or a small number); hard cap of the adaptive budget
+  // Adaptive real-time iteration: after min_iterations, stop when the NLP residuals are below the rti
+  // thresholds (nominal operation: typically after 1 iteration) and continue otherwise (after a
+  // disturbance or mode change), but never start an iteration predicted (longest iteration so far in
+  // this solve) to overrun time_budget_us.
+  int min_iterations = 1;
+  double time_budget_us = 0.0;  // 0: off
+  double rti_primal_threshold = -1.0, rti_stationarity_threshold = -1.0;  // < 0: off
   double tol_stationarity = 1e-6;
   double tol_primal = 1e-8;  // defects, initial state, equality and inequality violation
   double tol_dual = 1e-8;
@@ -110,6 +127,7 @@ struct SqpTimings {
 
 struct SqpResult {
   SqpStatus status = SqpStatus::InvalidInput;
+  StopReason stop = StopReason::Failure;
   int iterations = 0;
   NlpResiduals residuals;  // at the returned iterate (valid when iterations > 0)
   int qp_iterations = 0;   // total interior-point iterations

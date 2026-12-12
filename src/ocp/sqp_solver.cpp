@@ -46,6 +46,17 @@ int softIndex(const std::vector<int>& idxs, int row) {
 
 }  // namespace
 
+const char* toString(StopReason reason) {
+  switch (reason) {
+    case StopReason::Converged: return "Converged";
+    case StopReason::Residual: return "Residual";
+    case StopReason::TimeBudget: return "TimeBudget";
+    case StopReason::IterationCap: return "IterationCap";
+    case StopReason::Failure: return "Failure";
+  }
+  return "Unknown";
+}
+
 const char* toString(SqpStatus status) {
   switch (status) {
     case SqpStatus::Converged: return "Converged";
@@ -332,7 +343,16 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
   linearize(x_init, xs, us, settings.regularization);
   tm.linearize += usSince(t);
 
+  double longest_iteration_us = 0.0;
   for (int it = 0; it < settings.max_iterations; ++it) {
+    const auto t_iteration = Clock::now();
+    if (it >= settings.min_iterations && settings.time_budget_us > 0.0 &&
+        usSince(t_total) + longest_iteration_us > settings.time_budget_us) {
+      result.status = SqpStatus::IterationLimit;
+      result.stop = StopReason::TimeBudget;
+      result.time_total_us = usSince(t_total);
+      return result;
+    }
     SqpIterationInfo info;
 
     // ---- QP subproblem: HPIPM status AND independent KKT check ----------------------------------
@@ -457,14 +477,24 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
     result.iterations = it + 1;
     result.residuals = info.nlp;
     const NlpResiduals& r = info.nlp;
+    longest_iteration_us = std::max(longest_iteration_us, usSince(t_iteration));
     if (r.finite && r.stationarity <= settings.tol_stationarity && r.maxPrimal() <= settings.tol_primal &&
         r.dual <= settings.tol_dual && r.complementarity <= settings.tol_complementarity) {
       result.status = SqpStatus::Converged;
+      result.stop = StopReason::Converged;
+      result.time_total_us = usSince(t_total);
+      return result;
+    }
+    if (it + 1 >= settings.min_iterations && r.finite && r.maxPrimal() <= settings.rti_primal_threshold &&
+        r.stationarity <= settings.rti_stationarity_threshold) {
+      result.status = SqpStatus::IterationLimit;
+      result.stop = StopReason::Residual;
       result.time_total_us = usSince(t_total);
       return result;
     }
   }
   result.status = SqpStatus::IterationLimit;
+  result.stop = StopReason::IterationCap;
   result.time_total_us = usSince(t_total);
   return result;
 }

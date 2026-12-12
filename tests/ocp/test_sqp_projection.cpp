@@ -179,3 +179,46 @@ TEST(SqpProjection, WarmStartedResolveIsAllocationFree) {
   EXPECT_EQ(allocations, 0);
   EXPECT_EQ(r.status, ocp::SqpStatus::Converged) << describe(r);
 }
+
+// Adaptive real-time iteration: one iteration suffices near the previous solution (stop: Residual or
+// Converged); after a large disturbance more iterations are taken (up to the cap); a time budget
+// smaller than one iteration stops after min_iterations.
+TEST(SqpProjection, AdaptiveBudgetRespondsToResidualAndTime) {
+  test::PendulumOptions o;
+  o.N = 40;
+  const test::Pendulum p(o);
+  VectorXd x_init(2);
+  x_init << M_PI - 0.1, 0.0;
+  ocp::SqpSolver sqp(p, qp::HpipmMode::Balance, 200, 100, ocp::QpStrategy::ProjectEqualities);
+  Trajectory t = constantGuess(p, x_init);
+  ocp::SqpSettings s;
+  s.max_iterations = 100;
+  ASSERT_EQ(sqp.solve(x_init, t.xs, t.us, s).status, ocp::SqpStatus::Converged);
+
+  ocp::SqpSettings rti;
+  rti.max_iterations = 10;
+  rti.rti_primal_threshold = 1e-6;
+  rti.rti_stationarity_threshold = 1e-3;
+  Trajectory nominal = t;
+  ocp::shiftTrajectory(nominal.xs, nominal.us);
+  const auto r1 = sqp.solve(t.xs[1], nominal.xs, nominal.us, rti);
+  EXPECT_EQ(r1.iterations, 1);
+  EXPECT_TRUE(r1.stop == ocp::StopReason::Residual || r1.stop == ocp::StopReason::Converged) << ocp::toString(r1.stop);
+
+  Trajectory kicked = t;
+  ocp::shiftTrajectory(kicked.xs, kicked.us);
+  VectorXd x_kick = t.xs[1];
+  x_kick(1) += 0.5;  // feasible with the hard state constraints (1.5 rad/s makes the first QP infeasible)
+  const auto r2 = sqp.solve(x_kick, kicked.xs, kicked.us, rti);
+  RecordProperty("iterations_after_kick", r2.iterations);
+  ASSERT_NE(r2.stop, ocp::StopReason::Failure) << ocp::toString(r2.status);
+  EXPECT_GT(r2.iterations, 1);
+
+  Trajectory timed = t;
+  ocp::shiftTrajectory(timed.xs, timed.us);
+  ocp::SqpSettings budget = rti;
+  budget.time_budget_us = 1.0;  // shorter than any iteration
+  const auto r3 = sqp.solve(x_kick, timed.xs, timed.us, budget);
+  EXPECT_EQ(r3.iterations, 1);
+  EXPECT_EQ(r3.stop, ocp::StopReason::TimeBudget);
+}

@@ -149,6 +149,7 @@ RandomOcp makeRandomOcp(const RandomQpOptions& o) {
       const int r = eqRow(o, i);
       s.C.row(r) = randn(1, o.nx).cwiseProduct(T.cwiseInverse().transpose());
       s.D.row(r) = randn(1, o.nu);
+      if (o.structured_equalities) s.D.row(r).head(o.n_wrench).setZero();
       s.lg(r) = s.ug(r) = s.C.row(r).dot(x) + s.D.row(r).dot(u);
     }
     if (o.near_rank_deficient && o.n_equality > 0) {
@@ -163,6 +164,26 @@ RandomOcp makeRandomOcp(const RandomQpOptions& o) {
   for (int k = 0; k < o.N; ++k) {
     if (isStance(o, k)) continue;
     for (int i = 0; i < o.n_wrench; ++i) qp.stage(k).lbu(i) = qp.stage(k).ubu(i) = 0.0;
+  }
+  // Physical wrench magnitude: u = Su v (v: normalized inputs above). Exact change of variables.
+  if (o.wrench_scale != 1.0) {
+    VectorXd su = VectorXd::Ones(o.nu);
+    su.head(o.n_wrench).setConstant(o.wrench_scale);
+    const VectorXd isu = su.cwiseInverse();
+    for (int k = 0; k < o.N; ++k) {
+      auto& s = qp.stage(k);
+      s.B = s.B * isu.asDiagonal();
+      s.R = isu.asDiagonal() * s.R * isu.asDiagonal();
+      s.S = isu.asDiagonal() * s.S;
+      s.r = s.r.cwiseProduct(isu);
+      s.D = s.D * isu.asDiagonal();
+      for (int i = 0; i < qp.dims(k).nbu; ++i) {
+        const double f = su(s.idxbu[static_cast<std::size_t>(i)]);
+        s.lbu(i) *= f;
+        s.ubu(i) *= f;
+      }
+      ub[static_cast<std::size_t>(k)] = ub[static_cast<std::size_t>(k)].cwiseProduct(su);
+    }
   }
   return {std::move(qp), std::move(Ms), std::move(xb), std::move(ub)};
 }

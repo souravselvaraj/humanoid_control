@@ -379,7 +379,11 @@ IpmResult NlpIpmSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs,
   for (int k = 0; k <= N_; ++k) {  // initialize newly active sides (IPOPT/OCS2 rule)
     const auto ks = static_cast<std::size_t>(k);
     for (Eigen::Index i = 0; i < h_[ks].size(); ++i) {
-      if (active_[ks](i) == 0.0 || initialized_[ks](i) != 0.0) continue;
+      if (active_[ks](i) == 0.0) {  // inactive now: a later reactivation must not inherit stale s, lambda
+        initialized_[ks](i) = 0.0;
+        continue;
+      }
+      if (initialized_[ks](i) != 0.0) continue;
       s_[ks](i) = (1.0 + st.init_margin) * std::max(h_[ks](i), st.slack_floor);
       lam_[ks](i) = (1.0 + st.init_margin) * std::max(mu_ / s_[ks](i), st.dual_floor);
       initialized_[ks](i) = 1.0;
@@ -391,7 +395,15 @@ IpmResult NlpIpmSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs,
   NlpResiduals res = residuals();
   tm.residuals += usSince(t);
 
+  double longest_iteration_us = 0.0;
   for (int it = 0; it < st.max_iterations; ++it) {
+    const auto t_iteration = Clock::now();
+    // ---- adaptive budget: never start an iteration that is predicted to overrun the time budget ------
+    if (it >= st.min_iterations && st.time_budget_us > 0.0 &&
+        usSince(t_total) + longest_iteration_us > st.time_budget_us) {
+      result.stop = StopReason::TimeBudget;
+      break;
+    }
     // ---- barrier update (monotone): E_mu <= kappa_eps * mu ------------------------------------------
     double gap = 0.0, comp = 0.0;
     for (int k = 0; k <= N_; ++k) {
@@ -535,12 +547,20 @@ IpmResult NlpIpmSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs,
     tm.residuals += usSince(t);
     result.iterations = it + 1;
     result.residuals = res;
+    longest_iteration_us = std::max(longest_iteration_us, usSince(t_iteration));
     if (res.finite && res.stationarity <= st.tol_stationarity && res.maxPrimal() <= st.tol_primal &&
         res.dual <= st.tol_dual && res.complementarity <= st.tol_complementarity) {
       result.status = IpmStatus::Converged;
+      result.stop = StopReason::Converged;
       break;
     }
     result.status = IpmStatus::IterationLimit;
+    result.stop = StopReason::IterationCap;
+    if (it + 1 >= st.min_iterations && res.maxPrimal() <= st.rti_primal_threshold &&
+        res.stationarity <= st.rti_stationarity_threshold) {
+      result.stop = StopReason::Residual;  // good enough for this tick: save the budget
+      break;
+    }
   }
   result.mu = mu_;
   result.min_slack = std::numeric_limits<double>::infinity();

@@ -32,6 +32,13 @@ struct RandomQpOptions {
   // (around which all bounds and equalities are placed) is simulated with these dynamics, so the
   // nonlinear problem is feasible by construction.
   double gamma = 0.0;
+  // Humanoid-representative structure (M1 option comparison): equality rows depend only on the
+  // non-wrench inputs (stance no-slip constrains joint velocities, not contact wrenches), so the
+  // projection support excludes the wrench inputs and the cone rows keep D_J = 0.
+  bool structured_equalities = false;
+  // Physical magnitude of the wrench inputs (e.g. 100 N): u_wrench = wrench_scale * u_normalized,
+  // applied as an exact change of variables after generation (bounds, B, D, R, S, r, nominal).
+  double wrench_scale = 1.0;
 };
 
 struct RandomOcp {
