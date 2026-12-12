@@ -11,9 +11,18 @@ Unedited outputs. Interpretation and caveats are in `docs/BENCHMARKS.md`. All ru
 | `m1_profile_C.txt` | `bench_m1_profile 2 60 C` | `1e93f65` |
 | `m1_pendulum_cases.txt` | `bench_m1_pendulum_cases 2` | `1e93f65` |
 | `m1_mpc_pendulum.txt` | `bench_m1_mpc_pendulum 2` | `1e93f65` |
+| `m1_profile_BP_c79d4da.txt` | `bench_m1_profile 2 100 BP` (B: Full QP strategy; P: O1 `ProjectEqualities`) | `c79d4da` |
+| `m1_scaling_c79d4da.txt` | `bench_m1_scaling 2 60` (parts R, F: seed-11 reproduction with the *original absolute* x0 perturbation, families, scaling, SPEED). The QP-level sources are unchanged from `c79d4da` to the final commit (`git diff` empty for `src/qp`, `equality_projection`, `qp_scaling`) | `c79d4da` |
+| `m1_scaling_diagnosis_c4c3f89.txt` | `bench_m1_scaling 2 60 D` (seed-11 feasibility diagnosis with ProxQP verdict; cost-spread × `reg_prim` sweep with Hessian condition numbers) | `c4c3f89` |
+| `m1_options_P_c4c3f89.txt` | `bench_m1_options 2 P` (closed-loop pendulum, O1/O2/O3, elastic-recovery prototype) | `c4c3f89` |
+| `m1_options_SC_3803fd7.txt` | `bench_m1_options 2 SC 100` (synthetic, moving schedule; poorly conditioned cold) | `3803fd7` |
+| `m1_options_S_diagnosis_a1ad13a.txt` | `bench_m1_options 2 S 100 24:25:s` and `… 24:50:d` (ProxQP verdict on every O1 QP failure; O2 step lengths) | `a1ad13a` |
 
 **Superseded runs, not included:**
 - An earlier part-B run whose nonlinear synthetic problem was infeasible: constraints were built around the linear nominal trajectory.
 - A part-B run with a time-shifted warm start on a stage-indexed problem.
 
 Both were benchmark-design errors and are described in the M1 section of `docs/BENCHMARKS.md`.
+
+- **Discarded:** a first `bench_m1_options 2 SC` run. The O1/O3 solvers were built with an HPIPM iteration cap of 100, below the requested `iter_max` of 200, so the wrapper rejected every O1/O3 QP as invalid input. Fixed in `3803fd7`.
+- **Superseded reading:** the seed-11 rows in `m1_scaling_c79d4da.txt` and the "7.9 %" row in `m1_ocp_qp_partial.txt` are infeasible QPs, not numerical failures. The diagnosis is in `m1_scaling_diagnosis_c4c3f89.txt`.

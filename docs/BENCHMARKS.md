@@ -215,11 +215,13 @@ Source: OCS2 `ocs2_sqp` @2638675.
 **One iteration per tick is not sufficient in general here.** After a large disturbance, RTI-1 diverges while RTI-2 matches converged SQP. "Rejected" ticks are QP failures after the kick: with hard state constraints the post-kick QPs are infeasible, and the previous input was held. That supports soft state constraints (D-014) plus a proper fallback (M8).
 
 ### Open items
-- **Poorly conditioned variant:** cost weights 10^±3, state scaling 10^±1.5, accepted 7.9% (`bench_m1_ocp_qp`, mostly MinStep). Problem scaling and preconditioning are not yet investigated.
-- **SPEED on the projected QP:** fails (9–59% accepted) even without lb = ub rows. Unexplained.
+- ~~**Poorly conditioned variant:** accepted 7.9% (mostly MinStep). Scaling and preconditioning not yet investigated.~~ **Resolved, and the original reading was wrong.** The sampled QPs were *infeasible*: the absolute x0 perturbation was not scaled with the 10^±1.5 state scaling, and ProxQP reports primal infeasibility on 10/10 of them. Rejecting them was correct. On feasible samples, O1 accepts 96.7–100 % up to stage-Hessian condition ~1e16. See "O1 / O2 / O3 comparison and numerical investigation" below.
+- **SPEED on the projected QP:** re-evaluated after projection and scaling (same section). Not reliable (0–100 % depending on conditioning); BALANCE stays the default.
+- **"100 % accepted" for feasible cold solves** above came from a single seed. Over 60 distinct seeds the full-QP path fails 2/60 even when well-conditioned (MaxIterations); the projected path accepts 60/60.
 - **Jetson:** nothing measured. All of the above is laptop-only.
 
 ### Architectural decision required (no option recommended; each needs its deciding experiment)
+*Superseded by the measured comparison below (D-017). The O2 row's inferred per-iteration cost ("0.1–0.5 ms + condensing") was about 10× too low: measured O2 iterations cost 1.0–5.8 ms on these problems, dominated by barrier condensing and projection in baseline-ISA Eigen rather than by the Riccati.*
 | option | per-tick cost basis | hard inequalities in MPC? | status | deciding experiment |
 |---|---|---|---|---|
 | **O1** keep QP-level IPM, add the measured levers (equality projection with per-mode dims; optionally 1e-6) | measured QP solve 35/25: 5.66 ms, 35/50: 12.85 ms (+ projection, to be engineered); RTI tick ≈ QP + ~1.5 ms (**inferred**) | yes | partly measured | implement projection in the SQP layer, then measure the RTI tick and the pendulum B scenario on laptop and Jetson |
@@ -228,3 +230,197 @@ Source: OCS2 `ocs2_sqp` @2638675.
 | O4 acados (same HPIPM) | same constrained QP (**inferred**); its default partial condensing measured slower | yes | — | not expected to help |
 | O5 smaller problem: N = 25 (measured ≈ 0.45× of N = 50); legs-only MPC (24/25: 4.8 ms tick) | measured | yes | measured | conflicts with the 23-joint primary formulation; documented alternative only |
 | O6 GPU (M10) | — | — | unmeasured | after a working CPU controller |
+
+## M1 — O1 / O2 / O3 comparison and numerical investigation (2026-12-11, laptop; requested by the owner)
+Protocol and decision rule: DECISIONS.md D-017, written before the runs.
+- **Setup.** Release, one pinned P-core (CPU 2), HPIPM BALANCE, all tolerances as before.
+- **Raw logs.** `docs/benchmark_logs/`, with commit ids in its README.
+- **Scope.** Laptop only. The Jetson target (complete MPC P99 < 16 ms at 50 Hz) is **not** assessed.
+- **Projection share may not transfer.** The projection and condensing code is Eigen built for the baseline ISA (SSE2; D-007), while HPIPM/BLASFEO uses AVX2 kernels. On the laptop the projection's share is therefore inflated relative to the Riccati. On the Orin both are 128-bit NEON, so the share may differ.
+
+### O1: equality elimination by projection, integrated into the SQP (MATHEMATICS.md §6)
+- **What changed.** Inactive rows are removed. Box-u equalities fix their input. Input-dependent general equalities are eliminated by column-pivoted QR, with rank and consistency classification. Primal and dual are recovered, and the unchanged independent KKT check runs on the *full* QP. HPIPM is re-created in place when the reduced dimensions change, with no heap allocation (tested at 35/35 with a moving schedule).
+- **Correctness.**
+  - Agrees with the full-QP solve and with ProxQP.
+  - Exactly dependent rows are dropped and verified.
+  - **Nearly dependent rows (noise 1e-8) are now solved and verified.** The full-QP IPM fails on them in every mode (D-012).
+  - Inconsistent rows are reported before HPIPM is called.
+  - State-equality rows are kept exactly.
+  - Soft rows are mapped.
+  - SQP-level equivalence on the humanoid-shaped nonlinear problem: same solution and the same number of SQP iterations.
+
+**Warm RTI tick, fixed schedule** (`bench_m1_profile … BP`, commit `c79d4da`; dense equality rows; median / P99 ms):
+
+| nx = nu, N | Full QP | O1 projected | HPIPM solve (Full → O1) | projection + recovery |
+|---|---|---|---|---|
+| 24, 25 | 4.79 / 7.18 | **2.84 / 3.40** | 4.24 → 1.90 | 0.41 |
+| 24, 50 | 11.61 / 16.75 | **5.96 / 8.95** | 10.19 → 3.95 | 0.75 |
+| 35, 25 | 11.64 / 17.28 | **6.68 / 7.91** | 10.50 → 4.52 | 1.00 |
+| 35, 50 | 26.42 / 35.06 | **15.42 / 21.33** | 23.15 → 10.31 | 1.94 |
+
+The schedule is fixed in this table, so no re-creation occurs. Moving-schedule numbers are in the synthetic comparison below. Full SQP from a perturbed guess: 0.50–0.61× of the full-QP strategy, with the same SQP iteration counts.
+
+### Poorly conditioned QPs: diagnosis (correcting the earlier "7.9 % accepted, open")
+`bench_m1_scaling`, cold solves, acceptance judged in original units with the frozen M1 tolerances (stat 1e-6, primal 1e-8, dual 1e-8, comp 1e-6).
+
+**1. The 7.9 % was a benchmark-design error, not a numerical failure.**
+- The row came from **one** problem (seed 11) whose x0 was perturbed by 0.01·N(0,1)·(1+|x0|). That perturbation has an absolute floor, while the state boxes of this family are only ~0.002 wide (state scaling 10^±1.5). The sampled QPs were therefore infeasible.
+- **ProxQP reports primal infeasibility on 10/10 sampled QPs.**
+- On the same problem: unperturbed x0 is accepted (full and projected). A purely relative perturbation gives 96.7 % (full) and **100 % (projected)**.
+- HPIPM's MinStep plus our rejection was the correct behaviour. "Never publish an invalid solution" held.
+
+**2. Over 60 distinct seeds per family**, with the frozen tolerances in original units:
+
+| family (24/10 unless noted) | full BALANCE | **projected BALANCE** | stat. residual / rounding floor (projected) | vs ProxQP (projected) |
+|---|---|---|---|---|
+| well-conditioned | 96.7 % (2 × MaxIterations) | **100 %** | ~10⁴ | 3e-5 |
+| cost weights 10^±3, state scale 10^±1.5 | 96.7 % | **100 %** | **≈ 0.9 (at the floor)** | 3e-8 |
+| same, 24/25 | 53 % | **96.7 %** | ≈ 1 | — |
+| same, 35/25 | 45 % (MaxIterations at 200) | **100 %** | ≈ 0.8 | — |
+
+- **Correction to the earlier report.** The earlier "100 % accepted" for feasible problems came from a single seed. Over distinct seeds, the full-QP path fails occasionally even on well-conditioned problems (2/60), always with MaxIterations.
+- **The failures are solver failures of the lb = ub representation**: residuals 10⁹–10¹² above the floor. They are not rounding limits. Projection removes them.
+
+**3. Conditioning sweep** (projected BALANCE, 30 seeds per cell). Acceptance is **100 % at every cost spread e_cost = 1…3**, with median stage-Hessian condition numbers of 1.8e9 … **2.5e16**. Acceptance is also 100 % for every `reg_prim` value tried (default, 1e-10, 1e-8, 1e-6). Regularization has no measurable effect.
+
+**4. Scaling** (structure-preserving modified Ruiz, MATHEMATICS.md §7). It does not improve acceptance in original units and costs 2–3× more IPM iterations:
+
+| variant, poorly conditioned 24/10 | accepted | IPM it (median) |
+|---|---|---|
+| projected, unscaled | **100 %** | 32 |
+| projected, Ruiz 10 iterations | 55 % | 64 |
+| projected, 1 Ruiz sweep | 95 % | 50 |
+| projected, cost factor only | 28 % | 19 |
+
+**Why it fails.** HPIPM's tolerances are absolute in scaled units. With factors up to the 10⁴ clamp, a 1e-8 scaled residual maps to ~1e-4…1e-3 in original units. Scaling is kept as an option (default off) for later physical problems. It is not a fix here.
+
+**5. SPEED / SPEED_ABS** (re-evaluated after projection and scaling).
+- Full-QP SPEED: 0 % everywhere.
+- Projected SPEED: 75–82 % on well and moderately conditioned problems; 92–100 % with scaling; 0–8 % poorly conditioned.
+- **SPEED_ABS reports `Success` on solutions whose residuals are ~10¹⁵× the rounding floor.** The independent check rejects 100 %.
+- Not adopted. BALANCE stays the default.
+
+### O2: experimental NLP-level primal-dual interior point (MATHEMATICS.md §8)
+- **Design.** It follows OCS2's `IpmSolver`, studied, re-derived and not copied. OCS2's code needs `ocs2_core`, `ocs2_oc` and catkin, so it was not reused.
+- **Each Newton step.** Barrier condensing, then the O1 projection, then **one Riccati and 0 inner IPM iterations** (measured), then an independent check of the step.
+- **Acceptance** is identical to the SQP, with feasibility taken from h(x,u).
+- **Verified.** Converges to the same solutions as the converged SQP: QP, pendulum, humanoid-shaped nonlinear.
+- **Cold iteration counts are high.** The monotone (Fiacco–McCormick) barrier update needs 22–59 Newton iterations where the SQP needs 5–7 iterations (36–67 IPM iterations):
+
+| problem (cold) | O2 Newton iterations | SQP iterations / HPIPM IPM iterations |
+|---|---|---|
+| small constrained QP | 59 | 1 / 15 |
+| pendulum swing-up | 35 | 5 / 36 |
+| humanoid-shaped 24/24 N = 12 | 22 | 6 / 67 |
+
+### O3: OCS2-style relaxed barrier reference (`test::RelaxedBarrierOcp`)
+Every inequality becomes a relaxed log-barrier cost; equalities stay hard (projected).
+- **Parameters.** OCS2 default μ 0.1, δ 5. The same pair is used by legged_control's friction cone and wb_humanoid_mpc's G1 (μ 0.2, δ 5). The sweep adds (1e-2, 0.5) and (1e-3, 0.05).
+- **Judging.** Violations are measured on the original problem. Penalty convergence is never reported as feasibility.
+
+### Closed-loop pendulum (`bench_m1_options … P`, commit `c4c3f89`; N 30, dt 0.05 s, 200 ticks, 0.2 N m unmodelled torque)
+- **Plant.** RK4 with 10 substeps. Inputs are saturated at |u| ≤ 2 (physical actuator).
+- **Columns.**
+  - `final err`: angle error at 10 s, mod 2π.
+  - `plan ineq`: worst original inequality violation of the *published plans*.
+  - `u cmd`: worst commanded input beyond the limit.
+  - `rejected`: ticks with no usable solution (previous input held).
+- Latency in µs (median / P99).
+
+**A. steady disturbance.** Every option holds the pendulum (final error 0.015–0.017).
+
+| option | median / P99 µs | evals/tick | plan ineq |
+|---|---|---|---|
+| O1 RTI-1 | 92 / 121 | 3 | 0 |
+| O2 RTI-1 (any μ policy) | 39–40 / 43–56 | 3 | 0 |
+| O3 RTI-1 (0.1, 5) | 36 / 40 | 3 | 0 |
+
+**B. impulse kick of 1.5 rad/s at t = 1 s.** After the kick the state constraints cannot be met for several ticks: the plant itself violates the wall/ω limits by 0.1 in every run.
+
+| option | final err | rejected | plan ineq | u cmd | median / P99 µs | it/tick |
+|---|---|---|---|---|---|---|
+| O1 RTI-1 | 2.60 (falls) | 51 | 0.09 | 0 | 217 / 583 | 0.74 |
+| O1 RTI-2 | **0.22** | 15 | 0 | 0 | 354 / 531 | 1.79 |
+| O1 adaptive (≤ 5) | **0.22** | 15 | 0 | 0 | 880 / 929 | 4.07 |
+| O1 converged | **0.22** | 15 | 0 | 0 | 1933 / 2202 | 8.8 |
+| **O1 RTI-1 + elastic recovery** | **0.017** | **0** (45 recovered; 43 classified physically infeasible, 2 numerical) | 0.10 (relaxed by design during recovery) | 0 | 97 / 2204 | 1.0 |
+| O1 adaptive + elastic recovery | 2.97 (falls) | 0 (15 recovered) | 0.10 | 0 | 523 / 7050 | 3.2 |
+| O2 RTI-1 / RTI-3 / adaptive / converged, all four μ policies | 2.14–2.15 (falls) | 0 | 0.006–0.05 | 0.006–0.05 | 39–6318 / 43–6910 | 1–180 |
+| O3 RTI-1, all three parameter sets | 2.14–2.16 (falls) | 0 | **26–43** | **26–43 N m (limit 2)** | 36–41 / 42–51 | 1 |
+
+**C. start at π − 0.4** (not holdable: m g l sin 0.4 = 3.8 > u_max).
+- Hard O1 with ≥ 2 iterations per tick "succeeds" (final error 0.017) only by holding the previous input for 46 rejected ticks: the pendulum falls and is swung up again.
+- Elastic recovery, O2 and O3 all end at 2.1–3.0. O2 converged ends in `StepFailure` on 198/200 ticks.
+- The final error is a poor discriminator here, because the outcome depends on non-convex global behaviour (falling, re-swing-up) and on the fallback, not on the solver.
+
+**Reading (measured, this problem only).**
+- **O2 has the cheapest hard-constrained iteration**: 2.3× faster than O1 on this tiny problem.
+- **O2 does not survive the kick at any budget or barrier policy, including converged (180 Newton iterations per tick).** When the hard problem is infeasible, the infeasible-start interior point stalls and publishes poor plans. The prototype has no elastic mode.
+- **O3 with OCS2-default parameters commands up to 43 N m against a 2 N m limit.** The actuator saturates and the pendulum falls. Penalty parameters tied to physical units must be tuned per constraint, and even the tightest pair tried violates the input limit by 26 N m.
+- **Only O1 survives the kick.** Hard O1 holds the previous input on infeasible ticks. With elastic recovery, RTI-1 survives with zero rejected ticks and classifies each failure as physical or numerical.
+- **Adaptive iteration is not uniformly better.** In B, adaptive O1 with recovery fell where RTI-1 with recovery did not: more iterations converge further on the non-convex elastic problem, toward a worse local solution. More iterations ≠ better closed loop. This must be evaluated on the real problem before an adaptive policy is chosen.
+- **Elastic solves are expensive** (exact-ℓ1 rows: 41–66 IPM iterations). Recovery ticks raised O1's P99 to 2.2 ms here.
+
+### Synthetic humanoid-shaped OCPs, contact schedule moving every tick (`bench_m1_options … SC 100`, commit `3803fd7`)
+- **Problem.** x⁺ = Ax + Bu + b + 0.3 tanh(Mx). 12 wrench inputs with 32 one-sided cone rows; 12 stance equality rows; input boxes; 12 state boxes. The 5-stage stance/swing schedule shifts by one stage per tick, so dimensions change every tick: O1 re-creates HPIPM on **100/100 ticks**, and that cost is included.
+- **Variants.**
+  - "dense": equality rows on all inputs.
+  - "structured": equality rows only on the non-wrench inputs, and wrench inputs at physical magnitude ×100.
+- **Ticks.** 100 warm RTI ticks per configuration, each with x_init perturbed by 1 % (relative).
+- **Columns.**
+  - Latency: median / P99 ms.
+  - `plan ineq`: worst original inequality violation of the published plan, from h(x,u).
+  - `NLP primal`: residual after the tick (identical definition for O1 and O2).
+
+| configuration | option | median / P99 ms | usable ticks | plan ineq (max) | NLP primal (median) | cold convergence (5 samples) |
+|---|---|---|---|---|---|---|
+| dense 35/25 | **O1 RTI-1** | **6.9 / 8.2** | 100 | 1e-15 | 3e-2 | 46 ms, 7 SQP it, converged 5/5 |
+| | O1 adaptive (≤ 4) | 24.8 / 31.9 | 100 | 9e-16 | 5e-9 | |
+| | O2 RTI-1 (keep μ) | 2.4 / 2.8 | 100 | **3.6** | 7.5 | 195 ms, 92 Newton it, 5/5 |
+| | O3 RTI-1 (0.1, 5) | 2.8 / 3.3 | 100 | **22** | 0.16 | 74 ms; **plan violation 22** |
+| dense 35/50 | **O1 RTI-1** | **18.9 / 22.6** | 100 | 3e-15 | 0.37 | 130 ms, 8 it, 5/5 |
+| | O2 RTI-1 | 6.1 / 7.4 | 100 | **7.9** | 24 | 817 ms, 164 it |
+| | O3 RTI-1 (0.1, 5) | 6.3 / 7.7 | 100 | **44** | 0.27 | |
+| structured 35/25 | **O1 RTI-1** | **10.4 / 16.7** | 100 | 9e-16 | 3e-2 | 37 ms, 6 it, 5/5 |
+| | O2 RTI-1 | 2.2 / 2.5 | 100 | **68** | 74 | 135 ms, 67 it |
+| | O3 RTI-1 (0.1, 5) | 2.5 / 2.9 | 100 | **110** | 0.13 | |
+| structured 35/50 | **O1 RTI-1** | **28.8 / 37.5** | 100 | 2e-15 | 0.43 | 121 ms, 8 it, 5/5 |
+| | O2 RTI-1 | 5.3 / 6.2 | 100 | **77** | 89 | 540 ms, 127 it |
+| dense 24/25 | O1 RTI-1 | 3.0 / 3.7 | 100 | 2e-15 | 6e-2 | 16 ms, 6 it, 5/5 |
+| dense 24/50 | O1 RTI-1 | 7.0 / 29.1 | **80** (20 infeasible QPs) | 4e-15 | 0.24 | 39 ms, 7 it, 5/5 |
+| structured 24/25 | O1 RTI-1 | 4.5 / 6.1 | **68** (32 infeasible QPs) | 1e-14 | 7e-2 | 1/5 (4 infeasible first QPs) |
+| structured 24/50 | O1 RTI-1 | 11.8 / 46.2 | **54** (46 infeasible QPs) | 6e-13 | 0.28 | 2/5 |
+
+**Diagnosis of the failures** (`m1_options_S_diagnosis.txt`, commit `a1ad13a`).
+- **Every O1 QP failure is infeasible.** HPIPM ends in `MinStep`, and **ProxQP independently reports primal infeasibility on 32/32 (structured 24/25) and 20/20 (dense 24/50) failing QPs.** The hard-constrained linearization after a schedule shift is genuinely infeasible, and it is correctly not published.
+- Plausible reason for the structured 24-state case (inferred, not verified): its 12 stance equalities fully determine the 12 non-wrench inputs, which also carry hard boxes. The elastic recovery tested on the pendulum is the mechanism for these ticks; it was not part of this synthetic run.
+- **O2's plans barely move after a schedule change.** The accepted primal step per tick has a median of **4e-7 to 6e-4** (three O2 variants), and it is always equal to the fraction-to-boundary bound. Newly active constraints start with small slacks, and slack positivity truncates the whole primal step.
+  - This is the known difficulty of warm-starting interior-point methods, now visible at the NLP level.
+  - It explains O2's large residuals and plan violations in RTI.
+  - Adaptive iterations (≤ 4) do not fix it.
+  - It is not fixed in the prototype.
+- **O2 cold convergence on the structured (×100) variants ends in `StepFailure`.** The relative Newton-step check fails on 4–5 of 5 samples. Not investigated further.
+
+**Evaluation cost.** Evaluation is 5–9 % of an O1 tick and 21–26 % of an O2 tick on these problems.
+- O1 RTI-1 uses 3 evaluations per tick: 1 with derivatives at the start, 1 line-search value evaluation, 1 with derivatives at the end. O2 uses the same.
+- **Inferred transfer** (not measured): the Pinocchio kernels of one MPC stage take ~10 µs median on the laptop (M0 "MPC stage bundle"). A derivative evaluation would therefore cost ≥ N × 10 µs plus chain-rule assembly (unmeasured), i.e. ≥ 0.5 ms at N = 50, for every option alike.
+
+**Poorly conditioned nonlinear family** (cost weights 10^±3, state scale 10^±1.5; 24/25; 8 seeds; cold).
+- **None of O1, O2 or O3 converges** to the absolute NLP tolerances within 100 / 200 iterations.
+- Original violations: O1 ≤ 2.3e-3, O2 ≤ 2.1e-2, O3 ≤ 7.9e2.
+- The QP-level result above (O1 accepts 100 % of the QPs) does not carry over to NLP convergence with absolute tolerances. **Open**; not investigated further.
+
+### Decision under D-017 (rule fixed before the runs)
+1. **Pendulum kick at matched outcome.** Only O1 survives.
+   - O1 RTI-2: P99 0.53 ms, with 15 infeasible ticks rejected and the input held.
+   - O1 RTI-1 + elastic recovery: P99 2.2 ms, 0 rejected, each recovery classified as physically infeasible or numerical.
+   - O2 fails at every budget and barrier policy, including converged.
+   - O3 fails; it violates the input limit by 26–43 N m.
+2. **35/35 synthetic RTI at matched outcome** (published plans satisfy the original inequalities). Only O1 publishes hard-feasible plans per tick. O2 matches only when converged cold: 0.19–1.0 s against O1's RTI P99 of 8–38 ms.
+3. **Failures are explained.** Every O1 QP failure was independently confirmed infeasible and was correctly rejected.
+
+**Outcome.** Under the pre-registered rule, **O1 is the winner among the hard-constraint options**. It wins because O2 does not produce hard-feasible plans in real-time operation; O1 does not meet the latency target.
+- **Laptop (preliminary):** 35/25 RTI P99 of 8.2 ms (dense) and 16.7 ms (structured); **35/50 P99 of 22.6–37.5 ms**, above 16 ms already on the laptop.
+- **Jetson (unmeasured):** the Orin's A78AE cores are expected to be slower per core than the laptop's P-cores. PLAN.md §3 gives a *planning estimate* of ~4×; nothing has been measured. If that holds, only 35/25 or smaller has a chance of P99 < 16 ms, and **not without further levers**: tolerance 1e-6 (measured −25 % on the QP), N = 25, BLAS-level projection and condensing, or parallel stage work.
+- O2 stays experimental and is shelved. To become viable it would need warm-start handling (slack re-initialization or shifting), an elastic mode, and cheaper condensing.
+- O3 remains a reference only: its plans violate the original inequalities by 3–130 here.

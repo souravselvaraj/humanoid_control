@@ -1,0 +1,12 @@
+# bench_m1_scaling: CPU 2, compiler 11.4.0, HPIPM cold solves, iter cap 200, tol 1e-8; acceptance in original units
+seed-11 diagnosis nx=nu=24 N=10 (|x0| entries in [2.4e-03, 3.1e+01])
+  x0 unperturbed                           n=  1 | full BALANCE acc 100.0% [Success:1 ] | projected BALANCE acc 100.0% [Success:1 ]
+  x0 + 0.01 N(0,1) (1+|x0|) (original)     n= 60 | full BALANCE acc   5.0% [MinStep:57 Success:3 ] | projected BALANCE acc   5.0% [MinStep:57 Success:3 ] | ProxQP on first 10: primal-infeasible 10, solved 0
+  x0 (1 + 0.01 N(0,1)) (relative)          n= 60 | full BALANCE acc  96.7% [MaxIterations:2 Success:58 ] | projected BALANCE acc 100.0% [Success:60 ]
+conditioning sweep nx=nu=24 N=10, 30 seeds per cell, projected BALANCE cap 200
+  e_cost 1.0: full(default reg)  96.7% | reg_prim default 100.0% reg_prim 1e-10 100.0% reg_prim 1e-8 100.0% reg_prim 1e-6 100.0% | stage-H condition median: accepted 1.8e+09, rejected nan
+  e_cost 1.5: full(default reg) 100.0% | reg_prim default 100.0% reg_prim 1e-10 100.0% reg_prim 1e-8 100.0% reg_prim 1e-6 100.0% | stage-H condition median: accepted 1.0e+11, rejected nan
+  e_cost 2.0: full(default reg) 100.0% | reg_prim default 100.0% reg_prim 1e-10 100.0% reg_prim 1e-8 100.0% reg_prim 1e-6 100.0% | stage-H condition median: accepted 6.4e+12, rejected nan
+  e_cost 2.5: full(default reg)  96.7% | reg_prim default 100.0% reg_prim 1e-10 100.0% reg_prim 1e-8 100.0% reg_prim 1e-6 100.0% | stage-H condition median: accepted 3.5e+14, rejected nan
+  e_cost 3.0: full(default reg)  96.7% | reg_prim default 100.0% reg_prim 1e-10 100.0% reg_prim 1e-8 100.0% reg_prim 1e-6 100.0% | stage-H condition median: accepted 2.5e+16, rejected nan
+exit 0

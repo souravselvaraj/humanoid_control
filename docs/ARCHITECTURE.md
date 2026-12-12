@@ -20,12 +20,20 @@ src/qp/hpipm_ocp_solver.{hpp,cpp}  HpipmOcpSolver: preallocated HPIPM backend, i
                                 x0 elimination, primal warm start, Riccati accessors
 src/ocp/nonlinear_ocp.hpp       NonlinearOcp interface (manifold ops, stage evaluation)
 src/ocp/sqp_solver.{hpp,cpp}    SqpSolver: multiple shooting, GN + LM, l1-merit line search, QP vs NLP
-                                convergence, full SQP and RTI, timing breakdown, allocation-free
+                                convergence, full SQP / RTI / adaptive budget, timing breakdown, allocation-free;
+                                QpBackendOptions {Full | ProjectEqualities, optional scaling}
+src/ocp/equality_projection.*   O1: removes inactive rows, fixes inputs, eliminates input equalities (pivoted QR),
+                                recovers primal + dual on the full QP (MATHEMATICS.md §6)
+src/ocp/qp_scaling.*            structure-preserving Ruiz scaling (optional, off; §7)
+src/qp/projected_hpipm_solver.* O1 backend: projection + HPIPM with run-time dimensions (in-place re-creation)
+src/qp/scaled_backend.*         scaling decorator over either backend
+src/ocp/nlp_ipm_solver.*        EXPERIMENTAL O2: NLP primal-dual interior point (§8; shelved, D-018)
 tests/support/                  test problems (QP-as-NLP with optional nonlinearity, pendulum, SO(3)),
                                 random structured QPs, dense reformulation, QP transforms, malloc counter
 bench/                          M0 micro-benchmarks; M1 QP sweep, profile (A/B/C), pendulum cases/closed loop
 ```
-Library dependencies: `hc_ocp` (Eigen) ← `hc_qp_hpipm` (HPIPM, BLASFEO) ← `hc_sqp`. None of them depends on Pinocchio or MuJoCo. Further modules are created when first needed (PLAN.md §11).
+Library dependencies: `hc_ocp` (Eigen) ← `hc_qp_hpipm` (HPIPM, BLASFEO) ← `hc_sqp` ← `hc_nlp_ipm` (experimental).
+The QP backends share one interface, `qp::OcpQpBackend` (two real implementations plus the scaling decorator); they return the solution of the full QP, so the independent KKT check is identical for all. None of them depends on Pinocchio or MuJoCo. Further modules are created when first needed (PLAN.md §11).
 
 ## Build configuration rules
 - **C++17 only** (D-003). CUDA is optional and off by default.

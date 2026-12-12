@@ -77,8 +77,48 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - **OCS2's SQP never gives HPIPM inequalities.** Its subproblem costs 0.09–0.52 ms on the same data.
 - **One SQP iteration per tick is insufficient after large disturbances** (pendulum: RTI-1 falls, RTI-2 matches converged SQP).
 
-### Open
-- Architectural decision O1/O2/O3 (above).
-- Poorly conditioned QPs (7.9% accepted).
-- SPEED failing on projected QPs.
+### Open (superseded below)
+- ~~Architectural decision O1/O2/O3~~ → D-018.
+- ~~Poorly conditioned QPs (7.9% accepted)~~ → benchmark-design error: the sampled QPs were infeasible (ProxQP confirms); resolved.
+- ~~SPEED failing on projected QPs~~ → re-evaluated; not reliable, not adopted.
 - Jetson inspection and benchmarks (still blocked: no access).
+
+## M1 follow-up — O1 / O2 / O3 comparison (2026-12-11)
+**Status:** done on the laptop. Decision recorded in D-018: **O1 selected**, and the **latency target is not met**. M2 is not started; it awaits the owner's go-ahead, because the next step (G1 standing problem) needs M2/M3.
+
+### Implemented (all tested; 70 tests pass)
+- **O1 `EqualityProjection` + `ProjectedHpipmSolver`:**
+  - rank-revealing elimination with redundant / state / inconsistent classification;
+  - primal and dual recovery, certified on the full QP;
+  - in-place HPIPM re-creation for changing dimensions, allocation-free;
+  - selected in the SQP by `QpStrategy::ProjectEqualities`.
+- **Structure-preserving Ruiz scaling** (`QpScaling`, `ScaledBackend`). Optional and off: the measurement shows no benefit in original units.
+- **Adaptive real-time iteration budget** (time cap, iteration cap, residual trigger, `StopReason`) in the SQP and O2.
+- **O2 `NlpIpmSolver`** (experimental): NLP primal-dual interior point with barrier condensing, O1 projection, one Riccati per Newton step, and SQP-identical acceptance.
+- **O3 reference** `test::RelaxedBarrierOcp`, and the solver-independent judge `test::evaluateOriginal`.
+- **Benchmarks:**
+  - `bench_m1_scaling`: conditioning, scaling, SPEED, seed-11 diagnosis;
+  - `bench_m1_options`: pendulum closed loop with elastic-recovery prototype, synthetic moving schedule, poorly conditioned;
+  - `bench_m1_profile` part P.
+
+### Findings (laptop; BENCHMARKS.md)
+- **O1 roughly halves RTI latency.** Dense 35/50, fixed schedule: 26.4 → 15.4 ms median, 35.1 → 21.3 ms P99. It also solves nearly dependent equalities that fail in every HPIPM mode on the full QP.
+- **Moving schedule (re-creation every tick included):** O1 RTI P99 is 8.2 ms at 35/25 and 22.6 ms at 35/50 (dense), 16.7 ms and 37.5 ms (structured).
+- **Correction: the earlier "7.9 % accepted" was not a numerical problem.** The QPs were infeasible.
+- **The full-QP path fails 2–55 % on distinct seeds; the projected path 0–3 %.** Projected acceptance is 100 % up to stage-Hessian condition ~1e16, regardless of `reg_prim`.
+- **Every O1 RTI QP failure in the synthetic study is genuinely infeasible**, confirmed by ProxQP.
+- **O2 fails in real time:** its steps are truncated by fraction-to-boundary. **O3 violates the hard limits by large margins.**
+
+### Bugs found and fixed in this round
+- Soft-slack multipliers of removed inactive rows: λ_s = z, not 0.
+- The relaxed-barrier decorator cleared masks in place, which leaked into the next evaluation (found by the FD test).
+- O2 kept stale slacks and duals for sides reactivated later.
+- O2's absolute Newton-step check sat below the rounding floor as λ/s grew. It is now relative to the term magnitude (the NLP test stays absolute).
+- Bench bugs: an HPIPM iteration cap below the requested `iter_max`, which invalidated the first synthetic run (discarded, documented); an unscaled x0 perturbation (the 7.9 %).
+
+### Open
+- Owner decision: proceed to the G1 standing problem (M2/M3) with O1, and which latency levers to apply first (D-018).
+- Elastic recovery into `src/` (prototype only).
+- NLP-level convergence on the poorly conditioned family (no option converges to the absolute tolerances).
+- Jetson: inspection, build, all benchmarks.
+
