@@ -373,6 +373,7 @@ IpmResult NlpIpmSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs,
     return result;
   }
   tm.evaluate_derivatives += usSince(t);
+  ++tm.evaluations_derivatives;
   t = Clock::now();
   linearize(x_init, xs, us, st.regularization);
   computeSides(us, evals_, h_, true);
@@ -500,6 +501,7 @@ IpmResult NlpIpmSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs,
       const double eval_us = usSince(t_eval);
       tm.evaluate_values += eval_us;
       tm.line_search -= eval_us;
+      ++tm.evaluations_values;
       if (ok) {
         computeSides(us_trial_, evals_trial_, h_trial_, false);
         double noise1 = 0.0;
@@ -538,6 +540,7 @@ IpmResult NlpIpmSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs,
       break;
     }
     tm.evaluate_derivatives += usSince(t);
+    ++tm.evaluations_derivatives;
     t = Clock::now();
     linearize(x_init, xs, us, st.regularization);
     computeSides(us, evals_, h_, true);

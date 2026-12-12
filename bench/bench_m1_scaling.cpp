@@ -272,6 +272,117 @@ void reproduceOriginal(int n, int N, int samples) {
   std::fflush(stdout);
 }
 
+// Disentangles the seed-11 reproduction: (a) unperturbed x0, (b) the original absolute-floor
+// perturbation, (c) a purely relative perturbation (1 % of |x0_j|); ProxQP status on (b) as an
+// independent feasibility verdict.
+void diagnoseSeed11(int n, int N, int samples) {
+  test::RandomQpOptions o;
+  o.nx = n; o.nu = n; o.N = N; o.seed = 11; o.nbx = 12; o.n_wrench = 12; o.n_cone = 32; o.n_equality = 12;
+  o.contact_schedule = true; o.segment = 5; o.cost_condition_exp = 3.0; o.state_scale_exp = 1.5;
+  ocp::OcpQp qp = test::makeRandomOcpQp(o);
+  const auto dims = qp.allDims();
+  qp::HpipmOcpSolver full(dims, qp::HpipmMode::Balance, 200);
+  qp::ProjectedHpipmSolver proj(dims, qp::HpipmMode::Balance, 200);
+  qp::HpipmSettings hs;
+  hs.iter_max = 200;
+  ocp::KktChecker checker(dims);
+  ocp::OcpQpSolution sol(dims);
+  const VectorXd x0n = qp.x0();
+  std::printf("seed-11 diagnosis nx=nu=%d N=%d (|x0| entries in [%.1e, %.1e])\n", n, N, x0n.cwiseAbs().minCoeff(), x0n.cwiseAbs().maxCoeff());
+  for (int mode = 0; mode < 3; ++mode) {
+    std::mt19937 rng(123);
+    std::normal_distribution<double> nd(0.0, 0.01);
+    int acc_full = 0, acc_proj = 0, prox_infeasible = 0, prox_solved = 0, m = mode == 0 ? 1 : samples;
+    std::map<std::string, int> st_full, st_proj;
+    for (int i = 0; i < m; ++i) {
+      for (Eigen::Index j = 0; j < x0n.size(); ++j) {
+        const double z = nd(rng);
+        qp.x0()(j) = mode == 0 ? x0n(j) : mode == 1 ? x0n(j) + z * (1.0 + std::abs(x0n(j))) : x0n(j) * (1.0 + z);
+      }
+      sol.setZero();
+      auto inf = full.solve(qp, sol, hs);
+      ++st_full[qp::toString(inf.status)];
+      if (inf.status == qp::QpStatus::Success && ocp::satisfies(checker.compute(qp, sol), kTol)) ++acc_full;
+      sol.setZero();
+      auto inp = proj.solve(qp, sol, hs);
+      ++st_proj[qp::toString(inp.status)];
+      if (inp.status == qp::QpStatus::Success && ocp::satisfies(checker.compute(qp, sol), kTol)) ++acc_proj;
+      if (mode == 1 && i < 10) {
+        const test::DenseQp d = test::toDense(qp);
+        proxsuite::proxqp::dense::QP<double> pq(d.nz, static_cast<int>(d.A.rows()), static_cast<int>(d.C.rows()));
+        pq.settings.eps_abs = 1e-9;
+        pq.settings.eps_rel = 0.0;
+        pq.settings.max_iter = 100000;
+        pq.settings.primal_infeasibility_solving = false;
+        pq.init(d.H, d.g, d.A, d.b, d.C, d.l, d.u);
+        pq.solve();
+        if (pq.results.info.status == proxsuite::proxqp::QPSolverOutput::PROXQP_PRIMAL_INFEASIBLE) ++prox_infeasible;
+        if (pq.results.info.status == proxsuite::proxqp::QPSolverOutput::PROXQP_SOLVED) ++prox_solved;
+      }
+    }
+    std::string a, b;
+    for (const auto& [k, c] : st_full) a += k + ":" + std::to_string(c) + " ";
+    for (const auto& [k, c] : st_proj) b += k + ":" + std::to_string(c) + " ";
+    const char* name = mode == 0 ? "x0 unperturbed" : mode == 1 ? "x0 + 0.01 N(0,1) (1+|x0|) (original)" : "x0 (1 + 0.01 N(0,1)) (relative)";
+    std::printf("  %-40s n=%3d | full BALANCE acc %5.1f%% [%s] | projected BALANCE acc %5.1f%% [%s]", name, m,
+                100.0 * acc_full / m, a.c_str(), 100.0 * acc_proj / m, b.c_str());
+    if (mode == 1) std::printf(" | ProxQP on first 10: primal-infeasible %d, solved %d", prox_infeasible, prox_solved);
+    std::printf("\n");
+  }
+  std::fflush(stdout);
+}
+
+// Acceptance of the projected BALANCE solve versus the cost-weight spread e_cost (state scale 1.5),
+// HPIPM primal regularization reg_prim, and the stage-Hessian condition number of each seed.
+void sweepConditioning(int n, int N, int samples) {
+  std::printf("conditioning sweep nx=nu=%d N=%d, %d seeds per cell, projected BALANCE cap 200\n", n, N, samples);
+  for (double ec : {1.0, 1.5, 2.0, 2.5, 3.0}) {
+    test::RandomQpOptions o;
+    o.nx = n; o.nu = n; o.N = N; o.nbx = 12; o.n_wrench = 12; o.n_cone = 32; o.n_equality = 12;
+    o.contact_schedule = true; o.segment = 5; o.cost_condition_exp = ec; o.state_scale_exp = 1.5; o.seed = 1;
+    const auto dims = test::makeRandomOcpQp(o).allDims();
+    qp::ProjectedHpipmSolver proj(dims, qp::HpipmMode::Balance, 200);
+    qp::HpipmOcpSolver full(dims, qp::HpipmMode::Balance, 200);
+    ocp::KktChecker checker(dims);
+    ocp::OcpQpSolution sol(dims);
+    std::printf("  e_cost %.1f:", ec);
+    std::vector<double> cond_acc, cond_rej;
+    for (double reg : {-1.0, 1e-10, 1e-8, 1e-6}) {
+      qp::HpipmSettings hs;
+      hs.iter_max = 200;
+      hs.reg_prim = reg;
+      int acc = 0, acc_full = 0;
+      for (int i = 0; i < samples; ++i) {
+        o.seed = 2000u + static_cast<unsigned>(i);
+        const ocp::OcpQp qp = test::makeRandomOcpQp(o);
+        sol.setZero();
+        const auto info = proj.solve(qp, sol, hs);
+        const bool ok = info.status == qp::QpStatus::Success && ocp::satisfies(checker.compute(qp, sol), kTol);
+        acc += ok ? 1 : 0;
+        if (reg < 0.0) {
+          sol.setZero();
+          const auto inf = full.solve(qp, sol, hs);
+          acc_full += inf.status == qp::QpStatus::Success && ocp::satisfies(checker.compute(qp, sol), kTol) ? 1 : 0;
+          double cond = 0.0;
+          for (int k = 1; k < N; ++k) {
+            const auto& st = qp.stage(k);
+            MatrixXd H(2 * n, 2 * n);
+            H << st.R, st.S, st.S.transpose(), st.Q;
+            const VectorXd ev = Eigen::SelfAdjointEigenSolver<MatrixXd>(H, Eigen::EigenvaluesOnly).eigenvalues();
+            cond = std::max(cond, ev.maxCoeff() / ev.minCoeff());
+          }
+          (ok ? cond_acc : cond_rej).push_back(cond);
+        }
+      }
+      if (reg < 0.0) std::printf(" full(default reg) %5.1f%% |", 100.0 * acc_full / samples);
+      std::printf(" reg_prim %s %5.1f%%", reg < 0.0 ? "default" : (reg == 1e-10 ? "1e-10" : reg == 1e-8 ? "1e-8" : "1e-6"),
+                  100.0 * acc / samples);
+    }
+    std::printf(" | stage-H condition median: accepted %.1e, rejected %.1e\n", median(cond_acc), median(cond_rej));
+  }
+  std::fflush(stdout);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -280,6 +391,12 @@ int main(int argc, char** argv) {
   pinToCpu(cpu);
   std::printf("# bench_m1_scaling: CPU %d, compiler %s, HPIPM cold solves, iter cap 200, tol 1e-8; acceptance in original units\n",
               cpu, __VERSION__);
+  const std::string parts = argc > 3 ? argv[3] : "RF";
+  if (parts.find('D') != std::string::npos) {
+    diagnoseSeed11(24, 10, s);
+    sweepConditioning(24, 10, s / 2);
+  }
+  if (parts.find('R') == std::string::npos) return 0;
   reproduceOriginal(24, 10, 3 * s);
   reproduceOriginal(24, 25, s);
   runFamily("well-conditioned  ", 0.0, 0.0, 24, 10, s, true);

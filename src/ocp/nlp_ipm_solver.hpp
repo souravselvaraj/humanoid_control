@@ -66,6 +66,7 @@ struct IpmTimings {
   double evaluate_values = 0.0, evaluate_derivatives = 0.0, linearize = 0.0, condense = 0.0;
   double qp_project = 0.0, qp_pack = 0.0, qp_solve = 0.0, qp_recover = 0.0, qp_check = 0.0;
   double step = 0.0, line_search = 0.0, residuals = 0.0;
+  int evaluations_values = 0, evaluations_derivatives = 0;
 };
 
 struct IpmResult {
