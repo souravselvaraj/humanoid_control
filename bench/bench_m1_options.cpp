@@ -64,6 +64,7 @@ struct Out {
   double us = 0.0, eval_us = 0.0, nlp_primal = std::nan(""), nlp_stat = std::nan("");
   bool recreated = false, recovered = false, physically_infeasible = false;
   double alpha = std::nan(""), alpha_boundary = std::nan("");  // O2 diagnostics
+  std::map<std::string, double> t;  // timing breakdown (us) of this call
 };
 
 // A controller: solve(x_init, xs, us) and an optional receding-horizon shift of internal state.
@@ -71,6 +72,8 @@ struct Controller {
   std::string name;
   std::function<Out(const VectorXd&, std::vector<VectorXd>&, std::vector<VectorXd>&)> solve;
   std::function<void()> shift = [] {};
+  // Converge with the SAME solver (and its internal state, e.g. O2 slacks/duals) before RTI ticks.
+  std::function<Out(const VectorXd&, std::vector<VectorXd>&, std::vector<VectorXd>&)> converge;
 };
 
 Out fromSqp(const ocp::SqpResult& r) {
@@ -84,6 +87,10 @@ Out fromSqp(const ocp::SqpResult& r) {
   o.eval_us = r.timings.evaluate_derivatives + r.timings.evaluate_values;
   if (r.iterations > 0) { o.nlp_primal = r.residuals.maxPrimal(); o.nlp_stat = r.residuals.stationarity; }
   o.recreated = r.timings.qp_recreate > 0.0;
+  const auto& t = r.timings;
+  o.t = {{"eval", t.evaluate_derivatives + t.evaluate_values}, {"linearize", t.linearize}, {"project", t.qp_project},
+         {"recreate", t.qp_recreate}, {"pack", t.qp_pack}, {"hpipm", t.qp_solve}, {"recover", t.qp_recover + t.qp_unpack},
+         {"kkt_check", t.qp_check}, {"line_search", t.line_search}, {"residuals", t.residuals}};
   return o;
 }
 
@@ -97,13 +104,25 @@ Out fromIpm(const ocp::IpmResult& r) {
   o.us = r.time_total_us;
   o.eval_us = r.timings.evaluate_derivatives + r.timings.evaluate_values;
   if (r.iterations > 0) { o.nlp_primal = r.residuals.maxPrimal(); o.nlp_stat = r.residuals.stationarity; }
+  const auto& t = r.timings;
+  o.t = {{"eval", t.evaluate_derivatives + t.evaluate_values}, {"linearize", t.linearize}, {"condense", t.condense},
+         {"project", t.qp_project}, {"pack", t.qp_pack}, {"hpipm", t.qp_solve}, {"recover", t.qp_recover},
+         {"step_check", t.qp_check}, {"step", t.step}, {"line_search", t.line_search}, {"residuals", t.residuals}};
   return o;
 }
 
 // ---- controller factories (each owns its solver) -------------------------------------------------
 Controller sqpController(const std::string& name, const ocp::NonlinearOcp& p, ocp::SqpSettings s, int qp_cap = 200) {
   auto solver = std::make_shared<ocp::SqpSolver>(p, qp::HpipmMode::Balance, 200, qp_cap, ocp::QpStrategy::ProjectEqualities);
-  return {name, [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
+  Controller c;
+  c.name = name;
+  c.converge = [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
+    ocp::SqpSettings full = s;
+    full.max_iterations = 100;
+    full.rti_primal_threshold = full.rti_stationarity_threshold = -1.0;
+    return fromSqp(solver->solve(x, xs, us, full));
+  };
+  c.solve = [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
             Out o = fromSqp(solver->solve(x, xs, us, s));
             // Diagnose QP failures: HPIPM / projection status of the failing QP.
             if (!o.usable && !solver->iterationLog().empty()) {
@@ -122,7 +141,8 @@ Controller sqpController(const std::string& name, const ocp::NonlinearOcp& p, oc
                                                                                               : ":ProxQP-other";
             }
             return o;
-          }};
+          };
+  return c;
 }
 
 // O1 with elastic recovery: hard solve; on failure, re-solve with soft state constraints.
@@ -131,7 +151,9 @@ Controller sqpRecoveryController(const std::string& name, const ocp::NonlinearOc
   auto h = std::make_shared<ocp::SqpSolver>(hard, qp::HpipmMode::Balance, 200, 200, ocp::QpStrategy::ProjectEqualities);
   auto e = std::make_shared<ocp::SqpSolver>(soft, qp::HpipmMode::Balance, 200, 200, ocp::QpStrategy::ProjectEqualities);
   auto xs0 = std::make_shared<std::vector<VectorXd>>(), us0 = std::make_shared<std::vector<VectorXd>>();
-  return {name, [=](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
+  Controller c;
+  c.name = name;
+  c.solve = [=](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
             *xs0 = xs;  // bench bookkeeping (not timed separately; small)
             *us0 = us;
             Out o = fromSqp(h->solve(x, xs, us, s));
@@ -148,20 +170,36 @@ Controller sqpRecoveryController(const std::string& name, const ocp::NonlinearOc
             q.physically_infeasible = q.usable && r.residuals.max_soft_slack > 1e-6;
             q.status = "recovered:" + q.status;
             return q;
-          }};
+          };
+  return c;
 }
 
-Controller ipmController(const std::string& name, const ocp::NonlinearOcp& p, ocp::IpmSettings s) {
+// gate = true: publish only plans whose inequality and equality violations at the returned iterate
+// (from h(x,u), computed inside the solver) are <= 1e-6 -- the same publication condition O1's
+// accepted QP implies at the nodes; otherwise the tick counts as rejected (previous input held).
+Controller ipmController(const std::string& name, const ocp::NonlinearOcp& p, ocp::IpmSettings s, bool gate = false) {
   auto solver = std::make_shared<ocp::NlpIpmSolver>(p);
-  return {name,
-          [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
-            const ocp::IpmResult r = solver->solve(x, xs, us, s);
-            Out o = fromIpm(r);
-            o.alpha = r.min_alpha;
-            o.alpha_boundary = r.min_alpha_boundary;
-            return o;
-          },
-          [solver] { solver->shiftDuals(); }};
+  Controller c;
+  c.name = name;
+  c.solve = [solver, s, gate](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
+    const ocp::IpmResult r = solver->solve(x, xs, us, s);
+    Out o = fromIpm(r);
+    o.alpha = r.min_alpha;
+    o.alpha_boundary = r.min_alpha_boundary;
+    if (gate && o.usable && (r.max_violation > 1e-6 || r.residuals.equality > 1e-6)) {
+      o.usable = false;
+      o.status = "gated:" + o.status;
+    }
+    return o;
+  };
+  c.shift = [solver] { solver->shiftDuals(); };
+  c.converge = [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
+    ocp::IpmSettings full = s;
+    full.max_iterations = 300;
+    full.rti_primal_threshold = full.rti_stationarity_threshold = -1.0;
+    return fromIpm(solver->solve(x, xs, us, full));
+  };
+  return c;
 }
 
 ocp::SqpSettings sqpBudget(int iterations, bool adaptive = false) {
@@ -201,7 +239,8 @@ void pendulumRun(const Scenario& sc, Controller c, const test::Pendulum& plant_m
   Eigen::Vector2d x = sc.x0;
   std::vector<VectorXd> xs(static_cast<std::size_t>(o.N + 1), VectorXd(x)), us(static_cast<std::size_t>(o.N), VectorXd::Zero(1));
   std::vector<double> lat, evals;
-  double u_applied = 0.0, max_plant_viol = 0.0, max_plan_ineq = 0.0, max_input_cmd_viol = 0.0, iters = 0.0, eval_share = 0.0;
+  double u_applied = 0.0, max_plant_viol = 0.0, max_plan_ineq = 0.0, max_plan_defect = 0.0, max_input_cmd_viol = 0.0, iters = 0.0,
+         eval_share = 0.0;
   int rejected = 0, recovered = 0, phys_infeasible = 0;
   std::map<std::string, int> statuses;
   for (int t = 0; t < ticks; ++t) {
@@ -219,6 +258,7 @@ void pendulumRun(const Scenario& sc, Controller c, const test::Pendulum& plant_m
       u_applied = std::clamp(u_cmd, -o.u_max, o.u_max);  // physical actuator saturation
       const test::OriginalReport rep = test::evaluateOriginal(plant_model, xi, xs, us);
       max_plan_ineq = std::max(max_plan_ineq, rep.inequality);
+      max_plan_defect = std::max(max_plan_defect, rep.defect);
       recovered += r.recovered ? 1 : 0;
       phys_infeasible += r.physically_infeasible ? 1 : 0;
     } else {
@@ -241,9 +281,9 @@ void pendulumRun(const Scenario& sc, Controller c, const test::Pendulum& plant_m
   int shown = 0;
   for (const auto& [k, v] : statuses) if (shown++ < 3) top += k + ":" + std::to_string(v) + " ";
   std::printf("  %-22s %-24s lat[med %7.1f p95 %7.1f p99 %7.1f max %7.1f] it/tick %5.2f evals/tick %5.2f eval%% %4.1f | "
-              "final_err %.3f plant_viol %.1e plan_ineq %.1e u_cmd_viol %.1e | rejected %3d recovered %3d phys_infeas %3d | %s\n",
+              "final_err %.3f plant_viol %.1e plan_ineq %.1e plan_defect %.1e u_cmd_viol %.1e | rejected %3d recovered %3d phys_infeas %3d | %s\n",
               sc.name.c_str(), c.name.c_str(), st.median_us, st.p95_us, st.p99_us, st.max_us, iters / ticks, median(evals),
-              100.0 * eval_share / ticks, err, std::max(0.0, max_plant_viol), std::max(0.0, max_plan_ineq),
+              100.0 * eval_share / ticks, err, std::max(0.0, max_plant_viol), std::max(0.0, max_plan_ineq), max_plan_defect,
               std::max(0.0, max_input_cmd_viol), rejected, recovered, phys_infeasible, top.c_str());
   std::fflush(stdout);
 }
@@ -273,6 +313,10 @@ void partP() {
       for (int k : {1, 3}) cs.push_back(ipmController(std::string("O2 RTI-") + std::to_string(k) + " mu " + mu, hard, ipmBudget(k, mu)));
     }
     cs.push_back(ipmController("O2 adaptive<=10 keep", hard, ipmBudget(10, "keep", true)));
+    for (const char* mu : {"keep", "fixed1e-4"})
+      for (int k : {1, 3, 10})
+        cs.push_back(ipmController(std::string("O2 gated RTI-") + std::to_string(k) + " " + mu, hard, ipmBudget(k, mu), true));
+    cs.push_back(ipmController("O2 gated converged", hard, ipmBudget(200, "keep"), true));
     cs.push_back(ipmController("O2 converged", hard, ipmBudget(200, "keep")));
     cs.push_back(sqpController("O3 RTI-1 (0.1, 5)", o3_ocs2, sqpBudget(1)));
     cs.push_back(sqpController("O3 RTI-1 (1e-2, 0.5)", o3_mid, sqpBudget(1)));
@@ -283,7 +327,7 @@ void partP() {
 }
 
 // ================================ Part S: synthetic humanoid-shaped ===============================
-void partS(int n, int N, bool structured, int ticks) {
+void partS(int n, int N, bool structured, int ticks, bool moving) {
   test::RandomQpOptions o;
   o.nx = n; o.nu = n; o.N = N; o.seed = 11; o.nbx = 12; o.n_wrench = 12; o.n_cone = 32; o.n_equality = 12;
   o.contact_schedule = true; o.segment = 5; o.gamma = 0.3;
@@ -300,8 +344,9 @@ void partS(int n, int N, bool structured, int ticks) {
   const test::LinearOcp prob(work, o.gamma, ph[0].M);
   const test::RelaxedBarrierOcp o3_ocs2(prob, {0.1, 5.0});
   const test::RelaxedBarrierOcp o3_tight(prob, {1e-2, 0.1});
-  std::printf("S  nx=nu=%d N=%d %s equalities%s, gamma 0.3, schedule moving by one stage per RTI tick\n", n, N,
-              structured ? "structured" : "dense", structured ? ", wrench inputs x100" : "");
+  std::printf("%s nx=nu=%d N=%d %s equalities%s, gamma 0.3, %s\n", moving ? "S " : "F ", n, N,
+              structured ? "structured" : "dense", structured ? ", wrench inputs x100" : "",
+              moving ? "schedule moving by one stage per RTI tick" : "FIXED schedule (phase 0), x_init perturbed 1 % per tick");
   auto setPhase = [&](int p) {
     for (int k = 0; k <= N; ++k) work.stage(k) = ph[static_cast<std::size_t>(p)].qp.stage(k);
     work.x0() = ph[static_cast<std::size_t>(p)].qp.x0();
@@ -348,13 +393,14 @@ void partS(int n, int N, bool structured, int ticks) {
     // ---- warm RTI with a moving schedule ------------------------------------------------------------
     xs = ph[0].x_nominal;
     us = ph[0].u_nominal;
-    op.rti.solve(work.x0(), xs, us);  // initialization from the nominal (RTI controller's own solver)
-    for (int w = 0; w < 30; ++w) op.rti.solve(work.x0(), xs, us);
+    // Converge at phase 0 with the RTI controller's own solver (O2: slacks/duals converged too).
+    const Out init = op.rti.converge(work.x0(), xs, us);
     std::vector<double> lat, evals, eval_share, nlp_p, nlp_s, ineq, eq, defect, alphas, alpha_b;
+    std::map<std::string, std::vector<double>> parts;
     int usable = 0, recreated = 0;
     std::map<std::string, int> rti_status;
     for (int t = 0; t < ticks; ++t) {
-      const int p = (t + 1) % phases;
+      const int p = moving ? (t + 1) % phases : 0;
       setPhase(p);
       VectorXd x_init = work.x0();
       for (Eigen::Index j = 0; j < x_init.size(); ++j) x_init(j) *= 1.0 + rel(rng);
@@ -376,6 +422,7 @@ void partS(int n, int N, bool structured, int ticks) {
       }
       recreated += r.recreated ? 1 : 0;
       if (!std::isnan(r.alpha)) { alphas.push_back(r.alpha); alpha_b.push_back(r.alpha_boundary); }
+      for (const auto& [k, v] : r.t) parts[k].push_back(v);
     }
     const auto st = hc::bench::summarize(lat);
     std::string cs, rs;
@@ -383,10 +430,14 @@ void partS(int n, int N, bool structured, int ticks) {
     for (const auto& [k, v] : rti_status) rs += k + ":" + std::to_string(v) + " ";
     std::printf("  %-26s cold[med %9.1f us, it %5.1f, ineq_viol max %.1e, %s] | RTI lat[med %8.1f p95 %8.1f p99 %8.1f max %8.1f] "
                 "evals %4.1f eval%% %4.1f usable %3d/%d recreated %3d | NLP primal med %.1e max %.1e stat med %.1e | "
-                "orig ineq med %.1e max %.1e eq max %.1e defect max %.1e | %s\n",
+                "orig ineq med %.1e max %.1e eq max %.1e defect med %.1e max %.1e | init %s | %s\n",
                 op.rti.name.c_str(), median(cold_us), median(cold_it), maxOf(cold_ineq), cs.c_str(), st.median_us, st.p95_us,
                 st.p99_us, st.max_us, median(evals), 100.0 * median(eval_share), usable, ticks, recreated, median(nlp_p),
-                maxOf(nlp_p), median(nlp_s), median(ineq), maxOf(ineq), maxOf(eq), maxOf(defect), rs.c_str());
+                maxOf(nlp_p), median(nlp_s), median(ineq), maxOf(ineq), maxOf(eq), median(defect), maxOf(defect), init.status.c_str(),
+                rs.c_str());
+    std::printf("    median us per tick:");
+    for (const auto& [k, v] : parts) std::printf(" %s %.0f |", k.c_str(), median(v));
+    std::printf("\n");
     if (!alphas.empty()) std::printf("    O2 primal step per tick: median %.2e (min %.2e); fraction-to-boundary bound median %.2e\n",
                                      median(alphas), *std::min_element(alphas.begin(), alphas.end()), median(alpha_b));
     std::fflush(stdout);
@@ -402,6 +453,7 @@ void partC(int n, int N) {
   std::printf("C  poorly conditioned cold convergence nx=nu=%d N=%d (8 seeds)\n", n, N);
   std::map<std::string, std::vector<double>> times, viol;
   std::map<std::string, int> conv;
+  std::map<std::string, std::map<std::string, int>> status;
   for (unsigned seed = 1; seed <= 8; ++seed) {
     o.seed = seed;
     const test::RandomOcp rnd = test::makeRandomOcp(o);
@@ -415,11 +467,16 @@ void partC(int n, int N) {
       times[c.name].push_back(r.us);
       viol[c.name].push_back(test::evaluateOriginal(p, rnd.qp.x0(), xs, us).maxPrimal());
       conv[c.name] += r.status.rfind("Converged", 0) == 0 ? 1 : 0;
+      ++status[c.name][r.status];
     }
   }
   for (const auto& [name, t] : times)
-    std::printf("  %-16s converged %d/8 | med %9.1f us | original max primal violation max %.1e\n", name.c_str(), conv[name],
-                median(t), maxOf(viol[name]));
+  {
+    std::string st;
+    for (const auto& [k, v] : status[name]) st += k + ":" + std::to_string(v) + " ";
+    std::printf("  %-16s converged %d/8 | med %9.1f us | original max primal violation max %.1e | %s\n", name.c_str(), conv[name],
+                median(t), maxOf(viol[name]), st.c_str());
+  }
   std::fflush(stdout);
 }
 
@@ -438,8 +495,14 @@ int main(int argc, char** argv) {
     for (bool structured : {false, true})
       for (int n : {24, 35})
         for (int N : {25, 50})
-          if (only.empty() || only == std::to_string(n) + ":" + std::to_string(N) + (structured ? ":s" : ":d"))
-            partS(n, N, structured, ticks);
+          if (only.empty() || only.find(std::to_string(n) + ":" + std::to_string(N) + (structured ? ":s" : ":d")) != std::string::npos)
+            partS(n, N, structured, ticks, true);
+  if (parts.find('F') != std::string::npos)
+    for (bool structured : {false, true})
+      for (int n : {24, 35})
+        for (int N : {25, 50})
+          if (only.empty() || only.find(std::to_string(n) + ":" + std::to_string(N) + (structured ? ":s" : ":d")) != std::string::npos)
+            partS(n, N, structured, ticks, false);
   if (parts.find('C') != std::string::npos) partC(24, 25);
   return 0;
 }
