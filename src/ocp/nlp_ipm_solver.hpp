@@ -79,6 +79,8 @@ struct IpmResult {
   double max_slack_gap = 0.0; // max |h - s|
   double min_slack = 0.0;
   int qp_iterations = 0;      // HPIPM iterations (0 per Newton step when only equalities remain)
+  double min_alpha = 1.0;     // smallest accepted primal step in this solve
+  double min_alpha_boundary = 1.0;  // smallest fraction-to-boundary bound alpha_s in this solve
   IpmTimings timings;
   double time_total_us = 0.0;
 };

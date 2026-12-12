@@ -523,6 +523,8 @@ IpmResult NlpIpmSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs,
       result.iterations = it;
       break;
     }
+    result.min_alpha = std::min(result.min_alpha, alpha);
+    result.min_alpha_boundary = std::min(result.min_alpha_boundary, alpha_s);
     const double alpha_dual = std::min(alpha, alpha_l);
     for (int k = 0; k <= N_; ++k) {
       const auto ks = static_cast<std::size_t>(k);

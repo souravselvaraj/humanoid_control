@@ -15,6 +15,7 @@
 // Usage: bench_m1_options [cpu] [parts: P S C] [rti ticks]
 #include "ocp/nlp_ipm_solver.hpp"
 #include "ocp/sqp_solver.hpp"
+#include "support/dense_qp.hpp"
 #include "support/original_problem.hpp"
 #include "support/problems/linear_ocp.hpp"
 #include "support/problems/pendulum.hpp"
@@ -22,6 +23,7 @@
 #include "support/random_ocp_qp.hpp"
 #include "timing.hpp"
 
+#include <proxsuite/proxqp/dense/dense.hpp>
 #include <sched.h>
 
 #include <algorithm>
@@ -61,6 +63,7 @@ struct Out {
   int iterations = 0, eval_d = 0, eval_v = 0;
   double us = 0.0, eval_us = 0.0, nlp_primal = std::nan(""), nlp_stat = std::nan("");
   bool recreated = false, recovered = false, physically_infeasible = false;
+  double alpha = std::nan(""), alpha_boundary = std::nan("");  // O2 diagnostics
 };
 
 // A controller: solve(x_init, xs, us) and an optional receding-horizon shift of internal state.
@@ -101,7 +104,24 @@ Out fromIpm(const ocp::IpmResult& r) {
 Controller sqpController(const std::string& name, const ocp::NonlinearOcp& p, ocp::SqpSettings s, int qp_cap = 200) {
   auto solver = std::make_shared<ocp::SqpSolver>(p, qp::HpipmMode::Balance, 200, qp_cap, ocp::QpStrategy::ProjectEqualities);
   return {name, [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
-            return fromSqp(solver->solve(x, xs, us, s));
+            Out o = fromSqp(solver->solve(x, xs, us, s));
+            // Diagnose QP failures: HPIPM / projection status of the failing QP.
+            if (!o.usable && !solver->iterationLog().empty()) {
+              o.status += std::string(":") + qp::toString(solver->iterationLog().back().qp.status);
+              // Independent feasibility verdict on the failing QP (ProxQP dense, infeasibility detection).
+              const test::DenseQp d = test::toDense(solver->lastQp());
+              proxsuite::proxqp::dense::QP<double> pq(d.nz, static_cast<int>(d.A.rows()), static_cast<int>(d.C.rows()));
+              pq.settings.eps_abs = 1e-9;
+              pq.settings.eps_rel = 0.0;
+              pq.settings.max_iter = 20000;
+              pq.init(d.H, d.g, d.A, d.b, d.C, d.l, d.u);
+              pq.solve();
+              const auto st = pq.results.info.status;
+              o.status += st == proxsuite::proxqp::QPSolverOutput::PROXQP_PRIMAL_INFEASIBLE ? ":ProxQP-infeasible"
+                          : st == proxsuite::proxqp::QPSolverOutput::PROXQP_SOLVED            ? ":ProxQP-solved"
+                                                                                              : ":ProxQP-other";
+            }
+            return o;
           }};
 }
 
@@ -135,7 +155,11 @@ Controller ipmController(const std::string& name, const ocp::NonlinearOcp& p, oc
   auto solver = std::make_shared<ocp::NlpIpmSolver>(p);
   return {name,
           [solver, s](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us) {
-            return fromIpm(solver->solve(x, xs, us, s));
+            const ocp::IpmResult r = solver->solve(x, xs, us, s);
+            Out o = fromIpm(r);
+            o.alpha = r.min_alpha;
+            o.alpha_boundary = r.min_alpha_boundary;
+            return o;
           },
           [solver] { solver->shiftDuals(); }};
 }
@@ -326,7 +350,7 @@ void partS(int n, int N, bool structured, int ticks) {
     us = ph[0].u_nominal;
     op.rti.solve(work.x0(), xs, us);  // initialization from the nominal (RTI controller's own solver)
     for (int w = 0; w < 30; ++w) op.rti.solve(work.x0(), xs, us);
-    std::vector<double> lat, evals, eval_share, nlp_p, nlp_s, ineq, eq, defect;
+    std::vector<double> lat, evals, eval_share, nlp_p, nlp_s, ineq, eq, defect, alphas, alpha_b;
     int usable = 0, recreated = 0;
     std::map<std::string, int> rti_status;
     for (int t = 0; t < ticks; ++t) {
@@ -351,6 +375,7 @@ void partS(int n, int N, bool structured, int ticks) {
         us = ph[static_cast<std::size_t>(p)].u_nominal;
       }
       recreated += r.recreated ? 1 : 0;
+      if (!std::isnan(r.alpha)) { alphas.push_back(r.alpha); alpha_b.push_back(r.alpha_boundary); }
     }
     const auto st = hc::bench::summarize(lat);
     std::string cs, rs;
@@ -362,6 +387,8 @@ void partS(int n, int N, bool structured, int ticks) {
                 op.rti.name.c_str(), median(cold_us), median(cold_it), maxOf(cold_ineq), cs.c_str(), st.median_us, st.p95_us,
                 st.p99_us, st.max_us, median(evals), 100.0 * median(eval_share), usable, ticks, recreated, median(nlp_p),
                 maxOf(nlp_p), median(nlp_s), median(ineq), maxOf(ineq), maxOf(eq), maxOf(defect), rs.c_str());
+    if (!alphas.empty()) std::printf("    O2 primal step per tick: median %.2e (min %.2e); fraction-to-boundary bound median %.2e\n",
+                                     median(alphas), *std::min_element(alphas.begin(), alphas.end()), median(alpha_b));
     std::fflush(stdout);
   }
 }
@@ -406,10 +433,13 @@ int main(int argc, char** argv) {
   std::printf("# bench_m1_options: CPU %d, compiler %s; O3 is a REFERENCE (relaxed barriers do not enforce inequalities)\n",
               cpu, __VERSION__);
   if (parts.find('P') != std::string::npos) partP();
+  const std::string only = argc > 4 ? argv[4] : "";  // e.g. "24:25:s" (n:N:d|s) to run one S configuration
   if (parts.find('S') != std::string::npos)
     for (bool structured : {false, true})
       for (int n : {24, 35})
-        for (int N : {25, 50}) partS(n, N, structured, ticks);
+        for (int N : {25, 50})
+          if (only.empty() || only == std::to_string(n) + ":" + std::to_string(N) + (structured ? ":s" : ":d"))
+            partS(n, N, structured, ticks);
   if (parts.find('C') != std::string::npos) partC(24, 25);
   return 0;
 }
