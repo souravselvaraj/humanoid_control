@@ -45,3 +45,10 @@ target_link_libraries(test_sqp_allocation PRIVATE hc_sqp hc_test_support)
 
 hc_add_test(test_receding_horizon ocp/test_receding_horizon.cpp)
 target_link_libraries(test_receding_horizon PRIVATE hc_sqp hc_test_support)
+
+hc_add_test(test_equality_projection ocp/test_equality_projection.cpp)
+target_link_libraries(test_equality_projection PRIVATE hc_qp_hpipm hc_test_support proxsuite::proxsuite)
+
+# Interposes malloc (allocation test inside).
+hc_add_test(test_sqp_projection ocp/test_sqp_projection.cpp support/malloc_counter.cpp)
+target_link_libraries(test_sqp_projection PRIVATE hc_sqp hc_test_support)

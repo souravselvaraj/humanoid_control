@@ -69,7 +69,8 @@ void StageEvaluation::allocate(const NlpStageStructure& s, int nxq_next, int ndx
   mask_lg = VectorXd::Ones(s.ng); mask_ug = VectorXd::Ones(s.ng);
 }
 
-SqpSolver::SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode, int max_iterations_cap, int qp_iteration_cap)
+SqpSolver::SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode, int max_iterations_cap, int qp_iteration_cap,
+                     QpStrategy strategy, ProjectionSettings projection)
     : problem_(problem),
       N_(problem.horizon()),
       max_iterations_cap_(max_iterations_cap),
@@ -77,7 +78,9 @@ SqpSolver::SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode, int max_it
       qp_(dims_),
       qp_sol_(dims_),
       zero_step_(dims_),
-      qp_solver_(dims_, mode, qp_iteration_cap),
+      qp_solver_(strategy == QpStrategy::Full
+                     ? std::unique_ptr<qp::OcpQpBackend>(std::make_unique<qp::HpipmOcpSolver>(dims_, mode, qp_iteration_cap))
+                     : std::make_unique<qp::ProjectedHpipmSolver>(dims_, mode, qp_iteration_cap, projection)),
       checker_(dims_) {
   const auto n = static_cast<std::size_t>(N_ + 1);
   evals_.resize(n);
@@ -324,10 +327,13 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
     SqpIterationInfo info;
 
     // ---- QP subproblem: HPIPM status AND independent KKT check ----------------------------------
-    info.qp = qp_solver_.solve(qp_, qp_sol_, settings.qp);
+    info.qp = qp_solver_->solve(qp_, qp_sol_, settings.qp);
     tm.qp_pack += info.qp.pack_us;
     tm.qp_solve += info.qp.solve_us;
     tm.qp_unpack += info.qp.unpack_us;
+    tm.qp_project += info.qp.project_us;
+    tm.qp_recreate += info.qp.recreate_us;
+    tm.qp_recover += info.qp.recover_us;
     t = Clock::now();
     info.qp_kkt = checker_.compute(qp_, qp_sol_, kEqualityTol);
     tm.qp_check += usSince(t);

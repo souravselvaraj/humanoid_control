@@ -11,7 +11,9 @@
 #include "ocp/nonlinear_ocp.hpp"
 #include "ocp/ocp_qp.hpp"
 #include "qp/hpipm_ocp_solver.hpp"
+#include "qp/projected_hpipm_solver.hpp"
 
+#include <memory>
 #include <vector>
 
 namespace hc::ocp {
@@ -25,6 +27,12 @@ enum class SqpStatus {
   InvalidInput,       // wrong trajectory sizes or non-finite initial data
 };
 const char* toString(SqpStatus status);
+
+// How each SQP subproblem is handed to HPIPM (docs/MATHEMATICS.md §6, D-017).
+//   Full:               all rows, equalities as lb == ub pairs (reference path).
+//   ProjectEqualities:  inactive rows removed, input equalities eliminated (O1); the solution is mapped
+//                       back to the full QP and checked there, so acceptance is identical.
+enum class QpStrategy { Full, ProjectEqualities };
 
 struct SqpSettings {
   int max_iterations = 50;  // RTI: 1 (or a small number)
@@ -78,6 +86,9 @@ struct SqpTimings {
   double qp_pack = 0.0;               // wrapper: validation and copying into HPIPM
   double qp_solve = 0.0;              // d_ocp_qp_ipm_solve only
   double qp_unpack = 0.0;             // copying the solution out of HPIPM
+  double qp_project = 0.0;            // O1: equality elimination and reduced-QP construction (+ warm start map)
+  double qp_recreate = 0.0;           // O1: in-place HPIPM re-creation when the reduced dimensions change
+  double qp_recover = 0.0;            // O1: mapping the reduced solution back (primal and dual)
   double qp_check = 0.0;              // independent KKT check of each QP solution
   double line_search = 0.0;           // retractions, merit evaluations (excluding evaluate_values)
   double residuals = 0.0;             // NLP KKT residuals at the new iterate
@@ -98,7 +109,8 @@ struct SqpResult {
 class SqpSolver {
  public:
   explicit SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode = qp::HpipmMode::Balance,
-                     int max_iterations_cap = 200, int qp_iteration_cap = 100);
+                     int max_iterations_cap = 200, int qp_iteration_cap = 100,
+                     QpStrategy strategy = QpStrategy::Full, ProjectionSettings projection = {});
 
   // xs[k] (storage, k = 0..N) and us[k] (k = 0..N-1): initial guess in, iterate out. On QpFailure,
   // LineSearchFailure or EvaluationFailure the trajectory is the last accepted iterate.
@@ -126,7 +138,7 @@ class SqpSolver {
   std::vector<StageDims> dims_;
   OcpQp qp_;
   OcpQpSolution qp_sol_, zero_step_;
-  qp::HpipmOcpSolver qp_solver_;
+  std::unique_ptr<qp::OcpQpBackend> qp_solver_;
   KktChecker checker_;
   std::vector<StageEvaluation> evals_, evals_trial_;
   std::vector<VectorXd> xs_trial_, us_trial_, defect_, tangent_;

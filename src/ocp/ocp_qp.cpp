@@ -126,6 +126,37 @@ void OcpQpSolution::setZero() {
     for (auto& v : *group) v.setZero();
 }
 
+StageView makeStageView(const OcpQp& qp, int k) {
+  const StageQp& s = qp.stage(k);
+  StageView v;
+  v.dims = qp.dims(k);
+  v.nx_next = k < qp.horizon() ? qp.dims(k + 1).nx : 0;
+  v.A = s.A.data(); v.B = s.B.data(); v.b = s.b.data();
+  v.Q = s.Q.data(); v.S = s.S.data(); v.R = s.R.data(); v.q = s.q.data(); v.r = s.r.data();
+  v.idxbu = s.idxbu.data(); v.idxbx = s.idxbx.data();
+  v.lbu = s.lbu.data(); v.ubu = s.ubu.data(); v.lbx = s.lbx.data(); v.ubx = s.ubx.data();
+  v.mask_lbu = s.mask_lbu.data(); v.mask_ubu = s.mask_ubu.data();
+  v.mask_lbx = s.mask_lbx.data(); v.mask_ubx = s.mask_ubx.data();
+  v.C = s.C.data(); v.D = s.D.data(); v.lg = s.lg.data(); v.ug = s.ug.data();
+  v.mask_lg = s.mask_lg.data(); v.mask_ug = s.mask_ug.data();
+  v.idxs = s.idxs.data();
+  v.Zl = s.Zl.data(); v.Zu = s.Zu.data(); v.zl = s.zl.data(); v.zu = s.zu.data();
+  return v;
+}
+
+SolutionView makeSolutionView(OcpQpSolution& sol, int k) {
+  const auto ks = static_cast<std::size_t>(k);
+  SolutionView v;
+  v.x = sol.x[ks].data(); v.u = sol.u[ks].data();
+  v.pi = ks < sol.pi.size() ? sol.pi[ks].data() : nullptr;
+  v.lam_lbu = sol.lam_lbu[ks].data(); v.lam_ubu = sol.lam_ubu[ks].data();
+  v.lam_lbx = sol.lam_lbx[ks].data(); v.lam_ubx = sol.lam_ubx[ks].data();
+  v.lam_lg = sol.lam_lg[ks].data(); v.lam_ug = sol.lam_ug[ks].data();
+  v.sl = sol.sl[ks].data(); v.su = sol.su[ks].data();
+  v.lam_ls = sol.lam_ls[ks].data(); v.lam_us = sol.lam_us[ks].data();
+  return v;
+}
+
 double KktResiduals::maxPrimal() const { return std::max({dynamics, initial_state, equality, primal}); }
 
 bool satisfies(const KktResiduals& r, const KktTolerances& tol) {

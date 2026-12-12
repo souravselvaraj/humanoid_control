@@ -1,0 +1,35 @@
+// Option O1: HPIPM on the reduced QP obtained by eliminating equalities (ocp::EqualityProjection),
+// with the solution mapped back to the full QP (primal and dual). docs/MATHEMATICS.md §6.
+//
+// - The reduced dimensions change with the contact mode; HPIPM is re-created in place in memory sized
+//   at construction for the largest reduced QP (no heap allocation in solve()).
+// - Warm start: None or Primal (the primal guess of the full QP is mapped on every solve). PrimalDual
+//   is rejected (InvalidInput), see D-015.
+// - Inconsistent equalities detected by the projection: status InconsistentEquality, HPIPM not called.
+// - Acceptance of the returned solution is the caller's job (independent KKT check on the FULL QP).
+#pragma once
+
+#include "ocp/equality_projection.hpp"
+#include "qp/hpipm_ocp_solver.hpp"
+
+namespace hc::qp {
+
+class ProjectedHpipmSolver : public OcpQpBackend {
+ public:
+  ProjectedHpipmSolver(const std::vector<ocp::StageDims>& dims, HpipmMode mode = HpipmMode::Balance,
+                       int iteration_cap = 100, ocp::ProjectionSettings projection = {});
+
+  QpSolveInfo solve(const ocp::OcpQp& qp, ocp::OcpQpSolution& sol, const HpipmSettings& settings) override;
+
+  const ocp::ProjectionInfo& lastProjection() const { return info_; }
+  const ocp::EqualityProjection& projection() const { return projection_; }
+  const HpipmOcpSolver& hpipm() const { return hpipm_; }
+
+ private:
+  ocp::EqualityProjection projection_;
+  HpipmOcpSolver hpipm_;
+  ocp::ProjectionSettings settings_;
+  ocp::ProjectionInfo info_;
+};
+
+}  // namespace hc::qp

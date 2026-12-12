@@ -158,3 +158,82 @@ Measured cost in M1: exact-ℓ1 soft rows raise HPIPM's iteration count from abo
 - **Dependent equalities.** (Nearly) dependent active equality rows make the interior point diverge (D-012). Before solving, `maskDependentEqualityRows` computes a per-stage column-pivoted QR of the active rows [C D] and masks the dependent ones. Each dropped row must hold on the solution, since it is redundant only if consistent.
 - **Warm start across a mode change.** A primal or primal-dual guess from the previous mode converges to the same solution as a cold start. In the primal-dual case the wrapper recomputes the IPM slacks t from the guess.
 - **Not in M1.** Contact dynamics, wrench cones and stabilized stance constraints come in M6/M7.
+
+## 6. Equality elimination by projection (option O1; `ocp::EqualityProjection`)
+**Motivation (measured, D-016).** HPIPM treats each lb = ub row as two inequalities. Their multipliers make about 1 IPM iteration in 5 fall back to an LQ factorization, plus iterative refinement. Each iteration then costs about 4 Riccati-equivalents instead of about 2. Eliminating the input-dependent equalities removes this cost and reduces nu.
+
+**Scope.** Each stage k < N is treated on its own, on the *linearized* QP (§2–3), so the transform is exact for the QP. The full QP keeps its masks; the reduced QP contains only active rows.
+
+### Row classification (per stage)
+Every active row (at least one side unmasked) falls into exactly one class:
+
+| class | condition | treatment |
+|---|---|---|
+| F: fixed input | box-u row, both sides active, lbu = ubu, not soft | u_i = c_i := lbu_i (variable fixing, exact, no factorization) |
+| E: input equality | general row, both sides active, lg = ug, not soft, D_i ≠ 0 | projected (below) |
+| I: everything else | inequalities (one- or two-sided), soft rows, box-x rows, state-only equality rows | kept as rows of the reduced QP |
+
+Inactive rows (both sides masked) are removed.
+
+### Projection of E
+**Inputs.**
+- Partition the free inputs into J (columns where some E row has D_ij ≠ 0, tested exactly) and O (the rest). Inputs in O keep their own coordinates, so their boxes stay boxes.
+- Normalize each E row by n_i = ‖[C_i D_i]‖₂, so the rank test compares directions, not units: Ĉ_i = C_i/n_i, D̂_i = D_i/n_i, ê_i = (lg_i − D_{i,F} c)/n_i. Row scaling does not change the solution set.
+
+**Rank-revealing factorization.** Column-pivoted Householder QR of D̂_{E,J}ᵀ (|J| × |E|):
+
+  D̂_{E,J}ᵀ Π = Q [R₁₁ R₁₂; 0 R₂₂], rank r = #{j : |R_jj| > τ |R₀₀|} (τ = `rank_tol`, default 1e-6).
+
+- The first r pivoted rows S are independent and give D̂_{S,J}ᵀ = Q₁R₁₁, with Q = [Q₁ Q₂].
+- Q₂ (|J| × (|J|−r)) spans the null space of D̂_{S,J}.
+
+**Parametrization.** u_J = Q₂ũ_J + K_J x + k_J. The constraint D̂_S u_J + Ĉ_S x = ê_S requires R₁₁ᵀ Q₁ᵀ u_J = ê_S − Ĉ_S x. Hence
+
+  K_J = −Q₁ R₁₁⁻ᵀ Ĉ_S,  k_J = Q₁ R₁₁⁻ᵀ ê_S
+
+R₁₁⁻ᵀ is applied by forward substitution; no inverse is formed. Collecting all inputs:
+
+  u = P ũ + K x + k,  ũ = [ũ_J; u_O],  P = [E_J Q₂, E_O],  K = E_J K_J,  k = E_J k_J + E_F c
+
+Here E_• are column selections. The bound ‖K_J‖ ≤ ‖Ĉ_S‖/σ_min(R₁₁) ≤ 1/(τ |R₀₀|) for unit-norm rows. τ therefore bounds the amplification that the elimination introduces.
+
+**Dependent rows** (E \ S, numerically in the row space of D̂_S): substituting the parametrization leaves a row in (x, ũ):
+
+  (Ĉ_i + D̂_{i,J}K_J) x + D̂_{i,J}Q₂ ũ_J = ê_i − D̂_{i,J}k_J,  with D̂_{i,J}Q₂ ≈ 0
+
+The coefficient vector (c_x, c_u) is the distance of the unit row [Ĉ_i D̂_i] from the span of the selected rows. The same threshold τ therefore decides whether the *whole* row is numerically dependent; D-012 uses the same rule. Each dependent row is classified as follows, and none is dropped silently:
+- **redundant:** ‖(c_x, c_u)‖_∞ ≤ τ and the constant |c| ≤ τ_c (`redundancy_tol`, default 1e-6). Dropped. Its residual on the recovered solution is part of the independent KKT check of the *full* QP, so a wrong drop is rejected, not hidden.
+- **inconsistent:** ‖(c_x, c_u)‖_∞ ≤ τ but |c| > τ_c. Status `InconsistentEquality`; HPIPM is not called.
+- **state equality:** otherwise. Kept *exactly* as a general equality row of the reduced QP (lb = ub), and reported. At stage 0 (x fixed) such a row is a constant check (|c_x x̂₀ − c| ≤ τ_c: dropped; otherwise inconsistent).
+
+Why not keep nearly redundant rows: a kept row with coefficients of order τ is nearly linearly dependent on the eliminated rows. That makes the interior point's multipliers diverge (measured: MaxIterations at noise 1e-8). Dropping it and verifying the result is the only route that can succeed, and the verification makes it safe.
+
+**Transformed stage data** (cost ½uᵀRu + uᵀSx + ½xᵀQx + rᵀu + qᵀx; constants dropped):
+
+| quantity | reduced |
+|---|---|
+| cost | R̃ = PᵀRP, S̃ = Pᵀ(RK + S), Q̃ = Q + KᵀRK + KᵀS + SᵀK, r̃ = Pᵀ(Rk + r), q̃ = q + Kᵀ(Rk + r) + Sᵀk |
+| dynamics | Ã = A + BK, B̃ = BP, b̃ = b + Bk |
+| general rows | C̃ = C + DK, D̃ = DP, bounds − Dk |
+| box-u row on i ∈ O | box on its ũ coordinate (bounds unchanged) |
+| box-u row on i ∈ J | general row: C̃ = K_i·, D̃ = P_i·, bounds − k_i |
+| box-u inequality on i ∈ F | constant: dropped if c_i is within its bounds, otherwise inconsistent |
+| box-x rows | unchanged |
+
+R̃ ≻ 0 whenever R ≻ 0, because P has orthonormal columns. Products with P are formed blockwise: identity on O, Q₂ on J.
+
+### Recovery (primal and dual) and why the full KKT conditions then hold
+- **Primal:** u = Pũ + Kx + k.
+- **Dynamics multipliers π, and multipliers of kept rows:** unchanged, because they are the same constraints.
+- **Input-equality multipliers.** Let g_u be the full u-stationarity residual without the E and F terms (Ru + Sx + r + Bᵀπ + kept-row terms). The full condition is g_u + D_Sᵀν_S + Σ_{i∈F} e_i ν_i = 0.
+  - On O it holds by reduced stationarity.
+  - On J: Q₁R₁₁ν̂_S = −g_{u,J}. Hence R₁₁ν̂_S = −Q₁ᵀg_{u,J} (back substitution), with ν_i = ν̂_i/n_i. The remaining component Q₂ᵀg_{u,J} = 0 is the reduced stationarity.
+  - On F: ν_i = −(g_u + D_Sᵀν_S)_i.
+  - Redundant rows get ν = 0. A net multiplier ν is split as λ_ug = max(ν, 0), λ_lg = max(−ν, 0).
+- **x-stationarity.** Reduced x-stationarity equals [full x-stationarity without the E terms] + Kᵀ[g_u + F terms]. Moreover D̂_{S,J}K_J = −Ĉ_S and Kᵀe_i = 0 for i ∈ F. The full x-stationarity including C_Sᵀν_S therefore holds exactly.
+
+**Acceptance.** The recovered solution is checked by the unchanged independent `KktChecker` on the *full* QP, in original coordinates. That covers stationarity, dynamics, equalities (including dropped rows), inequalities, signs and complementarity. Projection therefore cannot hide an error.
+
+**Warm start.** The guess is kept in original coordinates and mapped on every solve: ũ_J = Q₂ᵀ(u_J − K_J x − k_J), u_O unchanged. This is exact when u satisfies E, and it is independent of the basis Q₂ chosen at the previous solve.
+
+**Dimensions.** nũ = nu − |F| − r and ng̃ = #kept general rows + #box-u rows on J. They change with the contact mode. The HPIPM structures are re-created in place in buffers sized for the maximum dimensions (no heap allocation; HPIPM memsize is monotone in every dimension). This happens only when the per-stage dimension pattern changes, and its cost is part of the measured QP latency.

@@ -85,6 +85,35 @@ struct OcpQpSolution {
   std::vector<VectorXd> sl, su, lam_ls, lam_us;                // soft slacks and their bound multipliers
 };
 
+// Non-owning views with run-time dimensions, used to hand a QP whose dimensions change between solves
+// (the reduced QP of EqualityProjection) to a backend without allocating. Arrays are contiguous and
+// column-major with the layout, sign conventions and mask semantics of StageQp / OcpQpSolution; a
+// pointer may be null only if the corresponding array is empty. Views are valid as long as the
+// owning storage is neither destroyed nor resized.
+struct StageView {
+  StageDims dims;
+  int nx_next = 0;  // rows of A, B, b (0 at the terminal stage)
+  const double *A = nullptr, *B = nullptr, *b = nullptr;
+  const double *Q = nullptr, *S = nullptr, *R = nullptr, *q = nullptr, *r = nullptr;
+  const int *idxbu = nullptr, *idxbx = nullptr;
+  const double *lbu = nullptr, *ubu = nullptr, *lbx = nullptr, *ubx = nullptr;
+  const double *mask_lbu = nullptr, *mask_ubu = nullptr, *mask_lbx = nullptr, *mask_ubx = nullptr;
+  const double *C = nullptr, *D = nullptr, *lg = nullptr, *ug = nullptr, *mask_lg = nullptr, *mask_ug = nullptr;
+  const int* idxs = nullptr;
+  const double *Zl = nullptr, *Zu = nullptr, *zl = nullptr, *zu = nullptr;
+};
+
+struct SolutionView {
+  double *x = nullptr, *u = nullptr, *pi = nullptr;
+  double *lam_lbu = nullptr, *lam_ubu = nullptr, *lam_lbx = nullptr, *lam_ubx = nullptr;
+  double *lam_lg = nullptr, *lam_ug = nullptr;
+  double *sl = nullptr, *su = nullptr, *lam_ls = nullptr, *lam_us = nullptr;
+};
+
+// Views of stage k of an OcpQp / OcpQpSolution (no copies).
+StageView makeStageView(const OcpQp& qp, int k);
+SolutionView makeSolutionView(OcpQpSolution& sol, int k);
+
 struct KktResiduals {
   double stationarity = 0.0;     // max |dL/dz| (excluding the eliminated x0)
   double dynamics = 0.0;         // max |A x + B u + b - x_next|
