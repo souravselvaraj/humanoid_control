@@ -33,3 +33,15 @@ target_link_libraries(test_qp_failure_paths PRIVATE hc_qp_hpipm hc_test_support)
 # Interposes malloc: only in this executable (incompatible with sanitizer builds).
 hc_add_test(test_qp_allocation ocp/test_qp_allocation.cpp support/malloc_counter.cpp)
 target_link_libraries(test_qp_allocation PRIVATE hc_qp_hpipm hc_test_support)
+
+hc_add_test(test_problem_derivatives ocp/test_problem_derivatives.cpp)
+target_link_libraries(test_problem_derivatives PRIVATE hc_sqp hc_test_support)
+
+hc_add_test(test_sqp ocp/test_sqp.cpp)
+target_link_libraries(test_sqp PRIVATE hc_sqp hc_test_support)
+
+hc_add_test(test_sqp_allocation ocp/test_sqp_allocation.cpp support/malloc_counter.cpp)
+target_link_libraries(test_sqp_allocation PRIVATE hc_sqp hc_test_support)
+
+hc_add_test(test_receding_horizon ocp/test_receding_horizon.cpp)
+target_link_libraries(test_receding_horizon PRIVATE hc_sqp hc_test_support)

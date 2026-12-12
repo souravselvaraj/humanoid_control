@@ -7,3 +7,8 @@ target_link_libraries(hc_ocp PUBLIC Eigen3::Eigen PRIVATE hc_warnings)
 add_library(hc_qp_hpipm qp/hpipm_ocp_solver.cpp)
 target_include_directories(hc_qp_hpipm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(hc_qp_hpipm PUBLIC hc_ocp PRIVATE hpipm blasfeo hc_warnings)
+
+# Minimal multiple-shooting SQP on manifolds (robot-agnostic).
+add_library(hc_sqp ocp/sqp_solver.cpp)
+target_include_directories(hc_sqp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hc_sqp PUBLIC hc_ocp hc_qp_hpipm PRIVATE hc_warnings)

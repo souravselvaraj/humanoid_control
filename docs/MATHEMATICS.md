@@ -123,9 +123,13 @@ So A_k = J_d F_x, B_k = J_d F_u, b_k = d_k. In Euclidean space J_d = I.
   φ(z) = Σ_k ℓ_k(x_k,u_k) + Σ_soft (z_l s_l + ½ Z_l s_l² + …) + μ (‖x̂ ⊖ x₀‖₁ + Σ_k ‖d_k‖₁ + Σ_hard rows violation_ℓ1)
 
 - **Soft rows** use their own penalty with the slack recomputed from the current violation. **Hard rows** (including equalities) use μ.
-- **Penalty update:** μ ← max(μ, κ ‖λ‖∞) with κ = 1.1. Here λ collects π and the hard-row multipliers on active sides; for equality rows the net multiplier |λ_ub − λ_lb| is used.
+- **Penalty update (Powell):** μ_k = max(μ_min, κ‖λ_k‖∞, ½(μ_{k−1} + κ‖λ_k‖∞)) with κ = 1.1, reset to μ_min at every solve. Here λ collects π and the hard-row multipliers on active sides; for equality rows the net multiplier |λ_ub − λ_lb| is used.
+  - Exact-penalty theory needs μ > ‖λ‖.
+  - Unlike a monotone μ, this update does not let large multipliers from a poor initial guess (6.8e6 observed) inflate μ for the rest of the solve.
 - **Directional derivative estimate:** D = Σ (g_xᵀδx + g_uᵀδu) − μ·h_hard(z) + Σ_soft z (s_QP − s(z)). For a QP direction satisfying the linearized constraints, D ≤ −Δᵀ H Δ − (μ − ‖λ‖∞) h(z) ≤ 0.
-- **Acceptance:** α is accepted if φ(z ⊕ αΔ) ≤ φ(z) + η α D, with η = 10⁻⁴ and α halved up to a bounded number of trials.
+- **Acceptance:** α is accepted if φ(z ⊕ αΔ) ≤ φ(z) + η α D + ε_φ, with η = 10⁻⁴ and α halved up to a bounded number of trials.
+  - ε_φ = 100·ε_mach·(Σ|ℓ_k| + soft terms + μ·(Σ‖F_k‖₁ + ‖x_{k+1}‖₁ + Σ|row values|) + 1) bounds the rounding error of evaluating φ.
+  - Without it, Armijo fails near convergence: the predicted decrease falls below the noise, which is dominated by μ times the rounding error of the defects. This was observed in M1.
 - If no α is accepted, the iteration fails. A step is never forced.
 
 ### Convergence: QP versus NLP (reported separately)
