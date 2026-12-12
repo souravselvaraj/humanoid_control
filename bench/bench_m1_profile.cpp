@@ -86,11 +86,15 @@ struct RawHpipm {
   std::vector<double*> A, B, b, Q, S, R, q, r, lbx, ubx, lbu, ubu, C, D, lg, ug;
   std::vector<int*> idxbx, idxbu;
 
-  static void configure(d_ocp_qp_dim* d, hpipm_mode mode, double tol, int iter_max, d_ocp_qp_ipm_arg* a,
-                        std::vector<char>& mem) {
+  int lq_override = -1, itref_override = -1;  // -1: mode default
+
+  void configure(d_ocp_qp_dim* d, hpipm_mode mode, double tol, int iter_max, d_ocp_qp_ipm_arg* a,
+                 std::vector<char>& mem) const {
     mem.resize(d_ocp_qp_ipm_arg_memsize(d));
     d_ocp_qp_ipm_arg_create(d, a, mem.data());
     d_ocp_qp_ipm_arg_set_default(mode, a);
+    if (lq_override >= 0) a->lq_fact = lq_override;          // before ws creation: workspace layout
+    if (itref_override >= 0) a->itref_corr_max = itref_override;
     d_ocp_qp_ipm_arg_set_iter_max(&iter_max, a);
     d_ocp_qp_ipm_arg_set_tol_stat(&tol, a);
     d_ocp_qp_ipm_arg_set_tol_eq(&tol, a);
@@ -98,7 +102,8 @@ struct RawHpipm {
     d_ocp_qp_ipm_arg_set_tol_comp(&tol, a);
   }
 
-  RawHpipm(const ocp::OcpQp& src, hpipm_mode mode, double tol, int iter_max, int n2 = 0) : N(src.horizon()), N2(n2) {
+  RawHpipm(const ocp::OcpQp& src, hpipm_mode mode, double tol, int iter_max, int n2 = 0, int lq = -1, int itref = -1)
+      : N(src.horizon()), N2(n2), lq_override(lq), itref_override(itref) {
     for (int k = 0; k <= N; ++k) {
       const auto& d = src.dims(k);
       nx.push_back(k == 0 ? 0 : d.nx); nu.push_back(d.nu); nbx.push_back(d.nbx); nbu.push_back(d.nbu);
@@ -139,7 +144,20 @@ struct RawHpipm {
     lg0 = VectorXd::Zero(src.dims(0).ng); ug0 = VectorXd::Zero(src.dims(0).ng);
   }
 
-  struct Out { double pack_us, cond_us, solve_us, expand_us; int iters, status; };
+  struct Out { double pack_us, cond_us, solve_us, expand_us; int iters, status, lq_iters, itref_steps; };
+
+  // From HPIPM's per-iteration statistics (x_ocp_qp_ipm.c): column 13 = LQ factorization used,
+  // columns 14/15 = predictor/corrector iterative-refinement steps.
+  void readStats(d_ocp_qp_ipm_ws* w, Out& o) const {
+    double* stat = nullptr;
+    int m = 0;
+    d_ocp_qp_ipm_get_stat(w, &stat);
+    d_ocp_qp_ipm_get_stat_m(w, &m);
+    for (int k = 0; k < o.iters; ++k) {
+      o.lq_iters += stat[m * (k + 1) + 13] != 0.0 ? 1 : 0;
+      o.itref_steps += static_cast<int>(stat[m * (k + 1) + 14] + stat[m * (k + 1) + 15]);
+    }
+  }
 
   Out solve(const ocp::OcpQp& src, ocp::OcpQpSolution* out) {
     Out o{};
@@ -168,6 +186,7 @@ struct RawHpipm {
       o.solve_us = usSince(t);
       d_ocp_qp_ipm_get_status(&ws2, &o.status);
       d_ocp_qp_ipm_get_iter(&ws2, &o.iters);
+      readStats(&ws2, o);
       t = Clock::now();
       d_part_cond_qp_expand_sol(&qp, &sol2, &sol, &carg, &cws);
       o.expand_us = usSince(t);
@@ -177,6 +196,7 @@ struct RawHpipm {
       o.solve_us = usSince(t);
       d_ocp_qp_ipm_get_status(&ws, &o.status);
       d_ocp_qp_ipm_get_iter(&ws, &o.iters);
+      readStats(&ws, o);
     }
     if (out != nullptr) {  // unpack for the independent check (not timed)
       for (int k = 0; k <= N; ++k) {
@@ -409,6 +429,78 @@ void partB(int n, int N) {
   std::printf("    heap allocations inside 200 RTI solves: %ld\n", allocations);
 }
 
+// Part C: why does one BALANCE IPM iteration cost ~4 unconstrained Riccati solves?
+void partC(int n, int N, int samples) {
+  test::RandomQpOptions o;
+  o.nx = n; o.nu = n; o.N = N; o.seed = 11; o.nbx = 12; o.n_wrench = 12; o.n_cone = 32; o.n_equality = 12;
+  o.contact_schedule = true; o.segment = 5;
+  ocp::OcpQp qp = test::makeRandomOcpQp(o);
+  std::printf("C  nx=nu=%d N=%d  per-iteration cost (cost/it in units of one unconstrained Riccati solve)\n", n, N);
+  double riccati_us = 0.0;
+  auto run = [&](const std::string& name, ocp::OcpQp& q, hpipm_mode mode, double tol, int lq, int itref_max) {
+    RawHpipm h(q, mode, tol, 100, 0, lq, itref_max);
+    ocp::OcpQpSolution s(q.allDims());
+    ocp::KktChecker chk(q.allDims());
+    std::vector<double> solve, per_it;
+    double lq_it = 0, itref = 0, it = 0;
+    int acc = 0;
+    const auto v = sweep(q, samples, [&](ocp::OcpQp& qq, int i) {
+      const auto out = h.solve(qq, nullptr);
+      if (i < 0) return Sample{};  // warm-up: not recorded
+      Sample r{out.solve_us + out.pack_us, out.pack_us, out.solve_us, 0, out.iters, false, 0};
+      solve.push_back(out.solve_us);
+      per_it.push_back(out.iters > 0 ? out.solve_us / out.iters : out.solve_us);
+      lq_it += out.lq_iters; itref += out.itref_steps; it += out.iters;
+      h.solve(qq, &s);
+      r.accepted = out.status == 0 && ocp::satisfies(chk.compute(qq, s), acceptFor(tol));
+      acc += r.accepted ? 1 : 0;
+      return r;
+    });
+    const double m = static_cast<double>(v.size());
+    const double solve_med = medianRaw(solve), it_med = medianRaw(per_it);
+    if (riccati_us == 0.0) riccati_us = solve_med;  // first variant: unconstrained reference
+    std::printf("  %-52s solve med %8.1f us | ipm it %5.1f | per it %7.1f us = %5.2f Riccati | LQ-fallback its %5.1f%% | itref steps/it %4.2f | accepted %5.1f%%\n",
+                name.c_str(), solve_med, it / m, it_med, it_med / riccati_us, 100.0 * lq_it / std::max(1.0, it), itref / std::max(1.0, it),
+                100.0 * acc / m);
+    std::fflush(stdout);
+  };
+  ocp::OcpQp unc = test::stripRows(qp, {false, false});
+  run("unconstrained LQ (reference Riccati), BALANCE", unc, BALANCE, 1e-8, -1, -1);
+  run("constrained, BALANCE (lq_fact=1, itref_corr=2)", qp, BALANCE, 1e-8, -1, -1);
+  run("constrained, BALANCE lq_fact=0", qp, BALANCE, 1e-8, 0, -1);
+  run("constrained, BALANCE itref_corr=0", qp, BALANCE, 1e-8, -1, 0);
+  run("constrained, BALANCE lq_fact=0 itref_corr=0", qp, BALANCE, 1e-8, 0, 0);
+  run("constrained, SPEED", qp, SPEED, 1e-8, -1, -1);
+  ocp::OcpQp ineq = test::stripRows(qp, {true, false});
+  run("inequalities only (no eq rows), BALANCE", ineq, BALANCE, 1e-8, -1, -1);
+  run("inequalities only, BALANCE lq_fact=0 itref_corr=0", ineq, BALANCE, 1e-8, 0, 0);
+  run("inequalities only, SPEED", ineq, SPEED, 1e-8, -1, -1);
+  {
+    test::ProjectedQp proj = test::projectEqualities(qp);
+    run("equalities projected, BALANCE 1e-8", proj.qp, BALANCE, 1e-8, -1, -1);
+    run("equalities projected, BALANCE 1e-6", proj.qp, BALANCE, 1e-6, -1, -1);
+    run("equalities projected, BALANCE lq_fact=0 itref_corr=0", proj.qp, BALANCE, 1e-8, 0, 0);
+  }
+  // Re-creating all HPIPM structures in place in preallocated (max-size) buffers: the cost of changing
+  // dimensions per contact mode without heap allocation.
+  {
+    RawHpipm h(qp, BALANCE, 1e-8, 100);
+    std::vector<double> t_us;
+    for (int i = 0; i < 50; ++i) {
+      const auto t = Clock::now();
+      d_ocp_qp_dim_create(h.N, &h.dim, h.m_dim.data());
+      d_ocp_qp_dim_set_all(h.nx.data(), h.nu.data(), h.nbx.data(), h.nbu.data(), h.ng.data(), h.ns.data(), &h.dim);
+      d_ocp_qp_create(&h.dim, &h.qp, h.m_qp.data());
+      d_ocp_qp_sol_create(&h.dim, &h.sol, h.m_sol.data());
+      d_ocp_qp_ipm_arg_create(&h.dim, &h.arg, h.m_arg.data());
+      d_ocp_qp_ipm_arg_set_default(BALANCE, &h.arg);
+      d_ocp_qp_ipm_ws_create(&h.dim, &h.arg, &h.ws, h.m_ws.data());
+      t_us.push_back(usSince(t));
+    }
+    std::printf("  in-place re-creation of dim/qp/sol/arg/ws (no heap allocation): median %.1f us\n", medianRaw(t_us));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -439,6 +531,7 @@ int main(int argc, char** argv) {
     for (int N : {25, 50}) {
       if (parts.find('A') != std::string::npos) partA(n, N, samples);
       if (parts.find('B') != std::string::npos) partB(n, N);
+      if (parts.find('C') != std::string::npos) partC(n, N, samples);
     }
   return 0;
 }

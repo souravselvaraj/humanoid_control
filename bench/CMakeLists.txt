@@ -16,6 +16,8 @@ if(HC_BUILD_TESTS)
   # Performance investigation; interposes malloc to count allocations (not for sanitizer builds).
   add_executable(bench_m1_profile bench_m1_profile.cpp ${CMAKE_SOURCE_DIR}/tests/support/malloc_counter.cpp)
   target_link_libraries(bench_m1_profile PRIVATE hc_sqp hc_test_support hpipm blasfeo hc_warnings)
+  add_executable(bench_m1_pendulum_cases bench_m1_pendulum_cases.cpp)
+  target_link_libraries(bench_m1_pendulum_cases PRIVATE hc_sqp hc_test_support hc_warnings)
   add_executable(bench_m1_mpc_pendulum bench_m1_mpc_pendulum.cpp)
   target_link_libraries(bench_m1_mpc_pendulum PRIVATE hc_sqp hc_test_support hc_warnings)
 endif()

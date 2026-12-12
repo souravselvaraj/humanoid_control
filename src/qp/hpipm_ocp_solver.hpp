@@ -18,6 +18,8 @@ enum class HpipmMode { SpeedAbs, Speed, Balance, Robust };
 
 // None: cold start. Primal: HPIPM warm_start = 1 (uses u, x). PrimalDual: warm_start = 2 (uses u, x,
 // pi, lambda and the constraint slacks t, which this wrapper recomputes from the primal guess).
+// PrimalDual is NOT used by the SQP: measured harmful in receding-horizon sequences with equality rows
+// (0.2 % accepted; docs/DECISIONS.md D-015). Kept for experiments only.
 enum class WarmStart { None, Primal, PrimalDual };
 
 // Per-solve options. The mode and the iteration cap are construction-time parameters because they
