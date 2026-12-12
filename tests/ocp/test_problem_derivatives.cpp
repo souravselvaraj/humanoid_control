@@ -7,6 +7,7 @@
 #include "ocp/nonlinear_ocp.hpp"
 #include "support/problems/attitude.hpp"
 #include "support/problems/pendulum.hpp"
+#include "support/problems/relaxed_barrier.hpp"
 #include "support/so3.hpp"
 
 #include <Eigen/Eigenvalues>
@@ -165,5 +166,26 @@ TEST(ProblemDerivatives, AttitudeJacobiansMatchFiniteDifferencesOnSo3) {
       checkStage(p, k, randomState(), u, 1e-6);
     }
     checkManifold(p, 1, randomState(), randomState(), 1e-6);
+  }
+}
+
+// O3 reference decorator: barrier gradients (both the log branch and the quadratic extension) match
+// finite differences; the Gauss-Newton Hessian stays symmetric PSD.
+TEST(ProblemDerivatives, RelaxedBarrierGradientsMatchFiniteDifferences) {
+  test::PendulumOptions o;
+  o.N = 5;
+  const test::Pendulum inner(o);
+  for (double delta : {0.05, 5.0}) {
+    const test::RelaxedBarrierOcp p(inner, {0.1, delta});
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<double> ud(-1.0, 1.0);
+    for (int t = 0; t < 20; ++t) {
+      for (int k = 0; k <= o.N; ++k) {
+        VectorXd x(2), u(p.structure(k).nu);
+        x << M_PI * ud(rng), 3.0 * ud(rng);
+        if (u.size()) u(0) = 1.9 * ud(rng);
+        checkStage(p, k, x, u, 1e-6);
+      }
+    }
   }
 }
