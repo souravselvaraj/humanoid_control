@@ -331,7 +331,7 @@ void partA(int n, int N, int samples) {
   for (int n2 : {N / 5, N / 2}) raw("A6 partial condensing N2=" + std::to_string(n2) + ", BALANCE 1e-8", qp, BALANCE, 1e-8, n2);
 }
 
-void partB(int n, int N) {
+void partB(int n, int N, ocp::QpStrategy strategy) {
   test::RandomQpOptions o;
   o.nx = n; o.nu = n; o.N = N; o.seed = 11; o.nbx = 12; o.n_wrench = 12; o.n_cone = 32; o.n_equality = 12;
   o.contact_schedule = true; o.segment = 5;
@@ -339,19 +339,21 @@ void partB(int n, int N) {
   const test::RandomOcp rnd = test::makeRandomOcp(o);
   const ocp::OcpQp& qp = rnd.qp;
   const test::LinearOcp problem(qp, o.gamma, rnd.M);
-  std::printf("B  nx=nu=%d N=%d  SQP on the same structure with nonlinear dynamics (gamma = 0.3)\n", n, N);
+  const bool projected = strategy == ocp::QpStrategy::ProjectEqualities;
+  std::printf("%s nx=nu=%d N=%d  SQP on the same structure with nonlinear dynamics (gamma = 0.3), QP strategy %s\n",
+              projected ? "BP" : "B ", n, N, projected ? "ProjectEqualities (O1)" : "Full");
 
   std::vector<double> ctor;
   for (int i = 0; i < 5; ++i) {
     const auto t = Clock::now();
-    ocp::SqpSolver tmp(problem);
+    ocp::SqpSolver tmp(problem, qp::HpipmMode::Balance, 200, 100, strategy);
     ctor.push_back(usSince(t) * 1e3);
   }
   std::printf("  B0 SqpSolver construction (all workspaces incl. HPIPM): median %.1f us (once, never in the loop)\n", median(ctor));
 
-  ocp::SqpSolver sqp(problem);
+  ocp::SqpSolver sqp(problem, qp::HpipmMode::Balance, 200, 100, strategy);
   auto breakdown = [](const char* name, const std::vector<ocp::SqpResult>& rs) {
-    std::vector<double> tot, ev, ed, lin, pk, sv, up, chk, ls, res, lg;
+    std::vector<double> tot, ev, ed, lin, pk, sv, up, chk, ls, res, lg, pj, rc, rv;
     double it = 0, qit = 0, nev = 0;
     int conv = 0;
     std::map<std::string, int> status;
@@ -361,6 +363,7 @@ void partB(int n, int N) {
       tot.push_back(r.time_total_us * 1e3); ev.push_back(t.evaluate_values); ed.push_back(t.evaluate_derivatives);
       lin.push_back(t.linearize); pk.push_back(t.qp_pack); sv.push_back(t.qp_solve); up.push_back(t.qp_unpack);
       chk.push_back(t.qp_check); ls.push_back(t.line_search); res.push_back(t.residuals); lg.push_back(t.logging);
+      pj.push_back(t.qp_project); rc.push_back(t.qp_recreate); rv.push_back(t.qp_recover);
       it += r.iterations; qit += r.qp_iterations; nev += t.evaluations_values;
       conv += r.status == ocp::SqpStatus::Converged ? 1 : 0;
     }
@@ -374,6 +377,8 @@ void partB(int n, int N) {
     std::printf("    median us: eval(values) %.1f | eval(values+derivatives) %.1f | linearize %.1f | qp pack %.1f | HPIPM solve %.1f | unpack %.1f | qp KKT check %.1f | line search %.1f | NLP residuals %.1f | logging %.2f\n",
                 medianRaw(ev), medianRaw(ed), medianRaw(lin), medianRaw(pk), medianRaw(sv), medianRaw(up), medianRaw(chk), medianRaw(ls),
                 medianRaw(res), medianRaw(lg));
+    std::printf("    median us (O1 only): projection + warm-start map %.1f | HPIPM re-creation %.1f | recovery %.1f\n",
+                medianRaw(pj), medianRaw(rc), medianRaw(rv));
     std::fflush(stdout);
   };
 
@@ -530,7 +535,8 @@ int main(int argc, char** argv) {
   for (int n : {24, 35})
     for (int N : {25, 50}) {
       if (parts.find('A') != std::string::npos) partA(n, N, samples);
-      if (parts.find('B') != std::string::npos) partB(n, N);
+      if (parts.find('B') != std::string::npos) partB(n, N, ocp::QpStrategy::Full);
+      if (parts.find('P') != std::string::npos) partB(n, N, ocp::QpStrategy::ProjectEqualities);
       if (parts.find('C') != std::string::npos) partC(n, N, samples);
     }
   return 0;

@@ -47,4 +47,9 @@ bool isStance(const RandomQpOptions& opt, int k);
 // dimensions, so their data can be copied into the same OcpQp/solver (mode switch, no reallocation).
 ocp::OcpQp makeRandomOcpQp(const RandomQpOptions& opt);
 
+// Copy of `hard` with ns soft rows at every stage 1..N-1: the first state box (tightened to width 1e-3
+// around its midpoint so that it is violated), input box 13 and the first general row; penalties
+// Z = 1e-2, z = 10 (exact-L1 dominated). Requires nbx >= 1, nu >= 14, ng >= 1 at those stages.
+ocp::OcpQp withSoftRows(const ocp::OcpQp& hard);
+
 }  // namespace hc::test

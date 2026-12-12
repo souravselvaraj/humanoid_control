@@ -237,3 +237,40 @@ R̃ ≻ 0 whenever R ≻ 0, because P has orthonormal columns. Products with P a
 **Warm start.** The guess is kept in original coordinates and mapped on every solve: ũ_J = Q₂ᵀ(u_J − K_J x − k_J), u_O unchanged. This is exact when u satisfies E, and it is independent of the basis Q₂ chosen at the previous solve.
 
 **Dimensions.** nũ = nu − |F| − r and ng̃ = #kept general rows + #box-u rows on J. They change with the contact mode. The HPIPM structures are re-created in place in buffers sized for the maximum dimensions (no heap allocation; HPIPM memsize is monotone in every dimension). This happens only when the per-stage dimension pattern changes, and its cost is part of the measured QP latency.
+
+## 7. Structure-preserving scaling of the OCP-QP (`ocp::QpScaling`)
+**Goal.** Solve an equivalent, better-conditioned QP, then judge the result in the *original* units with unchanged tolerances. Loosening the tolerances is not the fix.
+
+**Change of variables.** Per stage, with positive diagonal factors and a cost factor c > 0:
+- u_k = D_u,k ũ_k and x_k = D_x,k x̃_k, with D_x,0 = I (x₀ is eliminated);
+- general rows multiplied by E_k = diag(e_r);
+- objective multiplied by c.
+
+Every transformed quantity follows directly; divisions are by positive diagonal entries:
+
+| quantity | scaled |
+|---|---|
+| cost | R̃ = c D_u R D_u, S̃ = c D_u S D_x, Q̃ = c D_x Q D_x, r̃ = c D_u r, q̃ = c D_x q |
+| dynamics | Ã = D_x,k+1⁻¹ A D_x,k, B̃ = D_x,k+1⁻¹ B D_u,k, b̃ = D_x,k+1⁻¹ b (each dynamics row is tied to its state's scaling, so the coefficient of x̃_{k+1} stays 1) |
+| boxes | bounds divided by the variable's factor (boxes stay boxes) |
+| general rows | C̃ = E C D_x, D̃ = E D D_u, bounds multiplied by e_r |
+| soft rows | the row value is multiplied by ρ (ρ = e_r for general rows, 1/d for boxes), so slack s̃ = ρ s and penalties z̃ = c z/ρ, Z̃ = c Z/ρ² |
+
+Masks, indices and dimensions are unchanged.
+
+**Recovering the solution.** From the scaled Lagrangian c·L(D z̃):
+- primal: u = D_u ũ, x = D_x x̃, s = s̃/ρ;
+- dynamics multipliers: π_k = D_x,k+1⁻¹ π̃_k / c;
+- row multipliers: λ = ρ λ̃ / c, with the same ρ as the row;
+- slack-bound multipliers: λ_s = ρ λ̃_s / c.
+
+These substitutions map the scaled KKT system exactly onto the original one. The independent checker therefore evaluates the original residuals.
+
+**Choice of factors: modified Ruiz equilibration** (Ruiz 2001; OSQP's variant with cost scaling), restricted to diagonal, stage-wise factors so that HPIPM's structure is preserved. Each iteration does the following:
+1. Compute the ∞-norm of every variable column of the KKT matrix: its Hessian column ([R; Sᵀ] for u, [S; Q] for x), its column in its own stage's dynamics (B or A), and its coefficients in active general rows. Active boxes contribute 1. The x̃_{k+1} coefficient of the tied dynamics row is invariant and excluded.
+2. Update d ← d/√n, clamped to [10⁻⁴, 10⁴].
+3. Scale each active general row by e ← e/√‖row‖_∞.
+
+After a fixed number of iterations (default 10), c = 1/max(mean column norm of H̃, ‖g̃‖_∞), clamped to [10⁻⁴, 10⁴]. The factors are computed from the QP data only; nothing generator-specific, such as the synthetic state scaling T, is used.
+
+**Limitation (stated).** Dynamics rows cannot be equilibrated independently of their state, because the tie preserves HPIPM's structure. The scaling is therefore not a full Ruiz equilibration of the KKT matrix.

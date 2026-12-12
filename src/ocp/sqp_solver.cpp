@@ -1,5 +1,7 @@
 #include "ocp/sqp_solver.hpp"
 
+#include "qp/scaled_backend.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -25,6 +27,15 @@ std::vector<StageDims> makeDims(const NonlinearOcp& p) {
                                          s.ng, static_cast<int>(s.idxs.size())};
   }
   return dims;
+}
+
+std::unique_ptr<qp::OcpQpBackend> makeBackend(const std::vector<StageDims>& dims, qp::HpipmMode mode, int cap,
+                                              const QpBackendOptions& o) {
+  std::unique_ptr<qp::OcpQpBackend> inner;
+  if (o.strategy == QpStrategy::Full) inner = std::make_unique<qp::HpipmOcpSolver>(dims, mode, cap);
+  else inner = std::make_unique<qp::ProjectedHpipmSolver>(dims, mode, cap, o.projection);
+  if (!o.scaling) return inner;
+  return std::make_unique<qp::ScaledBackend>(dims, std::move(inner), o.scaling_settings);
 }
 
 int softIndex(const std::vector<int>& idxs, int row) {
@@ -70,7 +81,7 @@ void StageEvaluation::allocate(const NlpStageStructure& s, int nxq_next, int ndx
 }
 
 SqpSolver::SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode, int max_iterations_cap, int qp_iteration_cap,
-                     QpStrategy strategy, ProjectionSettings projection)
+                     QpBackendOptions qp_options)
     : problem_(problem),
       N_(problem.horizon()),
       max_iterations_cap_(max_iterations_cap),
@@ -78,9 +89,7 @@ SqpSolver::SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode, int max_it
       qp_(dims_),
       qp_sol_(dims_),
       zero_step_(dims_),
-      qp_solver_(strategy == QpStrategy::Full
-                     ? std::unique_ptr<qp::OcpQpBackend>(std::make_unique<qp::HpipmOcpSolver>(dims_, mode, qp_iteration_cap))
-                     : std::make_unique<qp::ProjectedHpipmSolver>(dims_, mode, qp_iteration_cap, projection)),
+      qp_solver_(makeBackend(dims_, mode, qp_iteration_cap, qp_options)),
       checker_(dims_) {
   const auto n = static_cast<std::size_t>(N_ + 1);
   evals_.resize(n);
@@ -334,6 +343,7 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
     tm.qp_project += info.qp.project_us;
     tm.qp_recreate += info.qp.recreate_us;
     tm.qp_recover += info.qp.recover_us;
+    tm.qp_scale += info.qp.scale_us;
     t = Clock::now();
     info.qp_kkt = checker_.compute(qp_, qp_sol_, kEqualityTol);
     tm.qp_check += usSince(t);

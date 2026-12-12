@@ -167,4 +167,31 @@ RandomOcp makeRandomOcp(const RandomQpOptions& o) {
   return {std::move(qp), std::move(Ms), std::move(xb), std::move(ub)};
 }
 
+ocp::OcpQp withSoftRows(const ocp::OcpQp& hard) {
+  std::vector<ocp::StageDims> dims = hard.allDims();
+  const int N = hard.horizon();
+  for (int k = 1; k < N; ++k) dims[static_cast<std::size_t>(k)].ns = 3;
+  ocp::OcpQp qp(dims);
+  qp.x0() = hard.x0();
+  for (int k = 0; k <= N; ++k) {
+    auto& s = qp.stage(k);
+    const auto& h = hard.stage(k);
+    s.A = h.A; s.B = h.B; s.b = h.b; s.Q = h.Q; s.S = h.S; s.R = h.R; s.q = h.q; s.r = h.r;
+    s.idxbu = h.idxbu; s.idxbx = h.idxbx; s.lbu = h.lbu; s.ubu = h.ubu; s.lbx = h.lbx; s.ubx = h.ubx;
+    s.C = h.C; s.D = h.D; s.lg = h.lg; s.ug = h.ug;
+    s.mask_lbu = h.mask_lbu; s.mask_ubu = h.mask_ubu; s.mask_lbx = h.mask_lbx; s.mask_ubx = h.mask_ubx;
+    s.mask_lg = h.mask_lg; s.mask_ug = h.mask_ug;
+    if (k >= 1 && k < N) {
+      const auto& d = dims[static_cast<std::size_t>(k)];
+      s.idxs = {d.nbu + 0, 13, d.nbu + d.nbx + 0};
+      const double mid = 0.5 * (s.lbx(0) + s.ubx(0));
+      s.lbx(0) = mid;
+      s.ubx(0) = mid + 1e-3;
+      s.Zl = s.Zu = VectorXd::Constant(3, 1e-2);
+      s.zl = s.zu = VectorXd::Constant(3, 10.0);
+    }
+  }
+  return qp;
+}
+
 }  // namespace hc::test

@@ -52,3 +52,6 @@ target_link_libraries(test_equality_projection PRIVATE hc_qp_hpipm hc_test_suppo
 # Interposes malloc (allocation test inside).
 hc_add_test(test_sqp_projection ocp/test_sqp_projection.cpp support/malloc_counter.cpp)
 target_link_libraries(test_sqp_projection PRIVATE hc_sqp hc_test_support)
+
+hc_add_test(test_qp_scaling ocp/test_qp_scaling.cpp support/malloc_counter.cpp)
+target_link_libraries(test_qp_scaling PRIVATE hc_qp_hpipm hc_test_support)

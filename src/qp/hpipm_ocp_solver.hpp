@@ -61,6 +61,8 @@ struct QpSolveInfo {
   double recreate_us = 0.0;
   // Set by solvers that eliminate equalities (EqualityProjection): time spent before/after HPIPM.
   double project_us = 0.0, recover_us = 0.0;
+  // Set by ScaledBackend: computing the scaling and mapping data and solution (both directions).
+  double scale_us = 0.0;
 };
 
 // Common interface of the two QP strategies used by the SQP: HpipmOcpSolver (all rows given to HPIPM)
