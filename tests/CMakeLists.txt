@@ -72,6 +72,10 @@ target_link_libraries(test_robot_model PRIVATE humanoid_model)
 humanoid_add_test(test_centroidal_ocp humanoid_interface/test_centroidal_ocp.cpp)
 target_link_libraries(test_centroidal_ocp PRIVATE humanoid_interface humanoid_optimization humanoid_test_support)
 
+# humanoid_wbc: lexicographic core against an independent explicit-equality cascade.
+humanoid_add_test(test_lexicographic humanoid_wbc/test_lexicographic.cpp)
+target_link_libraries(test_lexicographic PRIVATE humanoid_wbc hpipm blasfeo)
+
 # humanoid_mujoco: Pinocchio vs MuJoCo model agreement (M2) and the lockstep plant (M3).
 if(HC_WITH_MUJOCO)
   humanoid_add_test(test_model_agreement humanoid_mujoco/test_model_agreement.cpp)

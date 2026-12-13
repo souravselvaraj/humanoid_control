@@ -1,0 +1,82 @@
+// Lexicographic (strict-priority) weighted least squares with hard equality and inequality constraints,
+// MATHEMATICS §11. Robot-independent; the whole-body controller builds the matrices.
+//
+//   hard:    E z = e,   l <= C z <= u                         (every level)
+//   level k: minimize ||B_k z - r_k||^2 over the optimal set of levels 1..k-1     (B_k = W_k^{1/2} A_k)
+//
+// Equalities are eliminated once (z = zbar + N y, rank-revealing QR); after each level the level's rows
+// are preserved exactly by restricting N to null(B_k N). One level = the weighted WBC.
+#pragma once
+
+#include "humanoid_optimization/qp/dense_qp.hpp"
+
+#include <Eigen/Core>
+
+#include <memory>
+#include <vector>
+
+namespace hc::wbc {
+
+struct WeightedRows {  // one priority level: minimize ||B z - r||^2 (weights already applied)
+  Eigen::MatrixXd B;
+  Eigen::VectorXd r;
+};
+
+struct LexSettings {
+  double rank_tol = 1e-9;         // relative to the largest |R_ii| of each rank-revealing QR
+  double epsilon = 1e-10;         // Tikhonov term eps ||y||^2 of every level QP (scaled variables)
+  double consistency_tol = 1e-8;  // |E zbar - e|_inf / max(1, |e|_inf) above this: inconsistent equalities
+  double inherited_tol = 1e-7;    // levels k > 1: bound violations of the previous solution up to this size
+                                  // (the QP tolerance) are accepted so that y = 0 stays feasible
+};
+
+enum class LexStatus {
+  Ok,
+  InconsistentEqualities,  // E z = e has no solution (e.g. contact acceleration vs dynamics): physical
+  FirstLevelQpFailure,     // hard inequalities with the equalities infeasible, or solver failure
+  LaterLevelQpFailure,     // a level k > 1 failed: y = 0 was feasible, so this is NUMERICAL; z is the
+                           // solution up to level k - 1 (hard constraints and higher levels hold)
+};
+const char* toString(LexStatus s);
+
+struct LevelInfo {
+  int rows = 0, dof_before = 0, dof_after = 0;
+  double residual = 0.0;  // ||B_k z - r_k|| at this level's solution
+  bool qp_ok = true;
+  int qp_iterations = 0;
+  double qp_us = 0.0;
+};
+
+struct LexInfo {
+  LexStatus status = LexStatus::Ok;
+  int failed_level = -1;
+  int equality_rank = 0;
+  double equality_residual = 0.0;  // |E z - e|_inf at the returned z
+  double inequality_violation = 0.0;  // max(0, l - C z, C z - u) at the returned z
+  std::vector<LevelInfo> levels;
+  double total_us = 0.0;
+};
+
+class LexicographicSolver {
+ public:
+  explicit LexicographicSolver(std::unique_ptr<qp::DenseQpBackend> backend, LexSettings s = {});
+  LexInfo solve(const Eigen::MatrixXd& E, const Eigen::VectorXd& e, const Eigen::MatrixXd& C, const Eigen::VectorXd& l,
+                const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels, Eigen::VectorXd& z);
+  const qp::DenseQpBackend& backend() const { return *backend_; }
+  LexSettings& settings() { return s_; }
+
+ private:
+  std::unique_ptr<qp::DenseQpBackend> backend_;
+  LexSettings s_;
+  // Workspaces (reused; Eigen reallocates only when dimensions grow or change).
+  Eigen::MatrixXd N_, X_, H_, Cn_, Nnew_;
+  Eigen::VectorXd zbar_, g_, lb_, ub_, y_, Cz_;
+};
+
+// Null-space basis and minimum-norm particular solution of M x = b via column-pivoted QR of M^T.
+// Returns the rank; N has orthonormal columns spanning null(M); x is the minimum-norm least-squares
+// solution (exact if consistent).
+int nullSpaceAndParticular(const Eigen::MatrixXd& M, const Eigen::VectorXd& b, double rank_tol, Eigen::MatrixXd& N,
+                           Eigen::VectorXd* x);
+
+}  // namespace hc::wbc

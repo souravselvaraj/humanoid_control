@@ -408,7 +408,7 @@ Initial operation is **nominal trajectory tracking through the WBC**. Gains are 
 - upper body;
 - regularization.
 
-There is no upper/lower-body split. A single weighted QP; HQP only if a requirement appears.
+There is no upper/lower-body split. **Two modes over the same task definitions** (owner requirement 2026-12-13, D-029): a single-level weighted QP, and a strict hierarchical weighted WBC (lexicographic, sequential QPs with exact preservation of higher levels; MATHEMATICS §11). Hard physical constraints apply at every level. Weighted is the operational baseline if strict hierarchy cannot meet the 2 ms period.
 
 **Total-torque accounting.** The motor applies τ_total = τ_ff + kp(q_des−q) + kd(dq_des−dq). The WBC sends τ_ff = τ_wbc − kp(·) − kd(·), evaluated at the latest measurement. The safety supervisor bounds the predicted τ_total, with a margin for the motor using fresher data. Firmware behavior must be verified before hardware use.
 
@@ -597,7 +597,7 @@ planned: humanoid_mpc -> humanoid_interface, humanoid_optimization;  humanoid_wb
 ```
 Control libraries never link MuJoCo or Unitree SDK2.
 
-**Style:** composition and concrete classes; no plugin systems, factories, global state or duplicate state representations. There is **one** configuration system (YAML, introduced when needed). Mathematical formulation lives separately from numerical solvers. MPC and WBC are each independently executable and testable.
+**Style:** composition and concrete classes; no plugin systems, factories, global state or duplicate state representations. There is **one** configuration system: minimal INI-style files (D-026; YAML was planned but not needed). Mathematical formulation lives separately from numerical solvers. MPC and WBC are each independently executable and testable.
 
 ## 12. Validation policy
 **Acceptance-criterion classes:**

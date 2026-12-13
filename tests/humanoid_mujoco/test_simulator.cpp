@@ -3,6 +3,10 @@
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/multibody/data.hpp>
+
 #include <gtest/gtest.h>
 
 #include <Eigen/Geometry>
@@ -189,12 +193,26 @@ TEST(Simulator, PdStandingHoldsAndFootWrenchesCarryTheWeight) {
   EXPECT_LT(tilt, 0.1);
   EXPECT_LT(g.v.head<3>().norm(), 1e-2);
   EXPECT_NEAR(fz, mg, 0.01 * mg);  // static: the ground carries the weight (checks the force sign)
+  // Static moment balance about the CoM (checks the wrench torques and the sole reference points):
+  // sum_i [(p_sole,i - c) x f_i + tau_i] = 0 at rest (the gravity moment about the CoM vanishes).
+  pinocchio::Data pd(robot().model());
+  pinocchio::framesForwardKinematics(robot().model(), pd, g.q);
+  const Eigen::Vector3d c = pinocchio::centerOfMass(robot().model(), pd, g.q);
+  Eigen::Vector3d moment = Eigen::Vector3d::Zero();
+  for (int i = 0; i < 2; ++i) {
+    const auto sole = robot().soleFrame(i == 0 ? model::Side::Left : model::Side::Right);
+    moment += (pd.oMf[sole].translation() - c).cross(Eigen::Vector3d(g.foot_wrench[i].head<3>())) + g.foot_wrench[i].tail<3>();
+  }
+  std::printf("  [pd standing] net ground moment about the CoM %.3f N m (|f| %.1f N, lever ~0.7 m)\n", moment.norm(), fz);
+  EXPECT_LE(moment.norm(), 0.01 * mg * 0.7);  // 1 % of the weight's moment arm scale; residual motion
   EXPECT_EQ(g.foot_contacts[0], 4);
   EXPECT_EQ(g.foot_contacts[1], 4);
 }
 
 TEST(Simulator, ResetRestartsTimeAndReproducesTheTrajectory) {
   sim::SimulatorOptions o;
+  o.noise_q = 1e-3;  // with noise: reset must also restart the noise sequence
+  o.noise_gyro = 1e-2;
   auto s = makeSim(o);
   std::vector<double> first;
   for (int run = 0; run < 2; ++run) {
@@ -202,7 +220,9 @@ TEST(Simulator, ResetRestartsTimeAndReproducesTheTrajectory) {
     EXPECT_EQ(s->time(), 0.0);
     EXPECT_EQ(s->steps(), 0);
     for (int k = 0; k < 200; ++k) {
-      s->setCommand(pdHold(standing()));
+      MotorCommand c = pdHold(standing());
+      c.tau_ff = -0.5 * s->observe().joints.dq;  // closes the loop through the noisy observation
+      s->setCommand(c);
       s->advance(0.002);
     }
     EXPECT_NEAR(s->time(), 0.4, 1e-12);  // 400 steps of exactly 1 ms

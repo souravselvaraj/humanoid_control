@@ -68,6 +68,7 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   cmd_head_ = cmd_count_ = 0;
   active_.resize(kNj);  // zero torque, zero gains until the first command arrives
   seq_ = 0;
+  rng_.seed(opt_.seed);  // a reset run reproduces the noise sequence too
   obs_next_ = obs_count_ = 0;
   // Fill the observation delay line with the initial state (a controller starting at t = 0 sees it).
   mj_step1(m_.get(), d_.get());

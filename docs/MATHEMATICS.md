@@ -409,3 +409,65 @@ Joints are matched by name. The order happens to be identical for the G1 (the te
 - **Forward dynamics.** v̇ = Tᵀ (q̈vel − Ṫ v).
 
 **Centroidal momentum.** MuJoCo's `subtree_linvel` and `subtree_angmom` of the root body, filled only by `mj_subtreeVel`, give m v_G and L_G in world axes. They compare directly with Pinocchio's h_G = [m v_G; L_G].
+
+## 11. Whole-body controller: weighted and strict hierarchical (`humanoid_wbc`)
+**Decision vector.** z = [a; λ; τ] ∈ R^{n_v + Σ n_λ,i + n_j}.
+- a = v̇ ∈ R²⁹ is the generalized acceleration in Pinocchio's convention: base LOCAL [v̇_B; ω̇_B], then joints.
+- λ_i is the wrench of each **active** contact i. For a 6D surface contact it is [f; τ] in world axes, about the contact frame's reference point. This matches the MPC input. Point contacts carry [f].
+- τ ∈ R²³ is the actuated joint torque.
+
+Inactive contacts have no λ_i, so their wrench is zero by construction.
+
+### Hard constraints (identical at every level and in both modes)
+1. **Rigid-body dynamics** (n_v rows): M(q) a + b(q, v) − Sᵀ τ − Σ_i J_iᵀ λ_i = 0.
+   - J_i is the contact frame's Jacobian in LOCAL_WORLD_ALIGNED: [linear; angular] rows, matching λ_i in world axes.
+   - M includes the joint armature (D-025).
+2. **Contact acceleration consistency** (rows per contact): J_i a + J̇_i v = −K_d J_i v − K_p e_i.
+   - J̇_i v is the classical frame acceleration at a = 0.
+   - e_i is the pose error of the contact frame from its anchor: position in world, orientation log₃(R_Aᵀ R) mapped to world.
+   - The stabilization (Baumgarte) terms correct drift. They are part of the hard constraint, not a task.
+3. **Contact wrench feasibility.** U_i blkdiag(R_iᵀ, R_iᵀ) λ_i ≤ 0, using the 16-row cone (§9: inscribed friction pyramid, CoP rectangle, torsion) in the contact frame's axes. A point contact uses the 4-row friction pyramid plus unilaterality.
+4. **Torque limits.** −τ_max ≤ τ ≤ τ_max (URDF effort). This bounds the total motor torque, because the command is pure feed-forward torque (kp = kd = 0 at first).
+5. **Joint viability** (a simplified discrete-time version of Del Prete et al. 2018, stated as such), for each joint with period Δ and look-ahead Δ_q:
+   - velocity: (−v_max − v)/Δ ≤ a ≤ (v_max − v)/Δ;
+   - position: 2(q_min − q − v Δ_q)/Δ_q² ≤ a ≤ 2(q_max − q − v Δ_q)/Δ_q²;
+   - acceleration capability: |a| ≤ a_max.
+
+   If the position bound contradicts the velocity bound (a state already outside the viable set), the velocity bound wins. This is reported in the diagnostics, not dropped silently.
+
+### Tasks
+Each task j is a linear residual r_j(z) = A_j z − b_j with a weight W_j ⪰ 0 (scalar, diagonal or full). Tasks never touch the QP backend.
+- **Frame motion** (any frame: foot, hand, torso, base): J a + J̇ v = a*, with a* = a_ref + K_p e + K_d (v_ref − J v). Position and orientation are separate tasks.
+- **Centre of mass:** J_c a + J̇_c v = c̈*.
+- **Centroidal momentum rate:** A_G a + Ȧ_G v = ḣ*. Here A_G is the centroidal momentum matrix and Ȧ_G v comes from `computeCentroidalMomentumTimeVariation` at a = 0.
+- **Joint posture:** S_j a = q̈_ref + K_p (q_ref − q) + K_d (q̇_ref − q̇).
+- **Contact wrench tracking:** λ_i = λ_ref,i.
+- **Torque and acceleration regularization:** τ = τ_ref, a = 0.
+
+### Equality elimination (shared by both modes)
+Stack the hard equalities as E z = e. A rank-revealing QR of Eᵀ (column pivoting, relative tolerance) gives:
+- a particular solution z̄ (minimum norm);
+- an orthonormal basis N of null(E).
+
+If ‖E z̄ − e‖ exceeds the consistency tolerance, the contact and dynamics constraints are **inconsistent**. The controller then reports it and does not publish (§ recovery). Every z = z̄ + N y satisfies the equalities exactly, up to rounding. The inequalities become (C N) y ≤ d − C z̄.
+
+### Strict hierarchy (lexicographic weighted least squares)
+Levels 1..p. For level k, with z = z̄_{k−1} + N_{k−1} y:
+
+  minimize over y:  Σ_{j ∈ level k} ‖W_j^{1/2} (A_j (z̄_{k−1} + N_{k−1} y) − b_j)‖² + ε ‖y‖²
+  subject to       (C N_{k−1}) y ≤ d − C z̄_{k−1}.
+
+**Preservation.** Let y* be the solution. Then z̄_k = z̄_{k−1} + N_{k−1} y* and B_k = [W_j^{1/2} A_j]_{j ∈ k} N_{k−1}, and N_k = N_{k−1} null(B_k), computed by rank-revealing QR.
+- Every later level searches only z̄_k + N_k y′. On that set B_k y is constant, so each higher-priority task's weighted residual vector is exactly preserved.
+- This is exact lexicographic optimality for convex problems with W ≻ 0. The minimizer set of a strictly convex least-squares objective over a convex feasible set has a unique image W^{1/2} A z, so the constraint W^{1/2} A z = W^{1/2} A z* describes the whole optimal set.
+- **Rank deficiency:** rank(B_k) < rows. Only the independent directions are removed, so redundant or rank-deficient tasks need no special case.
+- **Infeasible lower levels:** a task that cannot be met simply keeps a residual. Higher levels are unaffected.
+- **Inequalities:** they stay in every level's QP, so lower levels can never buy their objective with a hard-constraint violation.
+- **Regularization:** ε ‖y‖², with ε ≪ the smallest task weight, makes each QP strictly convex. The value *achieved* at each level is what is preserved, so ε can only make a level suboptimal by O(ε), never break preservation. The last level adds a regularization task so that the final z is unique.
+
+**Weighted mode.** The same computation with every task in one level (p = 1).
+
+**Recovery when the hard set is infeasible or inconsistent** (for example a contact-mode change against the plant state, or torque limits against the stabilization):
+1. The tick is reported with the reason. Nothing is silently relaxed.
+2. The controller retries once, with contact acceleration consistency demoted to the highest-priority *task* level while the wrench and torque constraints stay hard. The result is labelled degraded.
+3. If that also fails, the safety layer's bounded fallback takes over (§ safety).

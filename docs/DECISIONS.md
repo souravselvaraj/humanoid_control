@@ -567,3 +567,26 @@ The URDF (Pinocchio, authoritative) and the MJCF (MuJoCo plant) agree within tol
 - **Ground truth** is a separate accessor (Pinocchio q, v; per-foot contact wrench about the sole point), never part of `RobotObservation`. Its contact-force sign and magnitude are tested: the time-averaged normal force equals m g.
 - **Plant overrides** (armature, damping, friction, timestep, integrator) are applied to the compiled model and printed by `describe()`. The MJCF stays byte-identical.
 - **Interfaces:** `MujocoRobotIO` implements `common::RobotIO`, so controllers see only the canonical types.
+
+## D-029 Owner brief for autonomous development (2026-12-13)
+**Recorded.** The owner's brief of 2026-12-13 governs this session.
+- **Fixed decisions:** D-021 (O1 full-step RTI-1), 23-joint MPC, the MPC–WBC split, and a **hierarchical weighted WBC**.
+- **Immediate deliverable:** a G1 walking in MuJoCo with our centroidal MPC and WBC.
+- **Autonomy:** milestones are validated, documented, committed and pushed without waiting for approval.
+- **Hardware:** no hardware contact.
+
+**WBC requirement.**
+- Two modes over the same task definitions:
+  - single-level weighted;
+  - strict lexicographic hierarchy, with weighted compromises within a level and exact preservation of higher levels, never emulated by large weights.
+- Hard physical constraints at every level: dynamics, torque limits, contact wrench cone, zero inactive wrench, joint viability.
+- Contact consistency is hard when rigid contact is required. Its loss is reported and recovered, never silently relaxed.
+- The solver is chosen between ProxQP and HPIPM dense by measurement. No new QP solver.
+
+This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appears", which is now updated.
+
+**Milestone numbering of the brief** (used in PROGRESS from here on):
+- M3 runtime; M4 WBC; M5 estimation; M6/M7 centroidal MPC; M8 asynchronous integration; M9 locomotion; M10 GPU; M11 robustness.
+- PLAN §15 numbers robustness M10 and SDK2 M11/M12. The hardware milestones keep PLAN's numbers and **remain pending**.
+
+**Git.** Ordinary commits and pushes to `origin/main` are authorized for this session, with no attribution trailer.
