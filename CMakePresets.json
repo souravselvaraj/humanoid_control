@@ -35,6 +35,22 @@
         "HC_WITH_CUDA": "ON",
         "CMAKE_CUDA_COMPILER": "${sourceDir}/.toolchains/cuda-12.9.1/bin/nvcc"
       }
+    },
+    {
+      "name": "tsan",
+      "displayName": "ThreadSanitizer (RelWithDebInfo, -fsanitize=thread): the threaded handoffs (PLAN \u00a78)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/tsan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread",
+        "CMAKE_C_FLAGS": "-fsanitize=thread",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=thread",
+        "HC_BUILD_BENCHMARKS": "OFF",
+        "CMAKE_CROSSCOMPILING_EMULATOR": "setarch;x86_64;-R"
+      }
     }
   ],
   "buildPresets": [
@@ -49,6 +65,10 @@
     {
       "name": "release-cuda",
       "configurePreset": "release-cuda"
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan"
     }
   ],
   "testPresets": [
@@ -71,6 +91,21 @@
       "configurePreset": "release-cuda",
       "output": {
         "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "TripleBuffer|Realtime"
+        }
+      },
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1 suppressions=${sourceDir}/tests/tsan.supp"
       }
     }
   ]

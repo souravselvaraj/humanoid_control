@@ -17,6 +17,7 @@
 #pragma once
 
 #include "humanoid_common/config.hpp"
+#include "humanoid_common/triple_buffer.hpp"
 #include "humanoid_common/types.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mpc/centroidal_mpc.hpp"
@@ -28,7 +29,9 @@
 #include <pinocchio/multibody/data.hpp>
 
 #include <array>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace hc::controllers {
@@ -49,6 +52,10 @@ struct MpcWbcStatus {
   long mismatch_ticks = 0;             // policy contact mode at t differs from the WBC contact set
   double policy_age = 0.0;             // t - t0 of the active policy [s]
   mpc::PolicySample sample;            // policy sample of this tick (valid if policy_ok)
+  // Realtime scheduler (M8): MPC solves on a worker thread
+  long deadline_misses = 0;            // policies that arrived after t0 + policy_delay (activated on arrival)
+  long inputs_dropped = 0;             // MPC inputs overwritten before the worker took them (worker busy)
+  double last_arrival_age = 0.0;       // arrival time - t0 of the last policy [s]
   // Gait
   int steps = 0;
   bool late_touchdown_timeout = false;
@@ -59,6 +66,8 @@ struct MpcWbcStatus {
   std::array<Eigen::Vector3d, 2> sole{{Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()}};
 };
 
+enum class MpcScheduler { Lockstep, Realtime };
+
 class MpcWbcController {
  public:
   // cfg: a WBC configuration (wbc.*, task.*) merged with mpc.conf (mpc.*, gait.*, task.wrench.*).
@@ -68,11 +77,16 @@ class MpcWbcController {
   const wbc::WbcOutput& update(double t, const common::RobotState& state, common::MotorCommand& cmd);
   // Gait command (applied by the planner at its next opportunity).
   void setGait(planning::GaitMode mode, double vx = 0.0, double vy = 0.0, double wz = 0.0);
+  // Lockstep (default): the MPC is solved inside update() and its policy is available policy_delay after its
+  // state (simulated latency). Realtime: a worker thread solves; update() only hands inputs and outputs
+  // through triple buffers (never blocks, no allocation); a policy becomes active at t0 + policy_delay, or on
+  // arrival if later (counted as a deadline miss). Call before initialize(); the worker stops in the destructor.
+  void setScheduler(MpcScheduler s);
 
   const MpcWbcStatus& status() const { return st_; }
   wbc::WholeBodyController& wbc() { return *wbc_; }
   const planning::GaitPlanner& planner() const { return planner_; }
-  const mpc::CentroidalMpc& mpc() const { return *mpc_; }
+  const mpc::CentroidalMpc& mpc() const { return *mpc_; }  // lockstep only (the worker owns it in realtime)
   const mpc::MpcPolicy& activePolicy() const { return active_; }
 
   bool shadow = false;
@@ -105,6 +119,29 @@ class MpcWbcController {
   std::array<mpc::MpcPolicy, kPendingSlots> pending_;
   std::array<double, kPendingSlots> pending_at_{};
   std::array<bool, kPendingSlots> pending_used_{};
+  // Realtime scheduler: inputs to and outputs from the MPC worker (preallocated slots).
+  struct MpcInput {
+    std::uint64_t seq = 0;
+    bool initialize = false;
+    double t = 0.0;
+    Eigen::VectorXd q, v;
+    planning::GaitPlanner planner;
+  };
+  struct MpcOutput {
+    std::uint64_t seq = 0;
+    double t0 = 0.0;
+    bool published = false;
+    mpc::MpcTickInfo info;
+    mpc::MpcPolicy policy;
+  };
+  void workerLoop();
+  void collectWorkerOutput(double t);
+  MpcScheduler scheduler_ = MpcScheduler::Lockstep;
+  std::unique_ptr<common::TripleBuffer<MpcInput>> in_;
+  std::unique_ptr<common::TripleBuffer<MpcOutput>> out_;
+  std::thread worker_;
+  std::atomic<bool> stop_{false};
+  std::uint64_t input_seq_ = 0, last_taken_seq_ = 0;
   int freePendingSlot();
   void activateDuePolicies(double t);
   void publishPending(int slot, double t);

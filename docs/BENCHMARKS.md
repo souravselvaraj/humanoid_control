@@ -956,3 +956,15 @@ The 0.26 m/s maximum velocity error occurs at t = 0.010 s, during the initial 1 
 
 ## M7 — push comparison, MPC + WBC vs WBC-only (2026-12-13; D-037)
 **The M7 push criterion (≥ 1.5× WBC-only) is not met.** Both survive lateral pushes up to 20 N·s and forward up to 10 N·s; MPC + WBC has 3–4 mm larger peaks. Only WBC-only survives backward 10 N·s. Diagnosis and candidates: D-037. Log: `benchmark_logs/m7_push_comparison.txt`.
+
+## M8 — realtime scheduler (2026-12-13; D-038)
+`g1_mpc_sim --realtime`: MPC worker thread, triple buffers, activation at t0 + 20 ms, 500 Hz pacing on the wall clock. Laptop, stock kernel, no privileged changes. Log: `benchmark_logs/m8_realtime.txt`.
+
+| run, 30 s | result | tick work median / P99 / max | overruns | policy arrival age median / P99 / max | deadline misses |
+|---|---|---|---|---|---|
+| stand | stands | 413 µs / 1.07 ms / 1.96 ms | 2 | 10 / 12 / 34 ms | 2 |
+| walk 0.1 m/s | 2.79 m | 485 µs / 1.18 ms / 2.41 ms | 3 | 12 / 16 / 34 ms | 2 |
+| walk 0.1 m/s + turn 0.15 rad/s | arc, yaw 4.2 rad | 478 µs / 1.34 ms / 2.11 ms | 2 | 12 / 16 / 30 ms | 1 |
+| walk 0.1 m/s on the KF estimate | 2.79 m | 491 µs / 1.45 ms / 2.28 ms | 18 | 12 / 16 / 36 ms | 2 |
+
+ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed loop are race-free, with MuJoCo internals suppressed.

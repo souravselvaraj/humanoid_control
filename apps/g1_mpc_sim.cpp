@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <limits>
 #include <map>
 #include <string>
@@ -47,7 +48,7 @@ int main(int argc, char** argv) {
   double duration = 5.0, vx = 0.0, vy = 0.0, wz = 0.0, stop_at = -1.0;
   double push[5] = {-1, 0, 0, 0, 0};
   int log_every = 10;
-  bool shadow = false, use_safety = true, print_footholds = false;
+  bool shadow = false, use_safety = true, print_footholds = false, realtime = false;
   int steps_prev = 0;
   double inject_nan = -1.0;   // fault injection: a NaN joint velocity in the sensor stream from this time [s]
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
@@ -72,6 +73,7 @@ int main(int argc, char** argv) {
     else if (a == "--inject-nan") inject_nan = std::stod(next());
     else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
     else if (a == "--print-footholds") print_footholds = true;
+    else if (a == "--realtime") realtime = true;
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--push") for (double& p : push) p = std::stod(next());
     else if (a == "--csv") csv_path = next();
@@ -122,6 +124,7 @@ int main(int argc, char** argv) {
   ctl.own_fallback = !use_safety;  // with the supervisor, it decides the fallback (D-035)
   ctl.use_policy_references = ccfg.getBool("mpc.use_policy_references", true);
   ctl.use_policy_feedforward = ccfg.getBool("mpc.use_policy_feedforward", true);
+  if (realtime) ctl.setScheduler(controllers::MpcScheduler::Realtime);
   if (gait == "stand") ctl.setGait(planning::GaitMode::Stand);
   else if (gait == "step") ctl.setGait(planning::GaitMode::StepInPlace);
   else if (gait == "walk") ctl.setGait(planning::GaitMode::Walk, vx, vy, wz);
@@ -166,8 +169,30 @@ int main(int argc, char** argv) {
   long non_foot = 0;
   const auto wall0 = std::chrono::steady_clock::now();
   const long n_ticks = std::lround(duration / dt);
+  // Realtime pacing (--realtime): each tick starts at an absolute monotonic deadline (clock_nanosleep,
+  // unprivileged; no scheduler or CPU changes). Simulated time advances with wall time.
+  Stats tick_us, wake_late_us, arrival_ms;
+  long overruns = 0;
+  timespec t_start{};
+  clock_gettime(CLOCK_MONOTONIC, &t_start);
+  auto addNs = [](timespec a, long ns) {
+    a.tv_nsec += ns;
+    while (a.tv_nsec >= 1000000000L) {
+      a.tv_nsec -= 1000000000L;
+      ++a.tv_sec;
+    }
+    return a;
+  };
+  auto diffUs = [](const timespec& a, const timespec& b) { return 1e6 * static_cast<double>(a.tv_sec - b.tv_sec) + 1e-3 * static_cast<double>(a.tv_nsec - b.tv_nsec); };
   for (long tick = 0; tick < n_ticks; ++tick) {
     const double t = static_cast<double>(tick) * dt;  // integer tick time (no accumulated round-off)
+    timespec deadline{}, woke{};
+    if (realtime) {
+      deadline = addNs(t_start, tick * 2000000L);
+      clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
+      clock_gettime(CLOCK_MONOTONIC, &woke);
+      wake_late_us.add(diffUs(woke, deadline));
+    }
     if (stop_at >= 0.0 && tick == std::lround(stop_at / dt)) ctl.setGait(planning::GaitMode::Stand);  // finish the step, then stand
     Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
     if (push[0] >= 0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
@@ -190,6 +215,7 @@ int main(int argc, char** argv) {
     const auto& s = ctl.status();
     wbc_us.add(out.total_us);
     if (s.mpc_ticked) {
+      if (realtime) arrival_ms.add(1e3 * s.last_arrival_age);
       (s.mpc_ticks == 1 ? mpc_cold : mpc_us).add(s.mpc_info.total_us);
       if (!s.mpc_info.published) ++reject[s.mpc_info.reason];
       if (s.mpc_info.published) worst_stance_res = std::max(worst_stance_res, s.mpc_info.gate.stance_res_lin);
@@ -235,6 +261,13 @@ int main(int argc, char** argv) {
     }
     simulator.setCommand(cmd);
     simulator.advance(dt);
+    if (realtime) {
+      timespec done{};
+      clock_gettime(CLOCK_MONOTONIC, &done);
+      const double used = diffUs(done, woke);
+      tick_us.add(used);
+      if (diffUs(done, deadline) > 2000.0) ++overruns;  // the next tick starts late
+    }
     const auto g = simulator.groundTruth();
     if (g.other_contacts > 0) {
       ++non_foot;
@@ -255,6 +288,12 @@ int main(int argc, char** argv) {
   std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
               "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
               s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);
+  if (realtime)
+    std::printf("realtime: tick work (controller + plant) median %.0f us, P99 %.0f, max %.0f | wake-up lateness median %.0f us, P99 %.0f, "
+                "max %.0f | overruns %ld of %ld ticks | MPC policy arrival age median %.1f ms, P99 %.1f, max %.1f | deadline misses %ld, "
+                "inputs dropped %ld\n",
+                tick_us.pct(0.5), tick_us.pct(0.99), tick_us.max(), wake_late_us.pct(0.5), wake_late_us.pct(0.99), wake_late_us.max(),
+                overruns, n_ticks, arrival_ms.pct(0.5), arrival_ms.pct(0.99), arrival_ms.max(), s.deadline_misses, s.inputs_dropped);
   if (estimator == "kf") est_err.print();
   if (use_safety) printSafety(supervisor);
   else std::printf("safety: DISABLED (--no-safety)\n");

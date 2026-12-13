@@ -320,3 +320,14 @@ These are M11/M12 by design.
 - A hardware-justified torque-rate limit.
 - Fallback validation.
 - Ankle PR-mode limits.
+
+## M8 — Asynchronous execution (2026-12-13; done on the laptop)
+**Done (D-036, D-038)**
+- **Realtime scheduler:** MPC worker thread, triple buffers, fixed-delay activation, deadline and drop counters.
+- **TSan preset;** `test_realtime`; `test_rt_allocation` (0 allocations per steady tick).
+- **30 s realtime stand and walking runs.**
+
+**Open**
+- Jetson timing (needs authorization).
+- RT priority, affinity and CPU isolation (need approval).
+- Allocation on contact-mode changes.

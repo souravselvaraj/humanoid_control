@@ -871,3 +871,29 @@ All stable runs published every plan. The CoM error rises slowly with delay: 1.4
 1. Recovery footsteps (capture stepping) in the planner. This is where a predictive controller should beat a reactive one.
 2. The elastic recovery mode the solver already has (D-020: O1 RTI-1 + elastic recovery survived the earlier kick), so that an infeasible tick still yields a classified, relaxed plan.
 3. On stale or rejected policies, fall back to the WBC-only standing references, which recover these pushes, instead of holding the last plan's positions.
+
+## D-038 Realtime scheduler: MPC worker thread and triple-buffer handoffs (M8, 2026-12-13)
+**Design.** One controller code path with two schedulers (`MpcWbcController::setScheduler`).
+- **Lockstep:** the MPC is solved inline, and its policy becomes available `policy_delay` later in simulated time. Deterministic.
+- **Realtime:**
+  - **MPC worker thread:** owns `CentroidalMpc` exclusively.
+  - **RT thread:** at each MPC time it writes the input (t, q, v, a copy of the gait planner) into a lock-free triple buffer. Every tick it takes the worker's latest output from a second triple buffer.
+  - **Activation:** a published policy becomes active at **t0 + policy_delay** (20 ms; D-036), or on arrival if later, which is counted as a deadline miss. An input overwritten before the worker took it is counted as dropped.
+  - **The RT thread never blocks or allocates for the handoff.** The worker polls every 100 µs; it may wait, the RT thread never does.
+- **Triple buffer** (`humanoid_common/triple_buffer.hpp`): three preallocated slots and one atomic index with a fresh bit (acq_rel exchange). Each slot has one owner at a time, so the Eigen payloads need no seqlock.
+- **Planner copy:** a value copy of the planner without allocation (fixed-size members only).
+- **Pacing (app):** `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` at 2 ms. No RT priority, affinity, CPU isolation or governor change; none was approved.
+
+**Verification**
+- **ThreadSanitizer preset (`tsan`):** the triple-buffer two-thread stress test and the realtime closed loop pass.
+  - TSan needs `setarch -R` on this kernel (GCC 11 TSan versus high ASLR entropy).
+  - MuJoCo's internal compile thread pool, built with its bundled uninstrumented libc++, is suppressed (`tests/tsan.supp`). The plant itself runs only in the RT thread.
+- `test_realtime` covers stand and walk with the worker thread and wall-clock pacing.
+
+**Measured** (laptop, stock kernel; `benchmark_logs/m8_realtime.txt`). Stand, walk, arc and walk-on-KF, 30 s each, all succeed.
+- **Tick work** (controller plus plant): median 413–491 µs, P99 1.1–1.4 ms, max 2.4 ms.
+- **Wake-up lateness:** P99 ≤ 458 µs.
+- **Overruns:** 2–18 of 15 000 ticks.
+- **MPC policy arrival age:** median 10–12 ms, P99 12–16 ms, max 30–36 ms.
+- **Deadline misses:** 1–2, including the cold start.
+- **These are finite-run measurements, not real-time guarantees (PLAN §8).** The Jetson is unmeasured.

@@ -121,3 +121,16 @@ if(HC_WITH_MUJOCO)
   target_include_directories(test_rt_allocation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(test_rt_allocation PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
 endif()
+
+# humanoid_common: lock-free triple buffer (two-thread stress; ThreadSanitizer with the tsan preset).
+humanoid_add_test(test_triple_buffer humanoid_common/test_triple_buffer.cpp)
+target_link_libraries(test_triple_buffer PRIVATE humanoid_common Eigen3::Eigen)
+find_package(Threads REQUIRED)
+target_link_libraries(test_triple_buffer PRIVATE Threads::Threads)
+
+# Realtime scheduler (M8): MPC worker thread; also run under ThreadSanitizer (tsan preset).
+if(HC_WITH_MUJOCO)
+  humanoid_add_test(test_realtime humanoid_controllers/test_realtime.cpp)
+  target_link_libraries(test_realtime PRIVATE humanoid_controllers humanoid_mujoco Threads::Threads)
+  target_compile_definitions(test_realtime PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
+endif()

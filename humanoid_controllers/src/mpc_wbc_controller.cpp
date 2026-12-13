@@ -5,6 +5,7 @@
 
 #include <Eigen/Geometry>
 
+#include <chrono>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -155,7 +156,65 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   if (mpc_start_ < settle_time) throw std::invalid_argument("mpc.start_time must be after the anchor settling (0.5 s)");
 }
 
-MpcWbcController::~MpcWbcController() = default;
+MpcWbcController::~MpcWbcController() {
+  stop_.store(true, std::memory_order_release);
+  if (worker_.joinable()) worker_.join();
+}
+
+void MpcWbcController::setScheduler(MpcScheduler sched) {
+  if (worker_.joinable()) throw std::logic_error("MpcWbcController::setScheduler: already running");
+  scheduler_ = sched;
+  if (sched != MpcScheduler::Realtime) return;
+  MpcInput in;
+  in.q.setZero(robot_.model().nq);
+  in.v.setZero(robot_.model().nv);
+  in.planner = planner_;
+  in_ = std::make_unique<common::TripleBuffer<MpcInput>>(in);
+  MpcOutput out;
+  out.policy = mpc_->makePolicy();
+  out_ = std::make_unique<common::TripleBuffer<MpcOutput>>(out);
+  stop_.store(false, std::memory_order_release);
+  worker_ = std::thread([this] { workerLoop(); });
+}
+
+// The MPC worker (realtime scheduler): owns mpc_ exclusively; takes the most recent input, solves, publishes.
+void MpcWbcController::workerLoop() {
+  while (!stop_.load(std::memory_order_acquire)) {
+    if (!in_->update()) {
+      std::this_thread::sleep_for(std::chrono::microseconds(100));  // the worker may wait; the RT thread never does
+      continue;
+    }
+    const MpcInput& in = in_->front();
+    MpcOutput& o = out_->back();
+    o.seq = in.seq;
+    o.t0 = in.t;
+    o.info = in.initialize ? mpc_->initialize(in.t, in.q, in.v, in.planner, o.policy) : mpc_->update(in.t, in.q, in.v, in.planner, o.policy);
+    o.published = o.info.published;
+    out_->publish();
+  }
+}
+
+// RT thread: take the worker's latest output; a published policy becomes active at t0 + policy_delay (or now,
+// if it arrived later: a deadline miss).
+void MpcWbcController::collectWorkerOutput(double t) {
+  if (!out_->update()) return;
+  const MpcOutput& o = out_->front();
+  if (o.seq <= last_taken_seq_) return;
+  if (o.seq > last_taken_seq_ + 1) st_.inputs_dropped += static_cast<long>(o.seq - last_taken_seq_ - 1);
+  last_taken_seq_ = o.seq;
+  st_.mpc_info = o.info;
+  st_.mpc_ticked = true;
+  ++st_.mpc_ticks;
+  st_.last_arrival_age = t - o.t0;
+  if (!o.published) return;
+  ++st_.mpc_published;
+  const int slot = freePendingSlot();
+  pending_[static_cast<std::size_t>(slot)] = o.policy;  // same dimensions: no allocation
+  pending_used_[static_cast<std::size_t>(slot)] = true;
+  const double due = o.t0 + policy_delay_;
+  if (t > due + 1e-9) ++st_.deadline_misses;
+  pending_at_[static_cast<std::size_t>(slot)] = std::max(due, t);
+}
 
 int MpcWbcController::freePendingSlot() {
   int oldest = 0;
@@ -342,13 +401,24 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
     planner_.setMode(shadow ? planning::GaitMode::Stand : gait_mode_);
     planner_.setVelocity(gait_cmd_(0), gait_cmd_(1), gait_cmd_(2));
     planner_.update(t, {false, false}, {wbc_->contactAnchor(0), wbc_->contactAnchor(1)});
-    const int slot = freePendingSlot();
-    st_.mpc_info = mpc_->initialize(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
-    st_.mpc_ticked = true;
-    ++st_.mpc_ticks;
-    if (st_.mpc_info.published) {
-      ++st_.mpc_published;
-      publishPending(slot, t);
+    if (scheduler_ == MpcScheduler::Realtime) {  // cold start on the worker; the WBC stands meanwhile
+      MpcInput& in = in_->back();
+      in.seq = ++input_seq_;
+      in.initialize = true;
+      in.t = t;
+      in.q = state.q;
+      in.v = state.v;
+      in.planner = planner_;
+      in_->publish();
+    } else {
+      const int slot = freePendingSlot();
+      st_.mpc_info = mpc_->initialize(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+      st_.mpc_ticked = true;
+      ++st_.mpc_ticks;
+      if (st_.mpc_info.published) {
+        ++st_.mpc_published;
+        publishPending(slot, t);
+      }
     }
     next_mpc_ = t + mpc_period_;
     mpc_started_ = true;
@@ -358,14 +428,27 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
     std::array<pinocchio::SE3, 2> soles;
     detectTouchdown(state, touch, soles);
     applyGaitEvents(planner_.update(t, touch, soles));
+    if (scheduler_ == MpcScheduler::Realtime) collectWorkerOutput(t);
     if (t >= next_mpc_ - 1e-9) {
-      const int slot = freePendingSlot();
-      st_.mpc_info = mpc_->update(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
-      st_.mpc_ticked = true;
-      ++st_.mpc_ticks;
-      if (st_.mpc_info.published) {
-        ++st_.mpc_published;
-        publishPending(slot, t);
+      if (scheduler_ == MpcScheduler::Realtime) {  // hand this tick's state and plan to the worker
+        if (input_seq_ > last_taken_seq_ + 1) ++st_.inputs_dropped;  // the previous input is still unsolved
+        MpcInput& in = in_->back();
+        in.seq = ++input_seq_;
+        in.initialize = false;
+        in.t = t;
+        in.q = state.q;
+        in.v = state.v;
+        in.planner = planner_;
+        in_->publish();
+      } else {
+        const int slot = freePendingSlot();
+        st_.mpc_info = mpc_->update(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+        st_.mpc_ticked = true;
+        ++st_.mpc_ticks;
+        if (st_.mpc_info.published) {
+          ++st_.mpc_published;
+          publishPending(slot, t);
+        }
       }
       next_mpc_ += mpc_period_;
     }
