@@ -98,3 +98,7 @@ endif()
 # humanoid_planning
 humanoid_add_test(test_gait_planner humanoid_planning/test_gait_planner.cpp)
 target_link_libraries(test_gait_planner PRIVATE humanoid_planning)
+
+# humanoid_mpc: conventions against Pinocchio's dynamics, policy sampling, the runner.
+humanoid_add_test(test_mpc humanoid_mpc/test_mpc.cpp)
+target_link_libraries(test_mpc PRIVATE humanoid_mpc)

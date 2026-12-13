@@ -1,0 +1,148 @@
+#include "humanoid_mpc/centroidal_mpc.hpp"
+
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
+
+#include <Eigen/Geometry>
+
+#include <chrono>
+
+namespace hc::mpc {
+
+using model::Side;
+
+namespace {
+double usSince(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+}
+}  // namespace
+
+CentroidalMpc::CentroidalMpc(const model::RobotModel& robot, const Eigen::VectorXd& q_nominal, MpcSettings settings)
+    : robot_(robot), s_(settings), data_(robot.model()), q_nominal_(q_nominal) {
+  ocp_ = std::make_unique<CentroidalOcp>(robot_, s_.ocp);
+  solver_ = std::make_unique<ocp::SqpSolver>(*ocp_, qp::HpipmMode::Balance, std::max(s_.cold_start_iterations, s_.iterations),
+                                             s_.qp_iter_max, ocp::QpStrategy::ProjectEqualities);
+  // Nominal geometry: CoM relative to the base in the base frame of the nominal posture (identity base).
+  Eigen::VectorXd qn = q_nominal_;
+  qn.head<3>().setZero();
+  qn.segment<4>(3) << 0, 0, 0, 1;
+  com_minus_base_ = pinocchio::centerOfMass(robot_.model(), data_, qn);
+  const int N = s_.ocp.N;
+  xs_.assign(static_cast<std::size_t>(N + 1), Eigen::VectorXd::Zero(CentroidalOcp::kNxq));
+  us_.assign(static_cast<std::size_t>(N), Eigen::VectorXd::Zero(CentroidalOcp::kNu));
+  guess_stance_.assign(static_cast<std::size_t>(N + 1), {true, true});
+  x_.setZero(CentroidalOcp::kNxq);
+  x_ref_.setZero(CentroidalOcp::kNxq);
+}
+
+CentroidalMpc::~CentroidalMpc() = default;
+
+MpcPolicy CentroidalMpc::makePolicy() const {
+  MpcPolicy p;
+  p.allocate(s_.ocp.N, CentroidalOcp::kNxq, CentroidalOcp::kNu);
+  p.dt = s_.ocp.dt;
+  return p;
+}
+
+void CentroidalMpc::measuredState(const Eigen::VectorXd& q, const Eigen::VectorXd& v, Eigen::VectorXd& x) {
+  pinocchio::computeCentroidalMomentum(robot_.model(), data_, q, v);  // h_G about the CoM, world axes [lin; ang]
+  x.resize(CentroidalOcp::kNxq);
+  x.head<3>() = data_.hg.linear() / robot_.mass();
+  x.segment<3>(3) = data_.hg.angular() / robot_.mass();
+  x.tail(robot_.model().nq) = q;
+}
+
+// State reference of one stage: momentum from the planned CoM velocity (no angular momentum), base under
+// the planned CoM at the planned heading (nominal CoM-base offset rotated by the heading), nominal joints.
+void CentroidalMpc::stateReference(const planning::PlanSample& ps, Eigen::VectorXd& x_ref) const {
+  x_ref.setZero(CentroidalOcp::kNxq);
+  x_ref.head<3>() = ps.com_vel;
+  const Eigen::Matrix3d R = Eigen::AngleAxisd(ps.yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+  Eigen::VectorXd q = q_nominal_;
+  q.head<3>() = ps.com - R * com_minus_base_;
+  const Eigen::Quaterniond quat(R);
+  q.segment<4>(3) << quat.x(), quat.y(), quat.z(), quat.w();  // Pinocchio (x, y, z, w)
+  x_ref.tail(robot_.model().nq) = q;
+}
+
+void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
+  const int N = s_.ocp.N;
+  for (int k = 0; k <= N; ++k) {
+    const planning::PlanSample ps = plan.sample(t + k * s_.ocp.dt);
+    ocp_->setStance(k, ps.foot[0].stance, ps.foot[1].stance);
+    for (int i = 0; i < 2; ++i) {
+      const planning::FootPlan& f = ps.foot[static_cast<std::size_t>(i)];
+      ocp_->setFoothold(k, static_cast<Side>(i), f.foothold);
+      if (!f.stance) ocp_->setSwingTarget(k, static_cast<Side>(i), f.pose, f.vel);
+    }
+    stateReference(ps, x_ref_);
+    ocp_->setStateReference(k, x_ref_);
+    if (k < N) {
+      ocp_->setInputReference(k, ocp_->referenceInput(x_ref_, ps.foot[0].stance, ps.foot[1].stance));
+      // A stage whose contact mode differs from the guess's gets the reference wrenches (the guess's
+      // wrench on a newly swinging foot would violate the swing equality by its full size).
+      auto& g = guess_stance_[static_cast<std::size_t>(k)];
+      if (g[0] != ps.foot[0].stance || g[1] != ps.foot[1].stance) us_[static_cast<std::size_t>(k)].head<12>() = ocp_->inputReference(k).head<12>();
+    }
+    guess_stance_[static_cast<std::size_t>(k)] = {ps.foot[0].stance, ps.foot[1].stance};
+  }
+}
+
+MpcTickInfo CentroidalMpc::initialize(double t, const Eigen::VectorXd& q, const Eigen::VectorXd& v, const planning::GaitPlanner& plan,
+                                      MpcPolicy& out) {
+  measuredState(q, v, x_);
+  configure(t, plan);
+  for (int k = 0; k <= s_.ocp.N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
+  for (int k = 0; k < s_.ocp.N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
+  return solveAndPublish(t, s_.cold_start_iterations, out);
+}
+
+MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eigen::VectorXd& v, const planning::GaitPlanner& plan,
+                                  MpcPolicy& out) {
+  measuredState(q, v, x_);
+  configure(t, plan);
+  return solveAndPublish(t, s_.iterations, out);
+}
+
+MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& out) {
+  const auto t0 = std::chrono::steady_clock::now();
+  MpcTickInfo info;
+  ocp::SqpSettings ss;
+  ss.max_iterations = iterations;
+  ss.line_search = s_.line_search;
+  ss.qp.iter_max = s_.qp_iter_max;
+  const auto ts = std::chrono::steady_clock::now();
+  const ocp::SqpResult r = solver_->solve(x_, xs_, us_, ss);
+  info.solve_us = usSince(ts);
+  info.status = r.status;
+  info.iterations = r.iterations;
+  info.stationarity = r.residuals.stationarity;
+  info.primal = r.residuals.maxPrimal();
+  const bool usable = r.status == ocp::SqpStatus::Converged || r.status == ocp::SqpStatus::IterationLimit;
+  if (usable) info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate);
+  info.published = usable && info.gate.pass;
+  info.reason = !usable ? "solver" : info.gate.reason;
+  const int N = s_.ocp.N;
+  if (info.published) {
+    for (int k = 0; k <= N; ++k) {
+      out.xs[static_cast<std::size_t>(k)] = xs_[static_cast<std::size_t>(k)];
+      out.stance[static_cast<std::size_t>(k)] = {ocp_->stance(k, Side::Left), ocp_->stance(k, Side::Right)};
+    }
+    for (int k = 0; k < N; ++k) out.us[static_cast<std::size_t>(k)] = us_[static_cast<std::size_t>(k)];
+    out.t0 = t;
+    out.dt = s_.ocp.dt;
+    out.N = N;
+    out.valid_until = t + std::min(s_.policy_validity, N * s_.ocp.dt);
+    out.valid = true;
+    ++out.seq;
+    ocp::shiftTrajectory(xs_, us_);
+    for (int k = 0; k < N; ++k) guess_stance_[static_cast<std::size_t>(k)] = guess_stance_[static_cast<std::size_t>(k + 1)];
+  } else {  // re-seed at the measured state with the references
+    for (int k = 0; k <= N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
+    for (int k = 0; k < N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
+  }
+  info.total_us = usSince(t0);
+  return info;
+}
+
+}  // namespace hc::mpc

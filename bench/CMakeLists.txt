@@ -32,6 +32,6 @@ endif()
 if(HC_BUILD_TESTS)
   # G1 standing comparison (O1/O2/O3); interposes malloc to count allocations per tick.
   add_executable(bench_g1_standing bench_g1_standing.cpp ${CMAKE_SOURCE_DIR}/tests/support/malloc_counter.cpp)
-  target_link_libraries(bench_g1_standing PRIVATE humanoid_interface humanoid_optimization_nlp_ipm humanoid_test_support proxsuite::proxsuite humanoid_warnings)
+  target_link_libraries(bench_g1_standing PRIVATE humanoid_interface humanoid_mpc humanoid_optimization_nlp_ipm humanoid_test_support proxsuite::proxsuite humanoid_warnings)
   target_compile_definitions(bench_g1_standing PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DESCRIPTION_DIR}")
 endif()

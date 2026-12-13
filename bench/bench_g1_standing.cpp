@@ -6,6 +6,7 @@
 //                                 rejection policy, Q quiet, P pushes, T step, E parallel evaluation]
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_interface/centroidal_ocp.hpp"
+#include "humanoid_mpc/plan_gate.hpp"
 #include "humanoid_optimization/ocp/nlp_ipm_solver.hpp"
 #include "humanoid_optimization/ocp/sqp_solver.hpp"
 #include "support/dense_qp.hpp"
@@ -227,72 +228,19 @@ double jointBarrierMu(const World& w) {
 }
 
 // ---------------------------------------------------------------- the judge (physical units) ------------
-struct Gate {
-  bool pass = true;
+// The publication gate is the library's (humanoid_mpc/plan_gate: one gate for the MPC runner and this
+// benchmark). The bench keeps a string reason because it prefixes solver failures.
+struct Gate : mpc::PlanGate {
   std::string reason;
-  double cop_margin_mm = 1e9, friction_use = 0.0, cone_violation = 0.0, swing_wrench = 0.0;
-  // Stage-0 stance contact: the formulation's stabilized rows J v + kc e (sole frame, m/s and rad/s) are
-  // gated; the commanded sole velocity J v (= -kc e on a consistent plan) is a metric only (D-020 amendment).
-  double stance_res_lin = 0.0, stance_res_ang = 0.0, sole_vel_lin = 0.0, sole_vel_ang = 0.0;
-  double joint_limit_violation = 0.0, joint_vel_violation = 0.0;
-  int unloaded_stance = 0;
 };
 
-void wrenchMetrics(const mpc::CentroidalOcp& ocp, int k, const VectorXd& u, Gate& g) {
-  const double mu = ocp.settings().mu, X = ocp.settings().sole_half_x, Y = ocp.settings().sole_half_y;
-  for (int i = 0; i < 2; ++i) {
-    const Eigen::Vector3d f = u.segment<3>(6 * i), tq = u.segment<3>(6 * i + 3);
-    if (!ocp.stance(k, static_cast<Side>(i))) {
-      g.swing_wrench = std::max({g.swing_wrench, f.lpNorm<Eigen::Infinity>(), tq.lpNorm<Eigen::Infinity>()});
-      continue;
-    }
-    const Eigen::Matrix3d RA = ocp.foothold(k, static_cast<Side>(i)).rotation();  // the stage's own foothold
-    Eigen::Matrix<double, 6, 1> wl;
-    wl.head<3>() = RA.transpose() * f;
-    wl.tail<3>() = RA.transpose() * tq;
-    g.cone_violation = std::max(g.cone_violation, (ocp.cone() * wl).maxCoeff());
-    const double fz = wl(2);
-    if (fz <= 1e-9) {  // unloaded stance foot: no CoP; counted, friction ratio undefined
-      ++g.unloaded_stance;
-      continue;
-    }
-    g.friction_use = std::max(g.friction_use, wl.head<2>().norm() / (mu * fz));
-    const double copx = -wl(4) / fz, copy = wl(3) / fz;
-    g.cop_margin_mm = std::min(g.cop_margin_mm, 1e3 * std::min(X - std::abs(copx), Y - std::abs(copy)));
-  }
-}
+void wrenchMetrics(const mpc::CentroidalOcp& ocp, int k, const VectorXd& u, Gate& g) { mpc::wrenchMetrics(ocp, k, u, g); }
 
 Gate judge(const mpc::CentroidalOcp& ocp, const VectorXd& x_init, const std::vector<VectorXd>& xs,
            const std::vector<VectorXd>& us) {
   Gate g;
-  const auto& L = ocp.robot().limits();
-  for (int k = 0; k < 3; ++k) {
-    wrenchMetrics(ocp, k, us[static_cast<std::size_t>(k)], g);
-    const VectorXd qj = xs[static_cast<std::size_t>(k)].tail(23);
-    g.joint_limit_violation = std::max({g.joint_limit_violation, (L.q_min - qj).maxCoeff(), (qj - L.q_max).maxCoeff()});
-    g.joint_vel_violation =
-        std::max(g.joint_vel_violation, (us[static_cast<std::size_t>(k)].tail(23).cwiseAbs() - L.v_max).maxCoeff());
-  }
-  const auto ss = ocp.soleState(x_init, us[0]);
-  ocp::StageEvaluation e0;
-  e0.allocate(ocp.structure(0), 36, 35);
-  ocp.evaluate(0, x_init, us[0], false, e0);
-  for (int i = 0; i < 2; ++i) {
-    if (!ocp.stance(0, static_cast<Side>(i))) continue;
-    g.sole_vel_lin = std::max(g.sole_vel_lin, ss.velocity[i].head<3>().norm());
-    g.sole_vel_ang = std::max(g.sole_vel_ang, ss.velocity[i].tail<3>().norm());
-    g.stance_res_lin = std::max(g.stance_res_lin, e0.g.segment<3>(mpc::CentroidalOcp::kRowStance + 6 * i).norm());
-    g.stance_res_ang = std::max(g.stance_res_ang, e0.g.segment<3>(mpc::CentroidalOcp::kRowStance + 6 * i + 3).norm());
-  }
-  auto fail = [&](bool bad, const char* why) {
-    if (bad && g.pass) { g.pass = false; g.reason = why; }
-  };
-  fail(g.cone_violation > 1.0, "cone");
-  fail(g.friction_use > 1.0, "friction");
-  fail(g.swing_wrench > 1.0, "swing_wrench");
-  fail(g.stance_res_lin > 0.01 || g.stance_res_ang > 0.05, "stance_residual");
-  fail(g.joint_limit_violation > 1e-3, "joint_limit");
-  fail(g.joint_vel_violation > 1e-3, "joint_velocity");
+  static_cast<mpc::PlanGate&>(g) = mpc::judgePlan(ocp, x_init, xs, us);
+  g.reason = g.mpc::PlanGate::reason;
   return g;
 }
 
