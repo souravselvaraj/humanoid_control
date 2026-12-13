@@ -1124,3 +1124,42 @@ A first version declared the recovery complete as soon as the robot was in doubl
   - **40 ms stall:** dropped inputs, a 2-stage shift, no stale tick, no recovery, the walk continues.
   - **150 ms stall:** an 8-stage shift (still warm), stale ticks, one bounded recovery, standing.
 - **Lockstep runs are unchanged:** every lockstep shift is exactly one stage.
+
+## D-043 Review of 94a2b95, finding 4: contact-mode mismatch (2026-12-13)
+**Verified (94a2b95).** Each tick the controller counted mismatches between the policy's stance and the WBC contact set, and continued with the policy's references and feed-forward:
+- a wrench target of zero on a foot that had already touched down;
+- a CoM acceleration assuming support from a foot still in the air.
+
+Nothing detected the loss of an active contact (`detectTouchdown` skips active contacts).
+
+**Implemented** (MATHEMATICS §14 "Contact-mode mismatch").
+- **Bounded adaptation per mismatch type:**
+  - A (policy expects a missing contact): drop the CoM-acceleration and angular-momentum-rate feed-forward; bound 0.32 s.
+  - B (policy swing, WBC contact): no policy wrench tracked for that foot; bound 60 ms.
+  - Beyond its bound, the policy is refused (stale: planner references, then recovery).
+- **Kinematic contact-loss detection** in double support: relative sole height > 1.5 cm for two ticks. Deactivate, pull the foot back to its foothold, re-contact at the kinematic touchdown. Reported to the supervisor as a bounded recovery.
+- **Fault injection:**
+  - `injectTouchdownDelay`: the next acceptable touchdown is accepted late;
+  - `injectEarlyTouchdown`: a swing is declared touched down in the air at phase 0.7;
+  - app flags `--inject-late-touchdown`, `--inject-early-touchdown`, `--lift-foot` (an upward force on an ankle).
+- **`mpc.contact_adaptation = false`** reproduces the pre-review behaviour, for comparisons only.
+
+**Results** (`benchmark_logs/r4_contact_mismatch.txt`; ground truth, supervisor on):
+
+| fault | pre-review | with adaptation |
+|---|---|---|
+| premature touchdown in the air (walking) | stands, 8 rejected plans | detected as a lost contact (the foot stands higher than the other), re-contacted, walk continues, 2 rejected plans |
+| late touchdown 100 ms (walking) | walks on | walks on; adapted, longest mismatch 88 ms, no refusal |
+| late touchdown 250 ms | stops and stands | stops and stands (identical: stage-0 stance-row rejections, then recovery) |
+| late touchdown 400 ms | planner's late-touchdown timeout, stands | same |
+| foot lifted by 180 N for 0.15 s (standing; foot rises ~6 cm) | **falls** (stale → damping) | detected, re-contacted, supervisor nominal, stands |
+| foot lifted by 220–250 N (standing; foot rises 10–14 cm) | falls | falls |
+| foot lifted by 180 N (walking) | walks on (no loss registered) | walks on (no loss registered) |
+| foot lifted by 250 N (walking) | falls | falls |
+
+- **The 220–250 N falls are caused by the supervisor, not the controller.** Without the supervisor, every lift up to 250 N standing is survived (loss detected 40–90 ms after the force starts, re-contact after 0.3–0.4 s). With it, a joint driven beyond its limit by more than the 0.05 rad margin is a hold fault, and without double support that means Damping (D-035). Relaxing that reaction is a safety-policy change and is left to the owner.
+- **Nominal walk matrix:**
+  - all 11 runs stand; end states within 0.3 mm of D-041;
+  - mismatch episodes ≤ 22 ms, 0 refusals, 0 false contact losses.
+- **Quasi-static stepping rejects one plan per touchdown (8 of 8; noted in D-041).** Diagnosed: the touchdown makes the planner's clock jump, which changes the contact modes of the horizon's first stages. The warm start's states there still carry the swing foot's descent, and one RTI iteration leaves a stance-row residual of 1.3–1.5 cm/s. With 2 iterations (diagnostic only) there are 0 rejections and the maximum residual is 3.1e-5 m/s. The configuration stays RTI-1 (D-021): the active policy covers the rejected plan (a type-B mismatch, ≤ 22 ms).
+- **Tests** (`ContactMismatch.*`): a premature touchdown is detected and re-established; a 100 ms late touchdown is adapted within its bound; a 180 N foot lift is recovered where the pre-review controller fell.

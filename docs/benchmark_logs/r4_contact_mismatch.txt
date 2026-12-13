@@ -1,0 +1,76 @@
+# Review finding 4 (D-043): contact-mode mismatch. MuJoCo, lockstep, ground truth, supervisor on unless stated. 2026-12-13
+# _true: contact adaptation (D-043); _false: pre-review behaviour (mismatches counted only), same binary
+early_l_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0 | standing | base (0.9430 | mode nominal (latched faults 0x0 | rejected 8 | 
+early_l_true | mismatch ticks adapted 135, refused 0, longest mismatch 0.128 s | contact losses 1, re-contacts 1 | recoveries 0 | standing | base (0.9431 | mode nominal (latched faults 0x0 | rejected 2 | 
+early_r_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0 | standing | base (0.9868 | mode nominal (latched faults 0x0 | rejected 1 | 
+early_r_true | mismatch ticks adapted 71, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0 | standing | base (0.9866 | mode nominal (latched faults 0x0 | rejected 1 | 
+late_010_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0 | standing | base (0.9843 | mode nominal (latched faults 0x0 | rejected 2 | 
+late_010_true | mismatch ticks adapted 121, refused 0, longest mismatch 0.088 s | contact losses 0, re-contacts 0 | recoveries 0 | standing | base (0.9843 | mode nominal (latched faults 0x0 | rejected 2 | 
+late_025_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 1 | standing | base (0.2719 | mode nominal (latched faults 0x0 | rejected 10 | 
+late_025_true | mismatch ticks adapted 99, refused 0, longest mismatch 0.278 s | contact losses 0, re-contacts 0 | recoveries 1 | standing | base (0.2718 | mode nominal (latched faults 0x0 | rejected 10 | 
+late_040_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 1 | standing | base (0.2740 | mode nominal (latched faults 0x0 | rejected 13 | late touchdown timeout
+late_040_true | mismatch ticks adapted 99, refused 0, longest mismatch 0.458 s | contact losses 0, re-contacts 0 | recoveries 1 | standing | base (0.2725 | mode nominal (latched faults 0x0 | rejected 23 | late touchdown timeout
+lift_stand_180_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0 |  | base (-0.6699 | mode damping (latched faults 0x308 | rejected 81 | 
+lift_stand_180_true | mismatch ticks adapted 131, refused 0, longest mismatch 0.300 s | contact losses 1, re-contacts 1 | recoveries 0 | standing | base (0.0012 | mode nominal (latched faults 0x0 | rejected 5 | 
+lift_stand_220_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0 |  | base (0.1438 | mode damping (latched faults 0x318 | rejected 53 | 
+lift_stand_220_true | mismatch ticks adapted 35, refused 0, longest mismatch 0.068 s | contact losses 2, re-contacts 1 | recoveries 0 |  | base (-0.0347 | mode damping (latched faults 0x218 | rejected 43 | 
+lift_stand_250_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0 |  | base (0.1570 | mode damping (latched faults 0x318 | rejected 55 | 
+lift_stand_250_true | mismatch ticks adapted 39, refused 0, longest mismatch 0.076 s | contact losses 1, re-contacts 0 | recoveries 0 |  | base (-0.0398 | mode damping (latched faults 0x10 | rejected 49 | 
+lift_walk_180_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0 | standing | base (0.7709 | mode nominal (latched faults 0x0 | rejected 3 | 
+lift_walk_180_true | mismatch ticks adapted 60, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0 | standing | base (0.7709 | mode nominal (latched faults 0x0 | rejected 3 | 
+lift_walk_250_false | mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 1 |  | base (0.5461 | mode damping (latched faults 0x118 | rejected 42 | 
+lift_walk_250_true | mismatch ticks adapted 56, refused 0, longest mismatch 0.072 s | contact losses 1, re-contacts 1 | recoveries 1 |  | base (0.3524 | mode damping (latched faults 0x110 | rejected 30 | 
+
+## Foot lift while standing WITHOUT the supervisor (adaptation on): is the disturbance survivable?
+F 180 N: mismatch ticks adapted 131, refused 0, longest mismatch 0.300 s | contact losses 1, re-contacts 1 | recoveries 0 | standing
+F 220 N: mismatch ticks adapted 122, refused 20, longest mismatch 0.362 s | contact losses 1, re-contacts 1 | recoveries 0 | standing
+F 250 N: mismatch ticks adapted 112, refused 32, longest mismatch 0.386 s | contact losses 1, re-contacts 1 | recoveries 0 | standing
+
+## Nominal walk matrix with adaptation
+== [1] --gait stand --duration 15
+mpc: ticks 700, published 700, rejected 0 
+contacts (D-043): mismatch ticks adapted 0, refused 0, longest mismatch 0.000 s | contact losses 0, re-contacts 0 | recoveries 0
+t 15.000 s | base (0.0002, -0.0000, 0.7719), yaw 0.000 rad, base speed 0.000 m/s | planner mode stand | standing 
+== [2] --gait step --duration 30 --set gait.lip_reference=false --set gait.com_sway=1 --set gait.t_double=2.5 --set gait.t_swing=0.8 --set gait.unload_time=0.3
+mpc: ticks 1450, published 1442, rejected 8 [stance_residual_plan: 8] 
+contacts (D-043): mismatch ticks adapted 88, refused 0, longest mismatch 0.022 s | contact losses 0, re-contacts 0 | recoveries 0
+t 30.000 s | base (0.0005, -0.1123, 0.7739), yaw 0.003 rad, base speed 0.004 m/s | planner mode stepping | standing 
+== [3] --gait step --duration 20
+mpc: ticks 950, published 950, rejected 0 
+contacts (D-043): mismatch ticks adapted 116, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (0.0042, -0.0408, 0.7705), yaw 0.023 rad, base speed 0.182 m/s | planner mode stepping | standing 
+== [4] --gait walk --vx 0.1 --duration 20
+mpc: ticks 950, published 949, rejected 1 [stance_residual_plan: 1] 
+contacts (D-043): mismatch ticks adapted 125, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (1.7813, -0.0435, 0.7719), yaw 0.029 rad, base speed 0.226 m/s | planner mode stepping | standing 
+== [5] --gait walk --vx 0.2 --duration 20
+mpc: ticks 950, published 941, rejected 9 [defect: 1] [stance_residual: 7] [stance_residual_plan: 1] 
+contacts (D-043): mismatch ticks adapted 125, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (2.4291, -0.0441, 0.7720), yaw 0.036 rad, base speed 0.252 m/s | planner mode stepping | standing 
+== [6] --gait walk --vx -0.05 --duration 20
+mpc: ticks 950, published 950, rejected 0 
+contacts (D-043): mismatch ticks adapted 116, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (-0.8843, -0.0387, 0.7695), yaw 0.021 rad, base speed 0.193 m/s | planner mode stepping | standing 
+== [7] --gait walk --vy 0.05 --duration 20
+mpc: ticks 950, published 950, rejected 0 
+contacts (D-043): mismatch ticks adapted 116, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (0.0049, 0.8482, 0.7694), yaw 0.021 rad, base speed 0.245 m/s | planner mode stepping | standing 
+== [8] --gait walk --wz 0.2 --duration 20
+mpc: ticks 950, published 950, rejected 0 
+contacts (D-043): mismatch ticks adapted 116, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (0.0548, 0.0574, 0.7695), yaw -2.644 rad, base speed 0.182 m/s | planner mode stepping | standing 
+== [9] --gait walk --vx 0.1 --wz 0.15 --duration 20
+mpc: ticks 950, published 942, rejected 8 [stance_residual: 6] [stance_residual_plan: 2] 
+contacts (D-043): mismatch ticks adapted 125, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (0.2934, 1.2962, 0.7714), yaw 2.740 rad, base speed 0.219 m/s | planner mode stepping | standing 
+== [10] --gait walk --vx 0.1 --duration 16 --stop-at 10
+mpc: ticks 750, published 749, rejected 1 [stance_residual_plan: 1] 
+contacts (D-043): mismatch ticks adapted 59, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 16.000 s | base (0.8220, -0.0015, 0.7704), yaw 0.003 rad, base speed 0.000 m/s | planner mode stand | standing 
+== [11] --gait walk --vx 0.1 --duration 20 --estimator kf
+mpc: ticks 950, published 949, rejected 1 [stance_residual_plan: 1] 
+contacts (D-043): mismatch ticks adapted 125, refused 0, longest mismatch 0.020 s | contact losses 0, re-contacts 0 | recoveries 0
+t 20.000 s | base (1.7821, -0.0438, 0.7714), yaw 0.032 rad, base speed 0.225 m/s | planner mode stepping | standing 
+
+## Quasi-static stepping with 2 SQP iterations (diagnostic; the configuration keeps 1)
+mpc: ticks 1450, published 1450, rejected 0 | max plan stance rows (k >= 1) 3.1e-05 m/s (1 iteration: 8 rejections, 1.3-1.5e-02 m/s)

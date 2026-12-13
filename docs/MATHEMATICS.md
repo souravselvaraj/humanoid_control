@@ -667,3 +667,14 @@ A plan rejected on a physical criterion (defect, constraint, stance row) is cont
 4. **The gait stays stopped** until it is commanded again. A plan that becomes valid in the meantime is tracked as usual.
 
 *Before D-041:* frozen references while the planner kept stepping. A 0.3 s outage while walking made the robot fall.
+
+**Contact-mode mismatch** (review finding 4, D-043). Each tick, each foot's stance in the sampled policy is compared with the WBC contact set (no force sensing: planned contacts plus kinematic touchdown).
+- **Type A: the policy expects a contact the WBC lacks** (late touchdown, a lost contact). The policy's CoM-acceleration and angular-momentum-rate feed-forward assume that support, so they are dropped for the tick; position and velocity references are kept. Bound: the planner's late-touchdown limit plus one policy delay (`max_late` + 0.02 = 0.32 s); the planner itself stops stepping at `max_late`.
+- **Type B: the policy has a foot in swing that the WBC has in contact** (early touchdown). That foot's policy wrench (zero) is not tracked. Bound: policy_delay + two MPC periods (60 ms); within that, the next plans include the touchdown.
+- **Beyond its bound** the policy is refused and treated as stale: planner references, then the recovery (D-041).
+
+**Lost contacts (kinematic).**
+- *Detection:* in double support both soles stand on the same flat ground (D-034). A contact sole more than 1.5 cm above the other for two ticks has lifted. Relative sole heights need only the encoders and the base orientation (IMU), not the base position estimate.
+- *Reaction:* the contact is deactivated, so no force is commanded through it. The planner still has the foot in stance, so the swing task pulls it back to its foothold, and the kinematic touchdown re-activates it there.
+- *Reporting:* while re-establishing, the controller reports `recovering` (Degraded, bounded by max_recovery), so the plans it rejects meanwhile (they assume the contact) do not count as a missing-policy fault.
+- *Limits:* a lifted stance foot is not observable this way in single support; the supervisor's tilt check is the backstop. Non-flat ground breaks the criterion, as it breaks the KF's height update.

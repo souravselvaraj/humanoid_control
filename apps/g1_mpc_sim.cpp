@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
   int steps_prev = 0;
   double inject_nan = -1.0;   // fault injection: a NaN joint velocity in the sensor stream from this time [s]
   double inject_nan_for = 1e9;  // ... for this long [s] (default: permanently)
+  double late_td[3] = {-1, -1, 0}, early_td[2] = {-1, -1}, lift[4] = {-1, -1, 0, 0};  // contact fault injection (D-043)
   std::string plan_fault;       // --inject-plan-fault: non_finite | initial_state | defect | late_friction | solver
   double plan_fault_t = -1.0, plan_fault_dur = 0.0;
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
@@ -78,7 +79,19 @@ int main(int argc, char** argv) {
     else if (a == "--no-safety") use_safety = false;
     else if (a == "--inject-nan") inject_nan = std::stod(next());
     else if (a == "--inject-nan-for") inject_nan_for = std::stod(next());
-    else if (a == "--inject-plan-fault") {  // KIND T DURATION: corrupt every MPC plan in [T, T + DURATION) (D-041)
+    else if (a == "--inject-late-touchdown") {  // SIDE T DELAY: the next touchdown of SIDE (0 left, 1 right) after T is accepted DELAY late
+      late_td[0] = std::stod(next());
+      late_td[1] = std::stod(next());
+      late_td[2] = std::stod(next());
+    } else if (a == "--inject-early-touchdown") {  // SIDE T: the next swing of SIDE after T is declared down at phase 0.7
+      early_td[0] = std::stod(next());
+      early_td[1] = std::stod(next());
+    } else if (a == "--lift-foot") {  // SIDE T DURATION FZ: upward force FZ [N] on the ankle_roll body (contact loss)
+      lift[0] = std::stod(next());
+      lift[1] = std::stod(next());
+      lift[2] = std::stod(next());
+      lift[3] = std::stod(next());
+    } else if (a == "--inject-plan-fault") {  // KIND T DURATION: corrupt every MPC plan in [T, T + DURATION) (D-041)
       plan_fault = next();
       plan_fault_t = std::stod(next());
       plan_fault_dur = std::stod(next());
@@ -240,6 +253,13 @@ int main(int argc, char** argv) {
     Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
     if (push[0] >= 0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
     simulator.setExternalWrench("pelvis", w);
+    if (lift[0] >= 0) {
+      Eigen::Matrix<double, 6, 1> wl = Eigen::Matrix<double, 6, 1>::Zero();
+      if (t >= lift[1] && t < lift[1] + lift[2]) wl(2) = lift[3];
+      simulator.setExternalWrench(lift[0] == 0 ? "left_ankle_roll_link" : "right_ankle_roll_link", wl);
+    }
+    if (late_td[0] >= 0 && tick == std::lround(late_td[1] / dt)) ctl.injectTouchdownDelay(static_cast<int>(late_td[0]), late_td[2]);
+    if (early_td[0] >= 0 && tick == std::lround(early_td[1] / dt)) ctl.injectEarlyTouchdown(static_cast<int>(early_td[0]));
     const auto gt = simulator.groundTruth();
     obs = simulator.observe();
     if (inject_nan >= 0.0 && t >= inject_nan && t < inject_nan + inject_nan_for) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();
@@ -340,6 +360,9 @@ int main(int argc, char** argv) {
               "hbar ang %.1e m^2/s, base pos %.1e m, ori %.1e rad, joints %.1e rad | max plan stance rows (k >= 1) %.1e m/s\n",
               gate_us.pct(0.5), gate_us.pct(0.99), gate_us.max(), worst_gate[0], worst_gate[1], worst_gate[2], worst_gate[3], worst_gate[4],
               worst_gate[5], worst_gate[6]);
+  std::printf("contacts (D-043): mismatch ticks adapted %ld, refused %ld, longest mismatch %.3f s | contact losses %ld, re-contacts %ld | "
+              "recoveries %ld\n", s.mismatch_ticks_adapted, s.mismatch_refusals, s.max_mismatch_time, s.contact_losses, s.recontacts,
+              s.recoveries);
   std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
               "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
               s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);

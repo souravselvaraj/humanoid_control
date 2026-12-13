@@ -504,3 +504,110 @@ TEST(MpcWbcClosedLoop, ARecoveryThatCannotFinishWithinItsBoundIsEscalatedBySuper
   EXPECT_TRUE(r.mode == safety::Mode::Fallback || r.mode == safety::Mode::Damping);
   EXPECT_NEAR(r.transition, 5.1 + 0.04 + 0.2, 0.03);
 }
+
+// ---- Contact-mode mismatch (review finding 4, D-043) ------------------------------------------------------------
+// MPC + WBC on ground truth through the operational loop (supervisor on), with contact faults injected: a premature
+// touchdown (declared in the air), a late touchdown (detected 100 ms late), an unexpected contact loss (a stance foot
+// lifted by an external force while standing). Every mismatch is handled within its bound, the robot does not fall.
+namespace {
+struct ContactRun {
+  bool fell = false;
+  controllers::MpcWbcStatus st;
+  safety::Mode mode = safety::Mode::Nominal;
+  std::uint32_t latched = 0;
+  double x_end = 0.0;
+};
+template <class Inject>
+ContactRun contactRun(planning::GaitMode gait, double duration, bool adaptation, Inject inject) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd qn = q0;
+  q0(2) += 0.001;
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  cfg.set("mpc.contact_adaptation", adaptation ? "true" : "false");
+  controllers::MpcWbcController ctl(robot, cfg, qn);
+  ctl.own_fallback = false;
+  ctl.setGait(gait, gait == planning::GaitMode::Walk ? 0.1 : 0.0, 0.0, 0.0);
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, nullptr, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+  common::RobotState st;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  ContactRun r;
+  const long n = std::lround(duration / 0.002);
+  for (long tick = 0; tick < n; ++tick) {
+    const double t = 0.002 * static_cast<double>(tick);
+    inject(t, ctl, sim);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
+    loop.tick(t, g.t, sim.observe(), &st, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    if (sim.groundTruth().q(2) < 0.5) {
+      r.fell = true;
+      break;
+    }
+  }
+  r.st = ctl.status();
+  r.mode = sup.status().mode;
+  r.latched = sup.status().latched;
+  r.x_end = sim.groundTruth().q(0);
+  std::printf("  [contact] fell %d, adapted %ld, refused %ld, longest mismatch %.3f s, losses %ld, re-contacts %ld, recoveries %ld, steps %d, "
+              "x %.3f m, supervisor %s (0x%x)\n", r.fell, r.st.mismatch_ticks_adapted, r.st.mismatch_refusals, r.st.max_mismatch_time,
+              r.st.contact_losses, r.st.recontacts, r.st.recoveries, r.st.steps, r.x_end, safety::toString(r.mode), r.latched);
+  return r;
+}
+}  // namespace
+
+TEST(ContactMismatch, PrematureTouchdownInTheAirIsDetectedAsLostAndReestablished) {
+  const ContactRun r = contactRun(planning::GaitMode::Walk, 9.0, true, [](double t, controllers::MpcWbcController& c, sim::Simulator&) {
+    if (std::abs(t - 4.0) < 1e-6) c.injectEarlyTouchdown(0);
+  });
+  EXPECT_FALSE(r.fell);
+  EXPECT_EQ(r.st.contact_losses, 1);  // the foot declared down in the air stands higher than the other: lifted
+  EXPECT_EQ(r.st.recontacts, 1);
+  EXPECT_EQ(r.st.recoveries, 0);
+  EXPECT_EQ(r.mode, safety::Mode::Nominal);
+  EXPECT_GE(r.st.steps, 6);  // the walk continues
+}
+
+TEST(ContactMismatch, LateTouchdownWithinTheBoundIsAdaptedAndTheWalkContinues) {
+  const ContactRun r = contactRun(planning::GaitMode::Walk, 9.0, true, [](double t, controllers::MpcWbcController& c, sim::Simulator&) {
+    if (std::abs(t - 4.0) < 1e-6) c.injectTouchdownDelay(0, 0.10);
+  });
+  EXPECT_FALSE(r.fell);
+  EXPECT_GT(r.st.max_mismatch_time, 0.08);   // the policy expected the contact the WBC did not have ...
+  EXPECT_LE(r.st.max_mismatch_time, 0.32);   // ... within the type-A bound
+  EXPECT_EQ(r.st.mismatch_refusals, 0);
+  EXPECT_EQ(r.st.recoveries, 0);
+  EXPECT_EQ(r.mode, safety::Mode::Nominal);
+  EXPECT_GE(r.st.steps, 6);
+}
+
+TEST(ContactMismatch, UnexpectedContactLossIsRecoveredWhereThePreReviewControllerFell) {
+  auto lift = [](double t, controllers::MpcWbcController&, sim::Simulator& s) {
+    Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
+    if (t >= 3.0 && t < 3.15) w(2) = 180.0;  // [N] upward on the left ankle: the foot lifts ~6 cm
+    s.setExternalWrench("left_ankle_roll_link", w);
+  };
+  const ContactRun on = contactRun(planning::GaitMode::Stand, 6.0, true, lift);
+  EXPECT_FALSE(on.fell);
+  EXPECT_EQ(on.st.contact_losses, 1);
+  EXPECT_EQ(on.st.recontacts, 1);
+  EXPECT_EQ(on.mode, safety::Mode::Nominal);  // reported as a bounded recovery, not a stale policy
+  const ContactRun off = contactRun(planning::GaitMode::Stand, 6.0, false, lift);  // pre-review: counting only
+  EXPECT_TRUE(off.fell || off.mode == safety::Mode::Damping);
+}

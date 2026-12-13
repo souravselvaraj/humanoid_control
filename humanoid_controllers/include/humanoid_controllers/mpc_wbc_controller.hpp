@@ -55,6 +55,19 @@ struct MpcWbcStatus {
   // WBC tracks the planner's own dynamically consistent references instead of frozen policy references. It is
   // bounded: `recovering` is reported to the safety supervisor, which escalates if it lasts longer than
   // max_recovery; once the robot stands, a still missing policy is reported as stale (supervisor joint hold).
+  // Contact-mode mismatch between the active policy (its stance at t) and the WBC contact set (D-043):
+  //   A: the policy expects a contact the WBC does not have (late touchdown, a lost contact): the policy's CoM
+  //      acceleration and angular-momentum-rate feed-forward (which assume that support) are dropped;
+  //      bounded by the planner's late-touchdown limit plus one policy delay;
+  //   B: the policy has a foot in swing that the WBC has in contact (early touchdown): that foot's policy wrench
+  //      (zero) is not tracked; bounded by policy_delay + two MPC periods (new plans include the touchdown).
+  // Beyond its bound the policy is refused (treated as stale: planner references, then the recovery).
+  long mismatch_ticks_adapted = 0;     // ticks with a mismatch handled by adaptation
+  long mismatch_refusals = 0;          // ticks the policy was refused for a mismatch beyond its bound
+  double max_mismatch_time = 0.0;      // [s] longest mismatch episode
+  long contact_losses = 0;             // stance contacts the kinematics showed lifted (deactivated, D-043)
+  long recontacts = 0;                 // lost contacts re-established at their footholds
+  bool contact_recovering = false;     // a lost contact is being re-established (reported as recovering: bounded)
   bool stale = false;                  // this tick ran without a covering policy (after the first one)
   bool recovering = false;             // a recovery is in progress (stale, stepping not yet finished)
   long recoveries = 0;                 // recoveries started
@@ -97,6 +110,19 @@ class MpcWbcController {
   void setScheduler(MpcScheduler s);
   // Fault injection (realtime scheduler): the worker sleeps this long before its next solve (M8 tests).
   void injectWorkerStall(double seconds) { stall_s_.store(seconds, std::memory_order_release); }
+  // Fault injection (D-043): the next kinematic touchdown of `side` is accepted `seconds` after it is first detected
+  // (a late detection: the foot is on the ground, the WBC keeps it swinging); or the next swing of `side` is declared
+  // touched down as soon as the planner accepts touchdowns (phase >= touchdown_window), wherever the foot is (a
+  // premature detection: early touchdown in the air).
+  void injectTouchdownDelay(int side, double seconds) {
+    td_delay_s_[static_cast<std::size_t>(side)] = seconds;
+    td_delay_until_[static_cast<std::size_t>(side)] = 0.0;
+  }
+  void injectEarlyTouchdown(int side) { early_td_[static_cast<std::size_t>(side)] = true; }
+  bool contact_adaptation = true;        // false: the pre-review behaviour (mismatches counted only; comparisons)
+  double mismatch_bound_contact = 0.32;  // [s] type A bound (max_late + policy_delay; set from the config)
+  double mismatch_bound_swing = 0.06;    // [s] type B bound (policy_delay + 2 MPC periods)
+  double contact_loss_height = 0.015;    // [m] a contact foot this much above the other (double support): lifted
   // Fault injection: the next `ticks` MPC plans are corrupted before the gate (mpc::PlanFault; D-041). Lockstep:
   // applied directly; realtime: handed to the worker, which owns the MPC.
   void injectPlanFault(mpc::PlanFault f, int ticks);
@@ -173,6 +199,15 @@ class MpcWbcController {
   double mpc_start_ = 1.0, mpc_period_ = 0.02, policy_delay_ = 0.02, next_mpc_ = 0.0, unload_time_ = 0.1;
   double recovery_start_ = 0.0;
   double stale_since_ = -1.0;  // [s] start of the current stale streak (< 0: none)
+  std::array<double, 2> mismatch_since_{{-1.0, -1.0}};
+  std::array<bool, 2> contact_lost_{{false, false}};
+  std::array<int, 2> lift_ticks_{{0, 0}};
+  std::array<double, 2> td_delay_s_{{0.0, 0.0}}, td_delay_until_{{0.0, 0.0}};  // injected touchdown-detection delay
+  std::array<bool, 2> early_td_{{false, false}};
+  void contactLossAndRecontact(double t, const std::array<bool, 2>& touch, const std::array<pinocchio::SE3, 2>& soles);
+  bool policyMismatch(double t);  // false: the policy is refused (mismatch beyond its bound)
+  bool adapt_feedforward_ = false;
+  double now_ = 0.0;
   void recoveryReferences(double t);
   bool mpc_started_ = false, anchors_settled_ = false;
   planning::GaitMode gait_mode_ = planning::GaitMode::Stand;
@@ -186,6 +221,7 @@ class MpcWbcController {
   std::array<wbc::FramePositionTask*, 2> swing_pos_{{nullptr, nullptr}};
   std::array<wbc::FrameOrientationTask*, 2> swing_ori_{{nullptr, nullptr}};
   std::array<wbc::WrenchTask*, 2> wrench_{{nullptr, nullptr}}, unload_{{nullptr, nullptr}};
+  std::array<Eigen::VectorXd, 2> wrench_weight_;  // configured weights (D-043: zeroed during a type-B mismatch)
   std::vector<int> arm_joints_;
   // Standing references (initial state) and failure handling
   Eigen::Vector3d com0_ = Eigen::Vector3d::Zero();

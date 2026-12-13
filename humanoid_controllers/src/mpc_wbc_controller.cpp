@@ -126,6 +126,7 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
     setup(*w, "wrench");
     w->active = false;
     wrench_[static_cast<std::size_t>(i)] = &dynamic_cast<wbc::WrenchTask&>(wbc_->addTask(std::move(w)));
+    wrench_weight_[static_cast<std::size_t>(i)] = wrench_[static_cast<std::size_t>(i)]->weight;
     auto u = std::make_unique<wbc::WrenchTask>(std::string(sides[i]) + "_unload", i, 6);
     setup(*u, "unload");
     u->active = false;
@@ -166,6 +167,9 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   if (policy_delay_ < 0.0 || policy_delay_ > (kPendingSlots - 2) * mpc_period_ + 1e-12)
     throw std::invalid_argument("mpc.policy_delay must be in [0, 2 mpc.dt] (pending-policy ring)");
   if (mpc_start_ < settle_time) throw std::invalid_argument("mpc.start_time must be after the anchor settling (0.5 s)");
+  mismatch_bound_contact = c.getDouble("gait.max_late") + policy_delay_;
+  contact_adaptation = c.getBool("mpc.contact_adaptation", true);
+  mismatch_bound_swing = policy_delay_ + 2.0 * mpc_period_;
 }
 
 MpcWbcController::~MpcWbcController() {
@@ -322,6 +326,29 @@ void MpcWbcController::detectTouchdown(const common::RobotState& state, std::arr
     const double h = soles[static_cast<std::size_t>(i)].translation().z() - ground;
     touch_ticks_[static_cast<std::size_t>(i)] = h <= 0.0015 ? touch_ticks_[static_cast<std::size_t>(i)] + 1 : 0;
     touch[static_cast<std::size_t>(i)] = touch_ticks_[static_cast<std::size_t>(i)] >= 2;
+    // Fault injection (D-043).
+    // Delayed detection: the first detected touchdown of the foot arms the delay; detections are suppressed until
+    // it has elapsed (the foot meanwhile stands on the ground while the WBC keeps it swinging).
+    auto& delay = td_delay_s_[static_cast<std::size_t>(i)];
+    auto& until = td_delay_until_[static_cast<std::size_t>(i)];
+    // (Only a touchdown the planner would accept counts: right after lift-off the sole is still near the ground.)
+    const bool acceptable = !planner_.stance(i) && planner_.sample(now_).foot[static_cast<std::size_t>(i)].phase >= planner_.settings().touchdown_window;
+    if (delay > 0.0 && touch[static_cast<std::size_t>(i)] && (until > 0.0 || acceptable)) {
+      if (until <= 0.0) until = now_ + delay;
+      if (now_ < until) {
+        touch[static_cast<std::size_t>(i)] = false;
+      } else {
+        delay = 0.0;
+        until = 0.0;
+      }
+    }
+    if (early_td_[static_cast<std::size_t>(i)] && !planner_.stance(i)) {
+      const planning::PlanSample ps = planner_.sample(now_);
+      if (ps.foot[static_cast<std::size_t>(i)].phase >= planner_.settings().touchdown_window) {
+        touch[static_cast<std::size_t>(i)] = true;
+        early_td_[static_cast<std::size_t>(i)] = false;
+      }
+    }
   }
 }
 
@@ -370,7 +397,83 @@ void MpcWbcController::setSwingReferences(double t) {
     unload_[ii]->active = unloading;
     unload_[ii]->lambda_ref.setZero();
     wrench_[ii]->active = c && !unloading && st_.policy_ok && !shadow && use_policy_feedforward;
+    // D-043 type B mismatch (the policy has this contact foot in swing): its policy wrench (zero) is not tracked.
+    // Zero weight, not deactivation: the WBC's level dimensions stay the same (no re-sizing, no allocation).
+    const bool track = !contact_adaptation || !st_.policy_ok || st_.sample.stance[ii];
+    if (track) wrench_[ii]->weight = wrench_weight_[ii];
+    else wrench_[ii]->weight.setZero();
   }
+}
+
+// Lost stance contacts (D-043), from kinematics only (no force sensing): in double support both soles stand on the
+// same flat ground (D-034), so a contact sole more than contact_loss_height above the other one (two ticks) has
+// lifted. Relative heights need only the joint encoders and the base orientation, not the base position estimate.
+// The contact is deactivated (no force is commanded through it); the planner still has the foot in stance, so the
+// swing task pulls it back to its foothold, and its kinematic touchdown re-activates it there. In single support a
+// lifted stance foot is not observable this way (the supervisor's tilt check is the backstop; stated limit).
+void MpcWbcController::contactLossAndRecontact(double t, const std::array<bool, 2>& touch, const std::array<pinocchio::SE3, 2>& soles) {
+  (void)t;
+  for (int i = 0; i < 2; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    if (contact_lost_[ii]) {
+      if (touch[ii]) {  // back on the ground (detectTouchdown's criterion)
+        wbc_->setContactActive(i, true, planner_.foothold(i));
+        contact_lost_[ii] = false;
+        ++st_.recontacts;
+      }
+    } else if (contact_adaptation && wbc_->contactActive(i) && wbc_->contactActive(1 - i)) {
+      const double dz = soles[ii].translation().z() - soles[1 - ii].translation().z();
+      lift_ticks_[ii] = dz > contact_loss_height ? lift_ticks_[ii] + 1 : 0;
+      if (lift_ticks_[ii] >= 2) {
+        wbc_->setContactActive(i, false);
+        contact_lost_[ii] = true;
+        lift_ticks_[ii] = 0;
+        ++st_.contact_losses;
+      }
+    } else {
+      lift_ticks_[ii] = 0;
+    }
+    const bool c = wbc_->contactActive(i);
+    st_.contact[ii] = c;
+    swing_pos_[ii]->active = !c;
+    swing_ori_[ii]->active = !c;
+  }
+  // While a lost contact is re-established, plans that assume it are rejected and the policy goes stale: that is
+  // part of this bounded recovery (reported as recovering, bounded by the supervisor's max_recovery), not a
+  // missing-policy fault.
+  st_.contact_recovering = contact_lost_[0] || contact_lost_[1];
+}
+
+// Contact-mode mismatch of the sampled policy against the WBC contact set (D-043). Returns false if a mismatch
+// exceeded its bound (the policy is refused); otherwise adapts the references of this tick.
+bool MpcWbcController::policyMismatch(double t) {
+  bool expects_missing_contact = false, refuse = false;
+  for (int i = 0; i < 2; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    const bool planned = st_.sample.stance[ii], actual = wbc_->contactActive(i);
+    if (planned == actual) {
+      if (mismatch_since_[ii] >= 0.0) st_.max_mismatch_time = std::max(st_.max_mismatch_time, t - mismatch_since_[ii]);
+      mismatch_since_[ii] = -1.0;
+      continue;
+    }
+    if (mismatch_since_[ii] < 0.0) mismatch_since_[ii] = t;
+    const double age = t - mismatch_since_[ii];
+    st_.max_mismatch_time = std::max(st_.max_mismatch_time, age);
+    if (planned) expects_missing_contact = true;
+    if (age > (planned ? mismatch_bound_contact : mismatch_bound_swing) + 1e-9) refuse = true;
+  }
+  if (refuse) {
+    ++st_.mismatch_refusals;
+    return false;
+  }
+  if (mismatch_since_[0] >= 0.0 || mismatch_since_[1] >= 0.0) {
+    ++st_.mismatch_ticks;
+    ++st_.mismatch_ticks_adapted;
+    // Type A: the feed-forward assumes support that is not there (dropped after the references are set).
+    // Type B (a contact foot the policy has in swing): setSwingReferences tracks no policy wrench for it.
+    adapt_feedforward_ = expects_missing_contact;
+  }
+  return true;
 }
 
 // Recovery references (D-041): the planner's own plan (LIP CoM with its velocity and acceleration, heading),
@@ -395,6 +498,14 @@ void MpcWbcController::recoveryReferences(double t) {
 
 void MpcWbcController::setPolicyReferences(double t) {
   st_.policy_ok = sampler_.sample(active_, t, st_.sample);
+  adapt_feedforward_ = false;
+  if (st_.policy_ok && !shadow && contact_adaptation && !policyMismatch(t)) st_.policy_ok = false;  // refused: stale (D-043)
+  if (st_.policy_ok && !contact_adaptation)  // pre-review: count only
+    for (int i = 0; i < 2; ++i)
+      if (st_.sample.stance[static_cast<std::size_t>(i)] != wbc_->contactActive(i)) {
+        ++st_.mismatch_ticks;
+        break;
+      }
   st_.stale = !st_.policy_ok && active_.seq > 0;
   if (st_.policy_ok && st_.recovering) st_.recovering = false;  // a valid plan again (the gait stays stopped)
   if (st_.stale && stale_since_ < 0.0) stale_since_ = t;
@@ -443,12 +554,14 @@ void MpcWbcController::setPolicyReferences(double t) {
   }
   const mpc::PolicySample& s = st_.sample;
   st_.policy_age = t - active_.t0;
-  for (int i = 0; i < 2; ++i)
-    if (s.stance[static_cast<std::size_t>(i)] != wbc_->contactActive(i)) {
-      ++st_.mismatch_ticks;
-      break;
-    }
-  if (shadow) return;
+  if (shadow) {
+    for (int i = 0; i < 2; ++i)
+      if (s.stance[static_cast<std::size_t>(i)] != wbc_->contactActive(i)) {
+        ++st_.mismatch_ticks;
+        break;
+      }
+    return;
+  }
   if (use_policy_references) {
     com_->c_ref = s.com;
     com_->dc_ref = s.com_vel;
@@ -465,6 +578,10 @@ void MpcWbcController::setPolicyReferences(double t) {
   // The arm task keeps the nominal arm posture (set in initialize()): arms used as reaction masses struck
   // the torso (D-031/D-032); the MPC is told so through its arm posture tolerance.
   for (int i = 0; i < 2; ++i) wrench_[static_cast<std::size_t>(i)]->lambda_ref = s.wrench[static_cast<std::size_t>(i)];
+  if (adapt_feedforward_) {  // D-043 type A mismatch
+    com_->ddc_ref.setZero();
+    am_->hdot_ref.setZero();
+  }
 }
 
 const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotState& state, common::MotorCommand& cmd) {
@@ -512,6 +629,7 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
 
 // Everything before the WBC solve of one tick (settling, MPC start and schedule, gait events, references).
 void MpcWbcController::tickReferences(double t, const common::RobotState& state) {
+  now_ = t;
   // Settle: re-anchor the stance feet on their settled, loaded poses (D-030).
   if (!anchors_settled_ && t >= settle_time) {
     pinocchio::framesForwardKinematics(robot_.model(), fk_, state.q);
@@ -553,6 +671,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     std::array<pinocchio::SE3, 2> soles;
     detectTouchdown(state, touch, soles);
     applyGaitEvents(planner_.update(t, touch, soles));
+    contactLossAndRecontact(t, touch, soles);
     if (scheduler_ == MpcScheduler::Realtime) collectWorkerOutput(t);
     if (t >= next_mpc_ - 1e-9) {
       if (scheduler_ == MpcScheduler::Realtime) {  // hand this tick's state and plan to the worker

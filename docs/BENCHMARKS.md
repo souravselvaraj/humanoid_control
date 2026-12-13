@@ -1141,3 +1141,11 @@ Full data: `benchmark_logs/r2_mpc_gate.txt`.
 
 - **Dropped-input accounting is exact:** a 30 s realtime walk had 1449 outputs + 1 dropped = 1450 requests (before: double-counted).
 - **Lockstep walk:** identical to the D-041 results.
+
+### Finding 4: contact-mode mismatch (D-043)
+Full data: `benchmark_logs/r4_contact_mismatch.txt`.
+- **180 N foot lift while standing:** the pre-review controller falls; with adaptation the loss is detected, the foot re-contacted, and the supervisor stays nominal.
+- **Premature touchdown in the air:** caught as a lost contact, re-contacted, the walk continues.
+- **Late touchdowns of 100, 250 and 400 ms:** same outcomes as before (walk on; stand; stand).
+- **Lifts of 220–250 N:** fall in both versions, through the supervisor's joint-limit reaction. Without the supervisor they are survived.
+- **Nominal matrix:** 11 runs stand, mismatch ≤ 22 ms, end states within 0.3 mm.
