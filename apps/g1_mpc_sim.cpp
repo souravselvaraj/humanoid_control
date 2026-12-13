@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
   if (csv)
     std::fprintf(csv, "t,phase,ok,fallback,policy_ok,policy_age,stance_pl_l,stance_pl_r,contact_l,contact_r,com_ref_x,com_ref_y,com_ref_z,"
                       "com_x,com_y,com_z,ori_err,mpc_fz_l,mpc_fz_r,wbc_fz_l,wbc_fz_r,gt_fz_l,gt_fz_r,swing_ref_l_z,swing_ref_r_z,sole_l_z,"
-                      "sole_r_z,mpc_ticked,mpc_published,mpc_reason,mpc_us,wbc_us,tau_ratio,other_contacts,steps\n");
+                      "sole_r_z,mpc_ticked,mpc_published,mpc_reason,mpc_us,wbc_us,tau_ratio,other_contacts,steps,cop_margin_mm,friction_use,mpc_copx_l,mpc_copy_l,mpc_copx_r,mpc_copy_r\n");
 
   const double dt = 0.002;
   const double mg = robot.mass() * 9.81;
@@ -244,13 +244,19 @@ int main(int argc, char** argv) {
     }
     steps_prev = s.steps;
     if (csv)
-      std::fprintf(csv, "%.4f,%s,%d,%d,%d,%.4f,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%d,%d,%s,%.0f,%.0f,%.3f,%d,%d\n",
+      std::fprintf(csv, "%.4f,%s,%d,%d,%d,%.4f,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%d,%d,%s,%.0f,%.0f,%.3f,%d,%d,%.1f,%.3f,%.4f,%.4f,%.4f,%.4f\n",
                    t, s.phase, out.ok, s.fallback, s.policy_ok, s.policy_age, s.sample.stance[0], s.sample.stance[1], s.contact[0], s.contact[1],
                    s.com_ref.x(), s.com_ref.y(), s.com_ref.z(), s.com.x(), s.com.y(), s.com.z(), s.orientation_error, s.sample.wrench[0](2),
                    s.sample.wrench[1](2), out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), s.swing_ref[0].z(),
                    s.swing_ref[1].z(), s.sole[0].z(), s.sole[1].z(), s.mpc_ticked, s.mpc_ticked && s.mpc_info.published,
                    s.mpc_ticked ? (s.mpc_info.published ? "-" : s.mpc_info.reason) : "", s.mpc_ticked ? s.mpc_info.total_us : 0.0, out.total_us, tr,
-                   gt.other_contacts, s.steps);
+                   gt.other_contacts, s.steps, s.mpc_ticked ? s.mpc_info.gate.cop_margin_mm : 0.0,
+                   s.mpc_ticked ? s.mpc_info.gate.friction_use : 0.0,
+                   // planned CoP of each foot in world axes relative to its sole point (flat feet): (-tau_y, tau_x) / f_z
+                   s.sample.wrench[0](2) > 1.0 ? -s.sample.wrench[0](4) / s.sample.wrench[0](2) : 0.0,
+                   s.sample.wrench[0](2) > 1.0 ? s.sample.wrench[0](3) / s.sample.wrench[0](2) : 0.0,
+                   s.sample.wrench[1](2) > 1.0 ? -s.sample.wrench[1](4) / s.sample.wrench[1](2) : 0.0,
+                   s.sample.wrench[1](2) > 1.0 ? s.sample.wrench[1](3) / s.sample.wrench[1](2) : 0.0);
     if (use_safety) {  // last stage before the motors (PLAN §9)
       safety::ControllerHealth health;
       health.ok = out.ok && !(inject_fail >= 0.0 && t >= inject_fail);

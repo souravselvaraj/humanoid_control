@@ -1,143 +1,143 @@
 # M5/M9: MPC + WBC matrix on the KF estimate, sensor noise 0
 == --gait stand --duration 15 --estimator kf
-mpc: ticks 700, published 700, rejected 0 | cold start 18.2 ms | per tick median 7.38 ms, P99 8.65, max 9.14 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 0.12 % | MPC vs WBC left f_z (double support) max 0.4 N | published stage-0 stance residual max 4.15e-07 m/s
+mpc: ticks 700, published 700, rejected 0 | cold start 18.6 ms | per tick median 7.25 ms, P99 7.96, max 8.52 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 0.10 % | MPC vs WBC left f_z (double support) max 0.4 N | published stage-0 stance residual max 3.75e-07 m/s
 estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.000), RMS 0.006 m/s | orientation max 0.0001 rad | angular velocity max 0.010 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 170 us, P99 287, max 546 | max |tau|/effort 0.10
+wbc: failures 0, fallback ticks 0 | latency median 167 us, P99 274, max 578 | max |tau|/effort 0.10 | max feed-forward torque rate 173 N m/s
 tracking (after settle): max CoM error 0.0003 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
-t 15.000 s | base (0.0031, -0.0000, 0.7717), yaw 0.000 rad, base speed 0.000 m/s | planner mode stand | standing | wall 7.5 s
+t 15.000 s | base (0.0031, -0.0000, 0.7717), yaw 0.000 rad, base speed 0.000 m/s | planner mode stand | standing | wall 7.4 s
 == --gait step --duration 30 --set gait.lip_reference=false --set gait.com_sway=1 --set gait.t_double=2.5 --set gait.t_swing=0.8 --set gait.unload_time=0.3 --estimator kf
-mpc: ticks 1450, published 1450, rejected 0 | cold start 25.3 ms | per tick median 9.01 ms, P99 11.36, max 19.15 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 85 | MPC sum f_z vs m g max 30.14 % | MPC vs WBC left f_z (double support) max 128.5 N | published stage-0 stance residual max 5.91e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.061), RMS 0.006 m/s | orientation max 0.0010 rad | angular velocity max 0.034 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 237 us, P99 367, max 2674 | max |tau|/effort 0.42
-tracking (after settle): max CoM error 0.0023 m, max pelvis orientation error 0.020 rad | steps 8 | non-foot contact ticks 0
-t 30.000 s | base (-0.0008, -0.1120, 0.7743), yaw 0.001 rad, base speed 0.008 m/s | planner mode stepping | standing | wall 18.6 s
+mpc: ticks 1450, published 1450, rejected 0 | cold start 31.9 ms | per tick median 8.94 ms, P99 10.62, max 11.91 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 85 | MPC sum f_z vs m g max 28.49 % | MPC vs WBC left f_z (double support) max 70.0 N | published stage-0 stance residual max 1.76e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.059), RMS 0.006 m/s | orientation max 0.0003 rad | angular velocity max 0.033 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 220 us, P99 354, max 550 | max |tau|/effort 0.33 | max feed-forward torque rate 11000 N m/s
+tracking (after settle): max CoM error 0.0017 m, max pelvis orientation error 0.015 rad | steps 8 | non-foot contact ticks 0
+t 30.000 s | base (0.0031, -0.1124, 0.7734), yaw 0.001 rad, base speed 0.005 m/s | planner mode stepping | standing | wall 18.1 s
 == --gait step --duration 20 --estimator kf
-mpc: ticks 950, published 950, rejected 0 | cold start 28.8 ms | per tick median 7.33 ms, P99 9.83, max 10.96 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 142 | MPC sum f_z vs m g max 38.22 % | MPC vs WBC left f_z (double support) max 154.4 N | published stage-0 stance residual max 3.69e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0032 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.104), RMS 0.010 m/s | orientation max 0.0005 rad | angular velocity max 0.057 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 220 us, P99 349, max 533 | max |tau|/effort 0.48
-tracking (after settle): max CoM error 0.0026 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (-0.0006, -0.0406, 0.7707), yaw 0.026 rad, base speed 0.184 m/s | planner mode stepping | standing | wall 10.6 s
+mpc: ticks 950, published 950, rejected 0 | cold start 43.4 ms | per tick median 8.64 ms, P99 10.48, max 11.56 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 31.18 % | MPC vs WBC left f_z (double support) max 65.6 N | published stage-0 stance residual max 2.37e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0032 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.073), RMS 0.009 m/s | orientation max 0.0004 rad | angular velocity max 0.053 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 222 us, P99 359, max 576 | max |tau|/effort 0.46 | max feed-forward torque rate 15198 N m/s
+tracking (after settle): max CoM error 0.0020 m, max pelvis orientation error 0.019 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0028, -0.0417, 0.7696), yaw 0.024 rad, base speed 0.179 m/s | planner mode stepping | standing | wall 11.9 s
 == --gait walk --vx 0.1 --duration 20 --estimator kf
-mpc: ticks 950, published 950, rejected 0 | cold start 28.5 ms | per tick median 7.42 ms, P99 9.78, max 10.38 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 33.08 % | MPC vs WBC left f_z (double support) max 107.4 N | published stage-0 stance residual max 5.17e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.077), RMS 0.010 m/s | orientation max 0.0006 rad | angular velocity max 0.071 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 220 us, P99 351, max 517 | max |tau|/effort 0.54
-tracking (after settle): max CoM error 0.0025 m, max pelvis orientation error 0.022 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (1.7783, -0.0475, 0.7686), yaw 0.020 rad, base speed 0.215 m/s | planner mode stepping | standing | wall 10.6 s
+mpc: ticks 950, published 950, rejected 0 | cold start 39.9 ms | per tick median 8.70 ms, P99 10.60, max 11.55 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 35.59 % | MPC vs WBC left f_z (double support) max 89.8 N | published stage-0 stance residual max 5.19e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.074), RMS 0.009 m/s | orientation max 0.0008 rad | angular velocity max 0.091 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 218 us, P99 367, max 729 | max |tau|/effort 0.45 | max feed-forward torque rate 18830 N m/s
+tracking (after settle): max CoM error 0.0022 m, max pelvis orientation error 0.028 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (1.7829, -0.0435, 0.7713), yaw 0.032 rad, base speed 0.225 m/s | planner mode stepping | standing | wall 11.9 s
 == --gait walk --vx 0.2 --duration 20 --estimator kf
-mpc: ticks 950, published 950, rejected 0 | cold start 28.2 ms | per tick median 8.04 ms, P99 10.76, max 11.80 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 37.25 % | MPC vs WBC left f_z (double support) max 103.0 N | published stage-0 stance residual max 7.67e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.076), RMS 0.009 m/s | orientation max 0.0007 rad | angular velocity max 0.082 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 225 us, P99 367, max 589 | max |tau|/effort 0.64
-tracking (after settle): max CoM error 0.0025 m, max pelvis orientation error 0.023 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (2.4255, -0.0477, 0.7673), yaw 0.020 rad, base speed 0.236 m/s | planner mode stepping | standing | wall 11.3 s
+mpc: ticks 950, published 949, rejected 1 [stance_residual: 1] | cold start 45.8 ms | per tick median 9.08 ms, P99 10.99, max 19.39 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 117 | MPC sum f_z vs m g max 34.75 % | MPC vs WBC left f_z (double support) max 86.2 N | published stage-0 stance residual max 9.84e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0040 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.073), RMS 0.009 m/s | orientation max 0.0010 rad | angular velocity max 0.114 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 232 us, P99 397, max 1129 | max |tau|/effort 0.44 | max feed-forward torque rate 19725 N m/s
+tracking (after settle): max CoM error 0.0024 m, max pelvis orientation error 0.031 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (2.4316, -0.0435, 0.7715), yaw 0.039 rad, base speed 0.252 m/s | planner mode stepping | standing | wall 12.5 s
 == --gait walk --vx -0.05 --duration 20 --estimator kf
-mpc: ticks 950, published 950, rejected 0 | cold start 27.5 ms | per tick median 7.31 ms, P99 9.12, max 10.18 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 142 | MPC sum f_z vs m g max 37.19 % | MPC vs WBC left f_z (double support) max 120.3 N | published stage-0 stance residual max 4.72e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0043 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.105), RMS 0.011 m/s | orientation max 0.0006 rad | angular velocity max 0.051 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 211 us, P99 341, max 479 | max |tau|/effort 0.57
-tracking (after settle): max CoM error 0.0028 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (-0.8912, -0.0398, 0.7707), yaw 0.031 rad, base speed 0.191 m/s | planner mode stepping | standing | wall 10.4 s
+mpc: ticks 950, published 950, rejected 0 | cold start 50.2 ms | per tick median 8.47 ms, P99 10.56, max 11.61 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 27.39 % | MPC vs WBC left f_z (double support) max 64.1 N | published stage-0 stance residual max 3.69e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0034 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.073), RMS 0.009 m/s | orientation max 0.0005 rad | angular velocity max 0.043 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 217 us, P99 356, max 546 | max |tau|/effort 0.54 | max feed-forward torque rate 17532 N m/s
+tracking (after settle): max CoM error 0.0020 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (-0.8877, -0.0396, 0.7685), yaw 0.023 rad, base speed 0.190 m/s | planner mode stepping | standing | wall 11.6 s
 == --gait walk --vy 0.05 --duration 20 --estimator kf
-mpc: ticks 950, published 950, rejected 0 | cold start 27.9 ms | per tick median 8.21 ms, P99 10.45, max 10.88 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 117 | MPC sum f_z vs m g max 32.84 % | MPC vs WBC left f_z (double support) max 93.8 N | published stage-0 stance residual max 4.49e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0033 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.103), RMS 0.010 m/s | orientation max 0.0005 rad | angular velocity max 0.057 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 224 us, P99 366, max 484 | max |tau|/effort 0.48
-tracking (after settle): max CoM error 0.0025 m, max pelvis orientation error 0.017 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (-0.0004, 0.8441, 0.7696), yaw 0.029 rad, base speed 0.240 m/s | planner mode stepping | standing | wall 11.4 s
+mpc: ticks 950, published 950, rejected 0 | cold start 44.0 ms | per tick median 7.68 ms, P99 9.74, max 11.04 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 31.79 % | MPC vs WBC left f_z (double support) max 79.0 N | published stage-0 stance residual max 3.28e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0033 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.074), RMS 0.009 m/s | orientation max 0.0006 rad | angular velocity max 0.054 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 216 us, P99 345, max 490 | max |tau|/effort 0.43 | max feed-forward torque rate 16871 N m/s
+tracking (after settle): max CoM error 0.0021 m, max pelvis orientation error 0.020 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0014, 0.8490, 0.7685), yaw 0.024 rad, base speed 0.243 m/s | planner mode stepping | standing | wall 10.8 s
 == --gait walk --wz 0.2 --duration 20 --estimator kf
-mpc: ticks 950, published 948, rejected 2 [stance_residual: 2] | cold start 33.0 ms | per tick median 8.22 ms, P99 10.91, max 12.48 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 131 | MPC sum f_z vs m g max 33.98 % | MPC vs WBC left f_z (double support) max 118.8 N | published stage-0 stance residual max 7.97e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0034 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.107), RMS 0.010 m/s | orientation max 0.0008 rad | angular velocity max 0.070 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 225 us, P99 385, max 525 | max |tau|/effort 0.50
-tracking (after settle): max CoM error 0.0029 m, max pelvis orientation error 0.022 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (0.0905, 0.0232, 0.7690), yaw 2.787 rad, base speed 0.193 m/s | planner mode stepping | standing | wall 11.7 s
+mpc: ticks 950, published 950, rejected 0 | cold start 65.8 ms | per tick median 8.01 ms, P99 10.49, max 15.86 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 35.88 % | MPC vs WBC left f_z (double support) max 71.4 N | published stage-0 stance residual max 3.46e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0035 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.073), RMS 0.009 m/s | orientation max 0.0007 rad | angular velocity max 0.064 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 223 us, P99 371, max 2438 | max |tau|/effort 0.43 | max feed-forward torque rate 15398 N m/s
+tracking (after settle): max CoM error 0.0021 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0539, 0.0551, 0.7687), yaw -2.644 rad, base speed 0.179 m/s | planner mode stepping | standing | wall 11.4 s
 == --gait walk --vx 0.1 --wz 0.15 --duration 20 --estimator kf
-mpc: ticks 950, published 948, rejected 2 [stance_residual: 2] | cold start 29.8 ms | per tick median 8.27 ms, P99 10.77, max 11.58 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 117 | MPC sum f_z vs m g max 34.72 % | MPC vs WBC left f_z (double support) max 115.7 N | published stage-0 stance residual max 8.70e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0054 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.082), RMS 0.010 m/s | orientation max 0.0007 rad | angular velocity max 0.085 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 221 us, P99 372, max 514 | max |tau|/effort 0.68
-tracking (after settle): max CoM error 0.0024 m, max pelvis orientation error 0.022 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (0.7495, 1.3237, 0.7688), yaw 2.099 rad, base speed 0.214 m/s | planner mode stepping | standing | wall 11.6 s
+mpc: ticks 950, published 950, rejected 0 | cold start 49.0 ms | per tick median 8.08 ms, P99 10.17, max 19.40 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 38.26 % | MPC vs WBC left f_z (double support) max 90.6 N | published stage-0 stance residual max 7.96e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0044 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.074), RMS 0.009 m/s | orientation max 0.0009 rad | angular velocity max 0.106 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 230 us, P99 385, max 575 | max |tau|/effort 0.50 | max feed-forward torque rate 20546 N m/s
+tracking (after settle): max CoM error 0.0024 m, max pelvis orientation error 0.029 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.2943, 1.2972, 0.7707), yaw 2.742 rad, base speed 0.218 m/s | planner mode stepping | standing | wall 11.5 s
 == --gait walk --vx 0.1 --duration 16 --stop-at 10 --estimator kf
-mpc: ticks 750, published 750, rejected 0 | cold start 30.6 ms | per tick median 7.85 ms, P99 10.14, max 10.78 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 50 | MPC sum f_z vs m g max 33.08 % | MPC vs WBC left f_z (double support) max 150.0 N | published stage-0 stance residual max 5.17e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.077), RMS 0.009 m/s | orientation max 0.0007 rad | angular velocity max 0.071 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 200 us, P99 339, max 483 | max |tau|/effort 0.60
-tracking (after settle): max CoM error 0.0025 m, max pelvis orientation error 0.022 rad | steps 8 | non-foot contact ticks 0
-t 16.000 s | base (0.8241, -0.0010, 0.7704), yaw 0.004 rad, base speed 0.000 m/s | planner mode stand | standing | wall 8.6 s
+mpc: ticks 750, published 750, rejected 0 | cold start 35.7 ms | per tick median 7.52 ms, P99 11.79, max 12.63 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 50 | MPC sum f_z vs m g max 35.50 % | MPC vs WBC left f_z (double support) max 130.9 N | published stage-0 stance residual max 6.71e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.074), RMS 0.008 m/s | orientation max 0.0008 rad | angular velocity max 0.091 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 204 us, P99 383, max 556 | max |tau|/effort 0.45 | max feed-forward torque rate 18786 N m/s
+tracking (after settle): max CoM error 0.0023 m, max pelvis orientation error 0.028 rad | steps 8 | non-foot contact ticks 0
+t 16.000 s | base (0.8245, -0.0007, 0.7703), yaw 0.003 rad, base speed 0.000 m/s | planner mode stand | standing | wall 8.7 s
 
-# with sensor noise: q 1e-4 rad, dq 1e-2 rad/s (test values), gyro 5e-4 rad/s, accel 1e-2 m/s^2 (MJCF sensor metadata), orientation 1e-3 rad (test value); seed 1
-== --gait stand --duration 15 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 700, published 700, rejected 0 | cold start 19.3 ms | per tick median 7.02 ms, P99 7.87, max 8.58 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 1.11 % | MPC vs WBC left f_z (double support) max 20.5 N | published stage-0 stance residual max 1.84e-04 m/s
+# with sensor noise (--set): q 1e-4 rad, dq 1e-2 rad/s (test values), gyro 5e-4 rad/s, accel 1e-2 m/s^2 (MJCF sensor metadata), orientation 1e-3 rad (test value); seed 1
+== --gait stand --duration 15 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 700, published 700, rejected 0 | cold start 17.2 ms | per tick median 6.49 ms, P99 7.81, max 8.02 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 2.02 % | MPC vs WBC left f_z (double support) max 16.8 N | published stage-0 stance residual max 1.75e-04 m/s
 estimation (vs ground truth): base position drift max xy 0.0046 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.019), RMS 0.008 m/s | orientation max 0.0043 rad | angular velocity max 0.014 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 192 us, P99 305, max 475 | max |tau|/effort 0.15
+wbc: failures 0, fallback ticks 0 | latency median 196 us, P99 311, max 546 | max |tau|/effort 0.14 | max feed-forward torque rate 3094 N m/s
 tracking (after settle): max CoM error 0.0006 m, max pelvis orientation error 0.008 rad | steps 0 | non-foot contact ticks 0
-t 15.000 s | base (0.0047, -0.0019, 0.7715), yaw -0.002 rad, base speed 0.001 m/s | planner mode stand | standing | wall 7.4 s
-== --gait step --duration 30 --set gait.lip_reference=false --set gait.com_sway=1 --set gait.t_double=2.5 --set gait.t_swing=0.8 --set gait.unload_time=0.3 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 1450, published 1447, rejected 3 [friction: 3] | cold start 25.3 ms | per tick median 8.60 ms, P99 10.80, max 11.76 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 89 | MPC sum f_z vs m g max 40.97 % | MPC vs WBC left f_z (double support) max 114.6 N | published stage-0 stance residual max 5.50e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0039 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.076), RMS 0.008 m/s | orientation max 0.0053 rad | angular velocity max 0.035 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 216 us, P99 345, max 526 | max |tau|/effort 0.47
-tracking (after settle): max CoM error 0.0018 m, max pelvis orientation error 0.021 rad | steps 8 | non-foot contact ticks 0
-t 30.000 s | base (0.0003, -0.1143, 0.7740), yaw 0.002 rad, base speed 0.010 m/s | planner mode stepping | standing | wall 17.5 s
-== --gait step --duration 20 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 950, published 950, rejected 0 | cold start 29.9 ms | per tick median 8.00 ms, P99 9.73, max 10.46 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 129 | MPC sum f_z vs m g max 35.14 % | MPC vs WBC left f_z (double support) max 139.9 N | published stage-0 stance residual max 3.96e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0039 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.107), RMS 0.012 m/s | orientation max 0.0053 rad | angular velocity max 0.056 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 216 us, P99 353, max 485 | max |tau|/effort 0.51
-tracking (after settle): max CoM error 0.0027 m, max pelvis orientation error 0.020 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (0.0007, -0.0368, 0.7699), yaw 0.026 rad, base speed 0.183 m/s | planner mode stepping | standing | wall 11.2 s
-== --gait walk --vx 0.1 --duration 20 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 950, published 950, rejected 0 | cold start 29.5 ms | per tick median 7.81 ms, P99 9.63, max 10.33 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 139 | MPC sum f_z vs m g max 35.99 % | MPC vs WBC left f_z (double support) max 125.9 N | published stage-0 stance residual max 4.61e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0038 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.105), RMS 0.012 m/s | orientation max 0.0052 rad | angular velocity max 0.070 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 221 us, P99 353, max 470 | max |tau|/effort 0.62
-tracking (after settle): max CoM error 0.0028 m, max pelvis orientation error 0.020 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (1.7777, -0.0418, 0.7689), yaw 0.020 rad, base speed 0.218 m/s | planner mode stepping | standing | wall 11.0 s
-== --gait walk --vx 0.2 --duration 20 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 950, published 950, rejected 0 | cold start 27.7 ms | per tick median 7.59 ms, P99 10.03, max 10.94 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 135 | MPC sum f_z vs m g max 38.23 % | MPC vs WBC left f_z (double support) max 130.9 N | published stage-0 stance residual max 6.25e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.100), RMS 0.012 m/s | orientation max 0.0052 rad | angular velocity max 0.080 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 218 us, P99 353, max 513 | max |tau|/effort 0.62
-tracking (after settle): max CoM error 0.0029 m, max pelvis orientation error 0.020 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (2.4223, -0.0515, 0.7667), yaw 0.024 rad, base speed 0.241 m/s | planner mode stepping | standing | wall 10.8 s
-== --gait walk --vx -0.05 --duration 20 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 950, published 950, rejected 0 | cold start 27.1 ms | per tick median 7.31 ms, P99 9.04, max 9.76 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 151 | MPC sum f_z vs m g max 34.92 % | MPC vs WBC left f_z (double support) max 121.7 N | published stage-0 stance residual max 5.22e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0049 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.113), RMS 0.012 m/s | orientation max 0.0053 rad | angular velocity max 0.051 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 214 us, P99 338, max 477 | max |tau|/effort 0.57
-tracking (after settle): max CoM error 0.0031 m, max pelvis orientation error 0.024 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (-0.8924, -0.0429, 0.7699), yaw 0.033 rad, base speed 0.194 m/s | planner mode stepping | standing | wall 10.4 s
-== --gait walk --vy 0.05 --duration 20 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 950, published 950, rejected 0 | cold start 27.2 ms | per tick median 7.44 ms, P99 9.52, max 10.10 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 129 | MPC sum f_z vs m g max 32.25 % | MPC vs WBC left f_z (double support) max 189.7 N | published stage-0 stance residual max 4.99e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.111), RMS 0.012 m/s | orientation max 0.0053 rad | angular velocity max 0.056 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 215 us, P99 344, max 539 | max |tau|/effort 0.53
-tracking (after settle): max CoM error 0.0029 m, max pelvis orientation error 0.022 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (-0.0020, 0.8529, 0.7696), yaw 0.031 rad, base speed 0.239 m/s | planner mode stepping | standing | wall 10.6 s
-== --gait walk --wz 0.2 --duration 20 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 950, published 949, rejected 1 [stance_residual: 1] | cold start 26.8 ms | per tick median 7.89 ms, P99 10.73, max 11.80 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 129 | MPC sum f_z vs m g max 36.05 % | MPC vs WBC left f_z (double support) max 125.6 N | published stage-0 stance residual max 7.98e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.113), RMS 0.012 m/s | orientation max 0.0053 rad | angular velocity max 0.074 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 223 us, P99 373, max 492 | max |tau|/effort 0.61
-tracking (after settle): max CoM error 0.0032 m, max pelvis orientation error 0.024 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (0.0857, 0.0010, 0.7693), yaw 2.785 rad, base speed 0.192 m/s | planner mode stepping | standing | wall 11.3 s
-== --gait walk --vx 0.1 --wz 0.15 --duration 20 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 950, published 949, rejected 1 [stance_residual: 1] | cold start 26.9 ms | per tick median 7.34 ms, P99 9.14, max 9.81 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 144 | MPC sum f_z vs m g max 35.34 % | MPC vs WBC left f_z (double support) max 98.4 N | published stage-0 stance residual max 9.81e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0061 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.104), RMS 0.012 m/s | orientation max 0.0052 rad | angular velocity max 0.084 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 216 us, P99 350, max 452 | max |tau|/effort 0.65
-tracking (after settle): max CoM error 0.0033 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
-t 20.000 s | base (0.7477, 1.3148, 0.7690), yaw 2.085 rad, base speed 0.215 m/s | planner mode stepping | standing | wall 10.6 s
-== --gait walk --vx 0.1 --duration 16 --stop-at 10 --estimator kf --config /tmp/claude-1000/s/453517413134/scratchpad/sim_noise.conf
-mpc: ticks 750, published 750, rejected 0 | cold start 26.5 ms | per tick median 7.02 ms, P99 9.65, max 10.95 (lockstep: not fed back to time)
-policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 52 | MPC sum f_z vs m g max 32.75 % | MPC vs WBC left f_z (double support) max 196.6 N | published stage-0 stance residual max 4.86e-03 m/s
-estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.105), RMS 0.011 m/s | orientation max 0.0044 rad | angular velocity max 0.070 rad/s
-wbc: failures 0, fallback ticks 0 | latency median 208 us, P99 343, max 469 | max |tau|/effort 0.63
-tracking (after settle): max CoM error 0.0025 m, max pelvis orientation error 0.020 rad | steps 8 | non-foot contact ticks 0
-t 16.000 s | base (0.8248, -0.0027, 0.7703), yaw 0.005 rad, base speed 0.001 m/s | planner mode stand | standing | wall 8.1 s
+t 15.000 s | base (0.0051, -0.0026, 0.7722), yaw -0.001 rad, base speed 0.002 m/s | planner mode stand | standing | wall 7.0 s
+== --gait step --duration 30 --set gait.lip_reference=false --set gait.com_sway=1 --set gait.t_double=2.5 --set gait.t_swing=0.8 --set gait.unload_time=0.3 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 1450, published 1450, rejected 0 | cold start 25.6 ms | per tick median 7.90 ms, P99 10.03, max 10.90 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 88 | MPC sum f_z vs m g max 41.02 % | MPC vs WBC left f_z (double support) max 150.4 N | published stage-0 stance residual max 7.15e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0053 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.072), RMS 0.008 m/s | orientation max 0.0053 rad | angular velocity max 0.032 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 213 us, P99 339, max 521 | max |tau|/effort 0.38 | max feed-forward torque rate 18952 N m/s
+tracking (after settle): max CoM error 0.0020 m, max pelvis orientation error 0.019 rad | steps 8 | non-foot contact ticks 0
+t 30.000 s | base (0.0043, -0.1147, 0.7736), yaw 0.003 rad, base speed 0.008 m/s | planner mode stepping | standing | wall 16.4 s
+== --gait step --duration 20 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 950, published 950, rejected 0 | cold start 33.6 ms | per tick median 8.06 ms, P99 9.77, max 11.29 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 140 | MPC sum f_z vs m g max 29.02 % | MPC vs WBC left f_z (double support) max 87.8 N | published stage-0 stance residual max 4.82e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.096), RMS 0.011 m/s | orientation max 0.0053 rad | angular velocity max 0.053 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 212 us, P99 356, max 556 | max |tau|/effort 0.46 | max feed-forward torque rate 19356 N m/s
+tracking (after settle): max CoM error 0.0027 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0022, -0.0371, 0.7693), yaw 0.025 rad, base speed 0.188 m/s | planner mode stepping | standing | wall 11.1 s
+== --gait walk --vx 0.1 --duration 20 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 950, published 950, rejected 0 | cold start 33.6 ms | per tick median 7.83 ms, P99 9.69, max 10.72 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 142 | MPC sum f_z vs m g max 30.77 % | MPC vs WBC left f_z (double support) max 99.7 N | published stage-0 stance residual max 7.77e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0045 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.097), RMS 0.012 m/s | orientation max 0.0053 rad | angular velocity max 0.090 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 216 us, P99 356, max 1084 | max |tau|/effort 0.50 | max feed-forward torque rate 20729 N m/s
+tracking (after settle): max CoM error 0.0027 m, max pelvis orientation error 0.029 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (1.7827, -0.0391, 0.7715), yaw 0.031 rad, base speed 0.215 m/s | planner mode stepping | standing | wall 11.0 s
+== --gait walk --vx 0.2 --duration 20 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 950, published 950, rejected 0 | cold start 32.3 ms | per tick median 7.80 ms, P99 9.40, max 10.54 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 122 | MPC sum f_z vs m g max 44.67 % | MPC vs WBC left f_z (double support) max 199.4 N | published stage-0 stance residual max 9.46e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0056 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.099), RMS 0.011 m/s | orientation max 0.0053 rad | angular velocity max 0.119 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 219 us, P99 349, max 493 | max |tau|/effort 0.49 | max feed-forward torque rate 22071 N m/s
+tracking (after settle): max CoM error 0.0031 m, max pelvis orientation error 0.026 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (2.4303, -0.0497, 0.7711), yaw 0.044 rad, base speed 0.245 m/s | planner mode stepping | standing | wall 10.9 s
+== --gait walk --vx -0.05 --duration 20 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 950, published 950, rejected 0 | cold start 32.5 ms | per tick median 7.74 ms, P99 9.37, max 10.96 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 126 | MPC sum f_z vs m g max 27.97 % | MPC vs WBC left f_z (double support) max 101.1 N | published stage-0 stance residual max 3.74e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0040 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.094), RMS 0.011 m/s | orientation max 0.0053 rad | angular velocity max 0.043 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 211 us, P99 332, max 485 | max |tau|/effort 0.55 | max feed-forward torque rate 20101 N m/s
+tracking (after settle): max CoM error 0.0026 m, max pelvis orientation error 0.022 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (-0.8948, -0.0432, 0.7681), yaw 0.021 rad, base speed 0.195 m/s | planner mode stepping | standing | wall 10.8 s
+== --gait walk --vy 0.05 --duration 20 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 950, published 950, rejected 0 | cold start 32.2 ms | per tick median 7.87 ms, P99 10.04, max 11.50 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 142 | MPC sum f_z vs m g max 28.04 % | MPC vs WBC left f_z (double support) max 129.9 N | published stage-0 stance residual max 5.39e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.098), RMS 0.011 m/s | orientation max 0.0053 rad | angular velocity max 0.053 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 211 us, P99 342, max 488 | max |tau|/effort 0.51 | max feed-forward torque rate 18863 N m/s
+tracking (after settle): max CoM error 0.0028 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (-0.0023, 0.8512, 0.7682), yaw 0.027 rad, base speed 0.254 m/s | planner mode stepping | standing | wall 11.0 s
+== --gait walk --wz 0.2 --duration 20 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 950, published 950, rejected 0 | cold start 32.0 ms | per tick median 7.67 ms, P99 9.62, max 11.19 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 128 | MPC sum f_z vs m g max 29.62 % | MPC vs WBC left f_z (double support) max 85.6 N | published stage-0 stance residual max 3.84e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0036 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.096), RMS 0.011 m/s | orientation max 0.0053 rad | angular velocity max 0.063 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 207 us, P99 343, max 625 | max |tau|/effort 0.46 | max feed-forward torque rate 19543 N m/s
+tracking (after settle): max CoM error 0.0023 m, max pelvis orientation error 0.022 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0540, 0.0575, 0.7684), yaw -2.645 rad, base speed 0.185 m/s | planner mode stepping | standing | wall 10.7 s
+== --gait walk --vx 0.1 --wz 0.15 --duration 20 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 950, published 950, rejected 0 | cold start 32.0 ms | per tick median 7.64 ms, P99 9.40, max 9.74 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 144 | MPC sum f_z vs m g max 33.90 % | MPC vs WBC left f_z (double support) max 85.1 N | published stage-0 stance residual max 7.75e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0054 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.098), RMS 0.012 m/s | orientation max 0.0053 rad | angular velocity max 0.107 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 213 us, P99 354, max 486 | max |tau|/effort 0.53 | max feed-forward torque rate 19791 N m/s
+tracking (after settle): max CoM error 0.0029 m, max pelvis orientation error 0.025 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.2934, 1.2866, 0.7709), yaw 2.739 rad, base speed 0.209 m/s | planner mode stepping | standing | wall 10.7 s
+== --gait walk --vx 0.1 --duration 16 --stop-at 10 --estimator kf --set simulation.noise_q=1e-4 --set simulation.noise_dq=1e-2 --set simulation.noise_gyro=5e-4 --set simulation.noise_accel=1e-2 --set simulation.noise_orientation=1e-3
+mpc: ticks 750, published 750, rejected 0 | cold start 32.1 ms | per tick median 7.27 ms, P99 9.28, max 9.71 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 57 | MPC sum f_z vs m g max 40.45 % | MPC vs WBC left f_z (double support) max 154.0 N | published stage-0 stance residual max 9.83e-03 m/s
+estimation (vs ground truth): base position drift max xy 0.0037 m, z 0.0022 m | world velocity error max 0.262 m/s (at t = 0.010 s; after 1.0 s: 0.097), RMS 0.011 m/s | orientation max 0.0045 rad | angular velocity max 0.088 rad/s
+wbc: failures 0, fallback ticks 0 | latency median 204 us, P99 334, max 489 | max |tau|/effort 0.46 | max feed-forward torque rate 19819 N m/s
+tracking (after settle): max CoM error 0.0025 m, max pelvis orientation error 0.021 rad | steps 8 | non-foot contact ticks 0
+t 16.000 s | base (0.8258, -0.0032, 0.7709), yaw 0.003 rad, base speed 0.001 m/s | planner mode stand | standing | wall 8.1 s

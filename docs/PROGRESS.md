@@ -287,7 +287,7 @@ These are M11/M12 by design.
 - **Shadow mode is consistent.** Closed-loop standing on MPC plans is stable at policy delays of 6–20 ms (`test_wbc_closed_loop` covers 20 ms).
 
 **Open**
-- **Small-delay instability:** delays of 0–2 ms diverge in standing; cause unknown.
+- ~~**Small-delay instability:** delays of 0–2 ms diverge in standing; cause unknown.~~ **Cause found (D-036):** re-anchoring the WBC position and velocity references at activation. The realtime scheduler activates at t0 + 20 ms.
 - **MPC stepping and walking (M9) work on ground truth** with the LIP reference (D-033). This includes dynamic stepping in place, walking forward, backward and laterally, turning (heading about 75 % of the command) and stopping; 0 WBC failures in every run.
 - **Remaining:**
   - estimated state (M5);
@@ -321,16 +321,18 @@ These are M11/M12 by design.
 - Fallback validation.
 - Ankle PR-mode limits.
 
-## M8 — Asynchronous execution (2026-12-13; done on the laptop)
+## M8 — Asynchronous execution (2026-12-13; PARTIAL: allocation on contact-mode changes remains)
 **Done (D-036, D-038)**
 - **Realtime scheduler:** MPC worker thread, triple buffers, fixed-delay activation, deadline and drop counters.
 - **TSan preset;** `test_realtime`; `test_rt_allocation` (0 allocations per steady tick).
 - **30 s realtime stand and walking runs.**
+- **Worker-stall fault test.**
+- **0 allocations on steady and handoff ticks.**
 
 **Open**
+- **Allocation on contact-mode changes:** 129–262 per run. This breaks the "0 RT allocations" criterion.
 - Jetson timing (needs authorization).
 - RT priority, affinity and CPU isolation (need approval).
-- Allocation on contact-mode changes.
 
 ## M11 — Robustness (2026-12-13; smoke subset only)
 **Done:** one-seed sweep over plant friction 0.4 / 0.6 / 1.0, command delay 2 / 4 ms, and KF with sensor noise. Every cell passes (BENCHMARKS "M11 subset").

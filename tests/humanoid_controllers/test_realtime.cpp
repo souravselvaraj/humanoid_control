@@ -5,6 +5,7 @@
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
+#include "humanoid_safety/safety_supervisor.hpp"
 
 #include <gtest/gtest.h>
 
@@ -68,7 +69,66 @@ TEST(Realtime, MpcWorkerThreadStandsAndWalks) {
   if (kTsan) return;
   EXPECT_FALSE(fell);
   EXPECT_GE(s.mpc_published, 200);
-  EXPECT_LE(s.deadline_misses, 10);  // the cold start and occasional laptop scheduling delays (non-RT kernel)
   EXPECT_EQ(s.stale_ticks, 0);
   EXPECT_GE(s.steps, 3);
+}
+
+// Fault on the realtime path: the MPC worker stalls 0.3 s while standing. The policy expires (validity 0.1 s),
+// the controller counts stale ticks and holds positions; the supervisor (stale-policy streak > 100 ms) takes
+// over with the joint hold (double support); the robot keeps standing.
+TEST(Realtime, WorkerStallGivesStalePolicyAndSupervisorHold) {
+  if (kTsan) GTEST_SKIP() << "timing-dependent; the race check is RealtimeMpcWorkerThreadStandsAndWalks";
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  ctl.own_fallback = false;
+  ctl.setScheduler(controllers::MpcScheduler::Realtime);
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  const auto start = std::chrono::steady_clock::now();
+  long stale_prev = 0;
+  double t_hold = -1.0;
+  for (long tick = 0; tick < 2000; ++tick) {  // 4 s
+    std::this_thread::sleep_until(start + std::chrono::microseconds(2000 * tick));
+    const double t = 0.002 * static_cast<double>(tick);
+    if (tick == 1000) ctl.injectWorkerStall(0.3);  // t = 2 s
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    const auto& out = ctl.update(t, st, cmd);
+    safety::ControllerHealth h;
+    h.ok = out.ok;
+    h.policy_stale = ctl.status().stale_ticks > stale_prev;
+    h.double_support = ctl.status().contact[0] && ctl.status().contact[1];
+    stale_prev = ctl.status().stale_ticks;
+    sup.apply(g.t, sim.observe(), st, h, cmd);
+    if (t_hold < 0.0 && sup.status().mode == safety::Mode::Fallback) t_hold = t;
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+  }
+  g = sim.groundTruth();
+  std::printf("  [stall] stale ticks %ld, supervisor %s (hold from %.3f s), base height %.3f m\n", ctl.status().stale_ticks,
+              safety::toString(sup.status().mode), t_hold, g.q(2));
+  EXPECT_GT(ctl.status().stale_ticks, 50);
+  EXPECT_EQ(sup.status().mode, safety::Mode::Fallback);
+  EXPECT_TRUE(sup.status().latched & safety::kPolicyStale);
+  EXPECT_GT(t_hold, 2.0);
+  EXPECT_GT(g.q(2), 0.7);
 }

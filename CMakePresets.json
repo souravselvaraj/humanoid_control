@@ -68,7 +68,11 @@
     },
     {
       "name": "tsan",
-      "configurePreset": "tsan"
+      "configurePreset": "tsan",
+      "targets": [
+        "test_triple_buffer",
+        "test_realtime"
+      ]
     }
   ],
   "testPresets": [

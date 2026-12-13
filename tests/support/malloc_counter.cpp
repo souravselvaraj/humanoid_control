@@ -14,11 +14,13 @@ void* __libc_memalign(std::size_t, std::size_t);
 }
 
 namespace {
-std::atomic<bool> g_counting{false};
+// Counting is per thread: only allocations made by the thread that called startCountingAllocations() are
+// counted (a concurrent worker thread, e.g. the MPC in the realtime scheduler, is not).
+thread_local bool t_counting = false;
 std::atomic<long> g_count{0};
 unsigned long g_sizes[16];
 inline void note(std::size_t n = 0) {
-  if (g_counting.load(std::memory_order_relaxed)) {
+  if (t_counting) {
     const long i = g_count.fetch_add(1, std::memory_order_relaxed);
     if (i < 16) g_sizes[i] = n;
   }
@@ -44,10 +46,10 @@ int posix_memalign(void** p, std::size_t a, std::size_t n) {
 namespace hc::test {
 void startCountingAllocations() {
   g_count.store(0);
-  g_counting.store(true);
+  t_counting = true;
 }
 long stopCountingAllocations() {
-  g_counting.store(false);
+  t_counting = false;
   return g_count.load();
 }
 int recordedAllocationSizes(unsigned long* sizes, int capacity) {

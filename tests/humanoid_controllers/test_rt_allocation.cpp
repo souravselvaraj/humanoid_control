@@ -13,7 +13,10 @@
 #include <Eigen/Geometry>
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <thread>
 
 using namespace hc;
 
@@ -119,4 +122,62 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
   EXPECT_EQ(a_wbc, 0);
   // Contact-mode changes re-size the WBC problem (hard set, level rows): bounded, at most twice per step.
   RecordProperty("wbc_allocations_on_mode_changes", std::to_string(a_wbc_mode_change) + " over " + std::to_string(mode_changes) + " ticks");
+}
+
+// Realtime scheduler: the RT thread's controller tick - including the ticks that hand an input to the MPC
+// worker and that take and activate its policies - does not allocate (the worker's own allocations, on its
+// thread, are not counted: the counter is per thread). Contact-mode-change ticks are counted separately.
+TEST(RealTimePath, RealtimeSchedulerHandoffDoesNotAllocate) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  ctl.setScheduler(controllers::MpcScheduler::Realtime);
+  ctl.setGait(planning::GaitMode::Walk, 0.1);
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  long allocs = 0, measured = 0, handoff_ticks = 0, mode_change_allocs = 0;
+  const auto start = std::chrono::steady_clock::now();
+  for (long tick = 0; tick < 3000; ++tick) {  // 6 s of wall time
+    std::this_thread::sleep_until(start + std::chrono::microseconds(2000 * tick));
+    const double t = 0.002 * static_cast<double>(tick);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    const auto contact = ctl.status().contact;
+    const bool measure = t > 3.0;
+    if (measure) test::startCountingAllocations();
+    ctl.update(t, st, cmd);
+    if (measure) {
+      const long n = test::stopCountingAllocations();
+      if (ctl.status().contact != contact) {
+        mode_change_allocs += n;
+      } else {
+        allocs += n;
+        ++measured;
+        if (ctl.status().mpc_ticked || std::fmod(t + 1e-9, 0.02) < 0.002) ++handoff_ticks;
+      }
+    }
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+  }
+  std::printf("  realtime: measured ticks %ld (with handoffs %ld): allocations %ld | contact-mode-change ticks: %ld allocations\n",
+              measured, handoff_ticks, allocs, mode_change_allocs);
+  ASSERT_GT(handoff_ticks, 100);
+  EXPECT_EQ(allocs, 0);
 }

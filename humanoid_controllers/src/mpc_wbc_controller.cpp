@@ -184,6 +184,8 @@ void MpcWbcController::workerLoop() {
       std::this_thread::sleep_for(std::chrono::microseconds(100));  // the worker may wait; the RT thread never does
       continue;
     }
+    const double stall = stall_s_.exchange(0.0, std::memory_order_acq_rel);
+    if (stall > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(stall));  // injected fault
     const MpcInput& in = in_->front();
     MpcOutput& o = out_->back();
     o.seq = in.seq;

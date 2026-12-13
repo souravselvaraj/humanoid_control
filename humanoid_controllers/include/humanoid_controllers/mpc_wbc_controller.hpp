@@ -82,6 +82,8 @@ class MpcWbcController {
   // through triple buffers (never blocks, no allocation); a policy becomes active at t0 + policy_delay, or on
   // arrival if later (counted as a deadline miss). Call before initialize(); the worker stops in the destructor.
   void setScheduler(MpcScheduler s);
+  // Fault injection (realtime scheduler): the worker sleeps this long before its next solve (M8 tests).
+  void injectWorkerStall(double seconds) { stall_s_.store(seconds, std::memory_order_release); }
 
   const MpcWbcStatus& status() const { return st_; }
   wbc::WholeBodyController& wbc() { return *wbc_; }
@@ -141,6 +143,7 @@ class MpcWbcController {
   std::unique_ptr<common::TripleBuffer<MpcOutput>> out_;
   std::thread worker_;
   std::atomic<bool> stop_{false};
+  std::atomic<double> stall_s_{0.0};
   std::uint64_t input_seq_ = 0, last_taken_seq_ = 0;
   int freePendingSlot();
   void activateDuePolicies(double t);

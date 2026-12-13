@@ -784,7 +784,7 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 - controller state validity;
 - base tilt (0.6 rad);
 - measured joint positions (URDF limit + 0.05 rad margin) and velocities (1.2 × v_max);
-- consecutive controller failures (25, i.e. 50 ms) and stale-policy ticks (50, i.e. 100 ms);
+- consecutive controller failures (**5, i.e. 10 ms**, equal to the controllers' torque-reuse bound; first set to 25) and stale-policy ticks (50, i.e. 100 ms);
 - motor-command validity;
 - the total motor torque τ_ff + PD (clamped to the effort limit);
 - the feed-forward torque rate.
@@ -799,6 +799,15 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
   - None of these transitions has been validated on hardware.
 
 **Torque-rate limit: 5e4 N·m/s.** This is not a hardware value: it is 2× the largest rate measured in nominal MPC walking (2.5e4 N·m/s; about 50 N·m per tick at touchdown and lift-off). An initial 2e3 N·m/s would have altered nominal control. A hardware-justified value is an open item.
+
+**Layering (follow-up).**
+- With a supervisor in the loop, the controllers do not run their own joint PD hold (`own_fallback = false`). They reuse their last valid torque and report the failure, and the supervisor decides: joint hold in double support, damping otherwise.
+- A late-touchdown timeout stops stepping. The planner keeps lowering the foot until touchdown, then stands. **This path has never been exercised closed loop.**
+
+**Closed-loop fallback validation.**
+- **Standing:** a controller failure injected at 1.5 s leads to joint hold 10 ms later, and the robot is still standing 2.5 s later (`SafetyClosedLoop` test; WBC-only and MPC standing both).
+- **Worker stall (realtime):** 0.3 s gives stale policies, then joint hold, and the robot stands (`Realtime.WorkerStallGivesStalePolicyAndSupervisorHold`).
+- **Walking:** the same controller failure at 5 s gets a joint hold (double support at that instant), then damping at 5.27 s on tilt and joint-limit faults. **The robot falls.** A joint hold chosen in double support does not save a walking robot.
 
 **Results.**
 - **Fault injection** (`test_safety_supervisor`): each fault gives the documented transition and command in the tick it occurs.
@@ -862,7 +871,16 @@ All stable runs published every plan. The CoM error rises slowly with delay: 1.4
 
 **PLAN M7 requires the largest survived impulse to be ≥ 1.5× WBC-only. That is not met.** MPC + WBC is equal or slightly worse, and worse backward.
 
-**Diagnosis of the backward case**
+**REVISION (same day): the diagnosis below was wrong; the cause was found and fixed.**
+- **The wrong premise.** The 10 N·s pelvis push does *not* give a −0.3 m/s CoM step. The feet react, and the measured CoM speed was about 0.08–0.12 m/s. The MPC recovers −0.1 m/s on its own plant, so "formulation limit" was unsupported.
+- **What the published plans actually did** (planned CoP per foot logged): the CoP sat at the heel limit of the MPC's support rectangle (x = −0.0723 m, the 85 % margin), but the planned horizontal force stayed small (friction use ≤ 0.1). The plans absorbed the push mostly as **angular momentum** (a heel CoP under vertical load pitches the body) instead of decelerating the CoM. The WBC, which also holds the pelvis orientation, realized only about 0.1 m/s² of deceleration.
+- **Fix:** `mpc.sigma_hang` 0.05 → **0.005** m/s, a 10× tighter angular-momentum cost.
+  - The backward 10 N·s push is then survived with every plan published.
+  - SQP iterations 3 alone, or σ_hang 0.01, did not help.
+  - Walking, stepping, turning and standing still work; 0.2 m/s walking now has 6 rejected plans out of 950.
+- **Comparison after the fix** (log regenerated): MPC + WBC survives **exactly the same pushes as WBC-only**: lateral ≤ 20 N·s, forward and backward 10 N·s. Both fall at 20–30 N·s. Peaks are a few mm larger with MPC. **The M7 criterion (≥ 1.5× WBC-only) is still not met.** Recovery stepping is the remaining candidate.
+
+**Superseded diagnosis of the backward case** (kept for the record)
 - **In MuJoCo:** after the push, the WBC tracks the published MPC plans to 0.1 mm. But those plans let the CoM drift backward at a constant 0.073 m/s, with no deceleration, until the QPs fail (rejections), the policy goes stale, and the robot falls.
 - **On the MPC's own centroidal plant** (bench part B): a backward CoM impulse of −0.1 m/s is recovered. At −0.3 m/s (≈ 10 N·s / 32 kg) the run is lost **even with converged SQP**, by QP failures with the CoP at the heel edge and stance feet unloading. The forward +0.3 m/s case was recoverable (BENCHMARKS, G1 standing comparison).
 - **So the MPC formulation is the limit, not the integration.** Its hard contact model (μ/√2 pyramid, 85 % sole margins, no stepping) leaves a smaller backward recovery envelope than the reactive WBC achieves on this plant (μ = 1). The WBC-only controller does not plan, so it never faces an infeasible plan.
@@ -885,10 +903,14 @@ All stable runs published every plan. The CoM error rises slowly with delay: 1.4
 - **Pacing (app):** `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` at 2 ms. No RT priority, affinity, CPU isolation or governor change; none was approved.
 
 **Verification**
+- **Allocations (follow-up, `test_rt_allocation`).** The malloc counter now counts per thread.
+  - In realtime mode the RT thread's controller tick, including the 296 handoff ticks, made **0 allocations** over 1493 measured ticks.
+  - **Contact-mode changes still allocate** in the RT thread (WBC re-sizing: 129–262 allocations per run, about two mode changes per step). **The M8 criterion "0 RT allocations" is therefore only partly met.** Per-contact-pattern workspaces are the fix (open).
+- **Fault injection on the realtime path:** a worker stall gives stale policies and the supervisor's joint hold, and the robot stands (test).
 - **ThreadSanitizer preset (`tsan`):** the triple-buffer two-thread stress test and the realtime closed loop pass.
   - TSan needs `setarch -R` on this kernel (GCC 11 TSan versus high ASLR entropy).
   - MuJoCo's internal compile thread pool, built with its bundled uninstrumented libc++, is suppressed (`tests/tsan.supp`). The plant itself runs only in the RT thread.
-- `test_realtime` covers stand and walk with the worker thread and wall-clock pacing.
+- `test_realtime` (RUN_SERIAL, outcome assertions only) covers stand and walk with the worker thread and wall-clock pacing.
 
 **Measured** (laptop, stock kernel; `benchmark_logs/m8_realtime.txt`). Stand, walk, arc and walk-on-KF, 30 s each, all succeed.
 - **Tick work** (controller plus plant): median 413–491 µs, P99 1.1–1.4 ms, max 2.4 ms.

@@ -988,3 +988,50 @@ ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed lo
 - solver-failure injection;
 - multiple seeds;
 - larger speeds.
+
+## Final state of the MPC + WBC results (2026-12-13; current configuration)
+**Setup.**
+- **Configuration:** `mpc.sigma_hang` 0.005 (D-037 revision), swing yaw-rate feed-forward (D-033), supervisor in the loop.
+- **Logs regenerated with exactly this code:** `m9_mpc_walking.txt`, `m5_mpc_walking_kf.txt` (noise now via `--set`, reproducible), `m7_push_comparison.txt`, `m8_realtime.txt`, `m11_robustness_subset.txt`.
+- **Superseded:** the tables in the M7, M9, M5, M8 and M11 sections above were measured with σ_hang 0.05 and, for turning, before the feed-forward. Where they differ, the numbers below govern.
+- **Platform:** laptop, Release, unpinned; lockstep, policy delay 20 ms unless "realtime".
+
+**Ground truth** (M9 matrix, 20 s unless noted)
+
+| run | plans published | MPC median / P99 | outcome |
+|---|---|---|---|
+| stand, 15 s | 700 / 700 | 5.9 / 7.2 ms | stands |
+| quasi-static step in place, 30 s | 1450 / 1450 | 7.6 / 9.7 ms | 8 steps |
+| dynamic step in place | 950 / 950 | 7.5 / 9.1 ms | 17 steps |
+| walk 0.1 m/s | 950 / 950 | 7.5 / 9.4 ms | 1.781 m |
+| walk, 0.2 m/s commanded | 944 / 950 (6 `stance_residual`) | 7.8 / 9.9 ms | 2.429 m (stride-limited) |
+| walk −0.05 m/s | 950 / 950 | 8.2 / 11.0 ms | −0.884 m |
+| walk lateral 0.05 m/s | 950 / 950 | 8.7 / 11.0 ms | +0.849 m |
+| turn 0.2 rad/s | 950 / 950 | 8.5 / 10.9 ms | yaw −2.644 rad (≡ 3.64 rad unwrapped) |
+| arc 0.1 m/s + 0.15 rad/s | 944 / 950 | 9.2 / 11.6 ms | to (0.29, 1.30) m |
+| walk 0.1 m/s, stop at 10 s, 16 s | 750 / 750 | 8.3 / 10.3 ms | 0.822 m, at rest |
+
+**In every run:**
+- 0 WBC failures, 0 non-foot contacts, supervisor nominal;
+- max CoM error 0.5–2.5 mm, max pelvis error ≤ 0.033 rad.
+
+**On the KF estimate:** the same matrix gives the same outcomes. Drift is ≤ 4.4 mm (xy) and 2.1 mm (z); world-velocity RMS 6–9 mm/s; orientation ≤ 1 mrad.
+
+**With sensor noise:** drift ≤ 5.6 mm and 2.2 mm; velocity RMS 8–12 mm/s, maximum after 1 s ≤ 0.099 m/s; orientation ≤ 5.3 mrad. The simulated IMU orientation is truth plus white noise.
+
+**Push comparison** (`m7_push_comparison.txt`)
+- **MPC + WBC and WBC-only survive the same pushes:** lateral 8 / 14 / 20 N·s, forward 10 N·s, backward 10 N·s.
+- **Both fall at:** lateral 30 / 40 N·s, forward 20 / 30 N·s, backward 20 / 30 N·s.
+- **MPC peaks are 2.6–8.9 mm larger.**
+- **The M7 criterion (≥ 1.5×) is not met.**
+
+**Realtime** (`m8_realtime.txt`, 30 s each; stand, walk, arc, walk on the KF): all succeed.
+- **Tick work:** P99 0.76–1.16 ms, max 2.36 ms.
+- **Overruns:** 1–12 of 15 000 ticks.
+- **Policy arrival age:** P99 12–14 ms (max 66 ms, once).
+- **Deadline misses:** 1–2 per run.
+
+**Robustness subset** (`m11_robustness_subset.txt`; one seed per cell): every cell 950/950 published, 17 steps, 0 failures, CoM error ≤ 2.9 mm.
+- friction 0.4 / 0.6 / 1.0;
+- command delay 2 / 4 ms;
+- KF with noise.

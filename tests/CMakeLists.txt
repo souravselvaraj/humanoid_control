@@ -6,6 +6,14 @@ function(humanoid_add_test name)
   gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
 endfunction()
 
+# Wall-clock paced tests: run alone (RUN_SERIAL), so that other tests do not perturb their timing.
+function(humanoid_add_serial_test name)
+  add_executable(${name} ${ARGN})
+  target_link_libraries(${name} PRIVATE GTest::gtest_main humanoid_warnings)
+  target_compile_definitions(${name} PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DESCRIPTION_DIR}")
+  gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60 PROPERTIES RUN_SERIAL TRUE)
+endfunction()
+
 # M0 smoke tests: verify that each pinned dependency builds, links and computes correctly.
 humanoid_add_test(test_smoke_pinocchio smoke/test_smoke_pinocchio.cpp)
 target_link_libraries(test_smoke_pinocchio PRIVATE pinocchio::pinocchio)
@@ -116,8 +124,8 @@ target_link_libraries(test_safety_supervisor PRIVATE humanoid_safety)
 
 # Real-time path: no heap allocation per tick (WBC, planner, policy sampling, KF, supervisor).
 if(HC_WITH_MUJOCO)
-  humanoid_add_test(test_rt_allocation humanoid_controllers/test_rt_allocation.cpp support/malloc_counter.cpp)
-  target_link_libraries(test_rt_allocation PRIVATE humanoid_controllers humanoid_estimation humanoid_safety humanoid_mujoco)
+  humanoid_add_serial_test(test_rt_allocation humanoid_controllers/test_rt_allocation.cpp support/malloc_counter.cpp)
+  target_link_libraries(test_rt_allocation PRIVATE humanoid_controllers humanoid_estimation humanoid_safety humanoid_mujoco Threads::Threads)
   target_include_directories(test_rt_allocation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(test_rt_allocation PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
 endif()
@@ -130,7 +138,7 @@ target_link_libraries(test_triple_buffer PRIVATE Threads::Threads)
 
 # Realtime scheduler (M8): MPC worker thread; also run under ThreadSanitizer (tsan preset).
 if(HC_WITH_MUJOCO)
-  humanoid_add_test(test_realtime humanoid_controllers/test_realtime.cpp)
-  target_link_libraries(test_realtime PRIVATE humanoid_controllers humanoid_mujoco Threads::Threads)
+  humanoid_add_serial_test(test_realtime humanoid_controllers/test_realtime.cpp)
+  target_link_libraries(test_realtime PRIVATE humanoid_controllers humanoid_mujoco humanoid_safety Threads::Threads)
   target_compile_definitions(test_realtime PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
 endif()
