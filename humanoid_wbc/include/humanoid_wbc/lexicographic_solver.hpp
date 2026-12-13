@@ -28,6 +28,13 @@ struct LexSettings {
   double consistency_tol = 1e-8;  // |E zbar - e|_inf / max(1, |e|_inf) above this: inconsistent equalities
   double inherited_tol = 1e-7;    // levels k > 1: bound violations of the previous solution up to this size
                                   // (the QP tolerance) are accepted so that y = 0 stays feasible
+  // On a first-level QP failure, classify it with a phase-1 problem over the equality null space:
+  //   min t  s.t.  l_i - t ||C_i N|| <= C_i (zbar + N y) <= u_i + t ||C_i N||,  t >= 0
+  // t* is the smallest uniform violation (a distance in the scaled variables) any z satisfying the hard
+  // equalities must incur: t* > classify_tol proves the hard set infeasible (physical); otherwise the
+  // failure was numerical. Costs one extra QP on failure ticks only.
+  bool classify_failures = true;
+  double classify_tol = 1e-6;
 };
 
 enum class LexStatus {
@@ -43,6 +50,7 @@ struct LevelInfo {
   int rows = 0, dof_before = 0, dof_after = 0;
   double residual = 0.0;  // ||B_k z - r_k|| at this level's solution
   bool qp_ok = true;
+  int qp_status = 0;      // backend status code (HPIPM: 0 success, 1 max iterations, 2 minimum step, 3 NaN)
   int qp_iterations = 0;
   double qp_us = 0.0;
 };
@@ -53,6 +61,12 @@ struct LexInfo {
   int equality_rank = 0;
   double equality_residual = 0.0;  // |E z - e|_inf at the returned z
   double inequality_violation = 0.0;  // max(0, l - C z, C z - u) at the returned z
+  // First-level failure classification (LexSettings::classify_failures): t* (< 0: not computed), the row
+  // of C most violated at the phase-1 solution and its violation in the units of C.
+  double hard_infeasibility = -1.0;
+  bool hard_set_infeasible = false;
+  int worst_row = -1;
+  double worst_row_violation = 0.0;
   std::vector<LevelInfo> levels;
   double total_us = 0.0;
 };
@@ -66,8 +80,12 @@ class LexicographicSolver {
   LexSettings& settings() { return s_; }
 
  private:
+  void classifyFirstLevelFailure(const Eigen::MatrixXd& C, LexInfo& info);
   std::unique_ptr<qp::DenseQpBackend> backend_;
+  std::unique_ptr<qp::DenseQpBackend> phase1_;  // HPIPM, for failure classification
   LexSettings s_;
+  Eigen::MatrixXd H1_, C1_;
+  Eigen::VectorXd g1_, l1_, u1_, y1_, rown_;
   // Workspaces (reused; Eigen reallocates only when dimensions grow or change).
   Eigen::MatrixXd N_, X_, H_, Cn_, Nnew_;
   Eigen::VectorXd zbar_, g_, lb_, ub_, y_, Cz_;

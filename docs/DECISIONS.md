@@ -633,3 +633,28 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
   - Final levels: 2 = CoM, orientation, swing foot, arm posture (22 rows within 23 DOF); 3 = angular momentum; 4 = posture and torque.
 - **Weighted swing-foot weight 2000.** At 100 the swing foot hovered 4 mm above the ground against the CoM task (weight 1000), so the touchdown was never detected.
 - **Pass criteria now include counted touchdowns and zero non-foot plant contacts.** Results without them were invalid (BENCHMARKS "M4 interim").
+
+## D-031 Arm clearance, level-QP mode and failure classification (M4 revision 2, 2026-12-13)
+**Arm posture: shoulder roll abducted by 0.2 rad (mirrored), a reference choice.**
+- **Finding.** Every non-foot plant contact in the lateral pushes (12–62 ticks, both modes) was `torso_link <-> left_shoulder_yaw_link` (new `Simulator::otherContactPairs`). At shoulder roll 0, the MJCF collision model puts the upper arm **0.05 rad** from the torso. A 14 N·s push made the arm lag by 0.054 rad.
+- **Choice.** `standingConfiguration(hip_pitch, knee, shoulder_roll)` and `simulation.conf [standing] shoulder_roll = 0.2` give 0.25 rad of clearance. The default argument stays 0, so the MPC benchmarks keep their reference.
+- **Result:** 0 non-foot contacts in every push and demo that does not fall.
+
+**Level QPs: HPIPM ROBUST mode (`wbc.hpipm_mode = 3`) instead of BALANCE.**
+- **Classification.** On every first-level failure, a phase-1 problem over the equality null space now computes t*, the smallest uniform violation of the hard inequalities (MATHEMATICS §11; `LexSettings::classify_failures`).
+  - t* ≈ 1e-11 means the hard set is feasible and the failure is numerical.
+  - t* > 1e-6 means the hard set is infeasible; the most violated group is reported.
+- **Hierarchical step, BALANCE:** 185 failures. The first 60 were numerical: status 1, the 200-iteration cap, at t* ≈ 1e-11. The later cone-infeasible ones came after the robot was already disturbed. The run fell.
+  - ε 1e-6 or 1e-5 did not remove the numerical failures.
+  - tol 1e-8 reduced them to 10–30.
+  - SPEED was worse: 347 failures and a fall.
+  - **ROBUST: 0 failures.**
+- **Full matrices with ROBUST** (BENCHMARKS "M4 final, revision 2"):
+  - 0 failures in all 14 demo runs;
+  - weighted: 0 failures in every push. With BALANCE, the 14 and 20 N·s lateral pushes had 6–60. Those failures were never classified, so calling them physically infeasible would have been unsupported. Under ROBUST they disappear.
+  - **Cost:** latency up 25–50 %. The worst P99 is 413 µs (hierarchical stepping), against the 2 ms period.
+
+**Hierarchical stepping is fragile (open).** With ROBUST it completes 8 touchdowns with 0 failures, but the pelvis orientation error reaches **0.22 rad** in the double support after a touchdown, when load moves quickly onto the new foot. Weighted reaches 0.010 rad.
+- Level-2 weights do not act monotonically: orientation weight 10 gives 0.145 rad, 100 falls, and 100 with CoM and swing at 100 gives 0.050 rad.
+- Hierarchical also falls after a 10 N·s backward push with 0 solver failures, so that is a control weakness, not a solver one.
+- **Not tuned further.** Weighted stays the operational baseline (D-030), and the hierarchy is preserved. Its stepping defect is recorded for later.

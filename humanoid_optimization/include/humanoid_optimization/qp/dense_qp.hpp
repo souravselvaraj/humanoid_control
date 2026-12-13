@@ -30,6 +30,7 @@ struct DenseQpInfo {
 struct DenseQpSettings {
   double tol = 1e-9;        // absolute tolerance on primal and dual residuals (both backends)
   int max_iter = 200;
+  int hpipm_mode = 2;       // HPIPM IPM mode: 0 SPEED_ABS, 1 SPEED, 2 BALANCE, 3 ROBUST (ignored by ProxQP)
 };
 
 class DenseQpBackend {

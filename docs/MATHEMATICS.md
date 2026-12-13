@@ -472,6 +472,14 @@ Levels 1..p. For level k, with z = z̄_{k−1} + N_{k−1} y:
 
 **Weighted mode.** The same computation with every task in one level (p = 1).
 
+**Classifying a first-level failure** (D-031). An interior-point method without infeasibility detection reports the same status (iteration cap or minimum step) whether the hard set is infeasible or the solve stalled numerically. On every first-level failure the solver therefore solves a phase-1 problem over the equality null space:
+
+  min over (y, t) of t + (δ/2)‖(y, t)‖²  subject to  l_i − t‖C_i N‖ ≤ C_i(z̄ + N y) ≤ u_i + t‖C_i N‖,  t ≥ 0,  with δ = 1e-10.
+
+- **What t\* means.** The rows are normalized, so t* is the smallest uniform distance (in the scaled variables) by which any z satisfying the hard equalities must violate the hard inequalities. The phase-1 problem is always feasible.
+- **Verdict.** t* > 1e-6 proves the hard set infeasible, and the most violated row names the group (cone, torque or viability). Otherwise the failure was numerical.
+- **The proximal term** changes t* by O(δ‖y*‖²), far below the threshold.
+
 **Recovery when the hard set is infeasible or inconsistent** (for example a contact-mode change against the plant state, or torque limits against the stabilization):
 1. The tick is reported with the reason. Nothing is silently relaxed.
 2. *Planned, not implemented (D-030):* retry once with contact acceleration consistency demoted to the highest-priority *task* level, wrench and torque constraints still hard, labelled degraded.

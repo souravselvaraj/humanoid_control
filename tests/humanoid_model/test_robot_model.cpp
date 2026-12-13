@@ -62,3 +62,15 @@ TEST(RobotModel, StandingConfigurationHasFlatSolesOnTheGround) {
   EXPECT_LE(std::abs(c.y()), 0.01);
   EXPECT_GT(c.z(), 0.4);
 }
+
+TEST(RobotModel, StandingShoulderRollAbductsBothArmsOutward) {
+  const model::RobotModel robot(kUrdf);
+  pinocchio::Data d0(robot.model()), d1(robot.model());
+  pinocchio::framesForwardKinematics(robot.model(), d0, robot.standingConfiguration());
+  pinocchio::framesForwardKinematics(robot.model(), d1, robot.standingConfiguration(-0.25, 0.5, 0.2));
+  for (const char* side : {"left", "right"}) {
+    const auto f = robot.model().getFrameId(std::string(side) + "_elbow_link");
+    ASSERT_LT(f, robot.model().nframes);
+    EXPECT_GT(std::abs(d1.oMf[f].translation().y()), std::abs(d0.oMf[f].translation().y()) + 0.01) << side;
+  }
+}

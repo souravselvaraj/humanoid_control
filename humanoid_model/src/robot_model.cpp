@@ -41,8 +41,10 @@ int RobotModel::jointIndexQ(const std::string& name) const {
   return model_.joints[model_.getJointId(name)].idx_q();
 }
 
-Eigen::VectorXd RobotModel::standingConfiguration(double hip_pitch, double knee) const {
+Eigen::VectorXd RobotModel::standingConfiguration(double hip_pitch, double knee, double shoulder_roll) const {
   Eigen::VectorXd q = pinocchio::neutral(model_);  // base at origin, quaternion (0, 0, 0, 1)
+  q(jointIndexQ("left_shoulder_roll_joint")) = shoulder_roll;    // outward for the left arm: +
+  q(jointIndexQ("right_shoulder_roll_joint")) = -shoulder_roll;  // mirrored (checked in test_robot_model)
   pinocchio::Data data(model_);
   for (const char* side : {"left", "right"}) {
     const std::string s(side);

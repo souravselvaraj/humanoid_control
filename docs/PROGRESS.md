@@ -254,20 +254,26 @@ These are M11/M12 by design.
 ## M4 — Whole-body controller (2026-12-13; demonstrations complete on ground truth; corrected)
 **Done:** the WBC core, tasks and demos described in the M4 entries above.
 
-**Final results:** BENCHMARKS "M4 final (corrected)".
-- **Weighted** (the operational baseline): all 7 demos with 0 failures, including 30 s of stepping in place (8 counted touchdowns), with no non-foot plant contact. It recovers every tested push.
-- **Hierarchical:** all 7 demos with 0 non-foot contacts once DOF-budgeted; a few reused-torque ticks.
+**Final results:** BENCHMARKS "M4 final, revision 2" (D-031).
+- **Weighted** (the operational baseline):
+  - all 7 demos with 0 failures, including 30 s of stepping in place with 8 counted touchdowns;
+  - no non-foot plant contact anywhere;
+  - every tested push recovered, with 0 solver failures.
+- **Hierarchical:**
+  - all 7 demos with 0 failures and 0 non-foot contacts;
+  - but stepping shows 0.22 rad pelvis excursions, and a 10 N·s backward push makes it fall (open).
 
 **Corrections recorded**
 - **Earlier hierarchical demos:** the arms struck the body. This was unmeasured, so the earlier "no non-foot contact" claim was false.
 - **Earlier weighted stepping:** it never stepped (touchdowns were not counted).
+- **Lateral-push contacts:** the upper arm hit the torso, which had a 0.05 rad clearance; fixed by 0.2 rad arm abduction.
+- **Weighted push failures:** these were numerical HPIPM BALANCE stalls; fixed by the ROBUST mode.
 
-**Tests:** 116 pass, including `test_wbc_closed_loop` (MuJoCo, ground truth).
+**Tests:** 117 pass, including `test_wbc_closed_loop` (MuJoCo, ground truth).
 
 **Open**
-- **Hierarchical first-level QP failures** in weight shifts, and its falls in backward and forward pushes.
-- **Unattributed non-foot contacts** during lateral pushes.
-- **WBC heap allocations** not measured.
+- **Hierarchical:** stepping orientation excursions and the backward-push fall.
+- **WBC heap allocations** not measured. Note: a failure assigns a 19-character reason string, which may allocate.
 - **One-tick plant consistency test.**
 - **Contact-consistency demotion retry** (MATHEMATICS §11).
 - **Ground-truth state only** (M5).

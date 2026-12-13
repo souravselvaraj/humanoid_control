@@ -800,6 +800,7 @@ The 1025 ticks above 1 ms are almost all in double-support weight shifts. **Hier
 **Videos (local, not committed):** `bench_results/videos/g1_wbc_{stand,squat,shift_x,shift_y,arms,single_leg,step,push_weighted}.mp4`, rendered with `tools/replay.py`.
 
 ## M4 final (corrected) — DOF-budgeted hierarchy, measured non-foot contacts, counted touchdowns (2026-12-13)
+> **Superseded by "M4 final, revision 2" below**, which adds abducted arms and ROBUST level QPs. This table stays as the record of the BALANCE-mode results.
 **Setup**
 - Scripts: `scripts/wbc_demo_matrix.sh` and `scripts/wbc_push_matrix.sh`.
 - Log: `benchmark_logs/m4_wbc_final.txt`.
@@ -844,3 +845,30 @@ The lateral pushes still show 12–62 ticks of non-foot contact in both modes. T
 **Delay sensitivity (weighted, stand and step):** 2 ms and 4 ms command delay give the same results as 0 ms (0 failures, CoM error unchanged).
 
 **Regression:** `tests/humanoid_controllers/test_wbc_closed_loop.cpp` covers weighted stand plus one step (with a touchdown count) and hierarchical stand, including the non-foot contact check.
+
+## M4 final, revision 2 — abducted arms, ROBUST level QPs, classified failures (2026-12-13; D-031)
+**Setup.** As in "M4 final (corrected)", with two changes: shoulder roll 0.2 rad (mirrored) in the standing posture, and HPIPM ROBUST mode for the level QPs. Log: `benchmark_logs/m4_wbc_final_r2.txt`, which also contains the BALANCE-mode runs with the new arm posture. Ground-truth state.
+
+| demo | hierarchical: failures, touchdowns, non-foot, CoM err, pelvis err, τ/τ_max, latency P50 / P99 / max | weighted: same |
+|---|---|---|
+| stand 5 s | 0, –, 0, 0.8 mm, 0.001, 0.07, 172 / 219 / 356 µs | 0, –, 0, 0.6 mm, 0.001, 0.08, 152 / 197 / 500 µs |
+| squat 8 cm | 0, –, 0, 0.8 mm, 0.001, 0.15, 180 / 235 / 745 µs | 0, –, 0, 8.0 mm, 0.002, 0.14, 149 / 193 / 615 µs |
+| forward shift | 0, –, 0, 1.8 mm, 0.001, 0.50, 185 / 255 / 767 µs | 0, –, 0, 2.0 mm, 0.001, 0.18, 154 / 186 / 397 µs |
+| lateral shift | 0, –, 0, 4.2 mm, 0.004, 0.20, 257 / 359 / 557 µs | 0, –, 0, 4.4 mm, 0.004, 0.18, 213 / 289 / 633 µs |
+| arm motion | 0, –, 0, 0.8 mm, 0.001, 0.13, 186 / 241 / 756 µs | 0, –, 0, 1.3 mm, 0.001, 0.13, 157 / 208 / 619 µs |
+| single-leg balance | 0, 1, 0, 1.0 mm, 0.010, 1.00, 185 / 326 / 731 µs | 0, 1, 0, 7.5 mm, 0.010, 0.35, 155 / 258 / 576 µs |
+| step in place 30 s | 0, 8, 0, **32.5 mm, 0.223 rad**, 1.00, 270 / 413 / 756 µs | **0, 8, 0, 7.8 mm, 0.010, 0.35, 206 / 284 / 586 µs** |
+
+**Push recovery** (standing, 0.2 s pelvis push; peak CoM deviation; non-foot contacts 0 unless stated)
+
+| push | hierarchical | weighted |
+|---|---|---|
+| lateral 8 / 14 / 20 N s | recovers (9 / 21 / 60 mm) | recovers (9 / 22 / 62 mm) |
+| forward 6 / 10 N s | recovers (7 / 19 mm) | recovers (7 / 20 mm) |
+| backward 10 N s | **falls**, with 0 solver failures | recovers (42 mm) |
+| forward 14 N s | recovers (61 mm; 5 reused ticks) | recovers (66 mm) |
+
+**Conclusions (measured, ground truth, one plant)**
+- **The weighted mode passes everything:** 0 solver failures, no non-foot contacts, P99 ≤ 289 µs, every tested push recovered.
+- **Every earlier reused-torque tick in the weighted pushes was a numerical BALANCE stall.**
+- **Hierarchical stepping and the backward push remain open** (D-031).

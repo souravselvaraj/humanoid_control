@@ -41,10 +41,11 @@ class RobotModel {
   int jointIndexQ(const std::string& name) const;  // index into q (>= 7), throws if unknown
 
   // Standing reference (a chosen posture, not a robot parameter; D-019): given hip pitch and knee,
-  // the ankle pitch of each leg is solved by forward kinematics so that the sole is flat; all other
-  // joints are zero; the base is at x = y = 0 with identity orientation and its height puts the soles
-  // on z = 0.
-  Eigen::VectorXd standingConfiguration(double hip_pitch = -0.25, double knee = 0.5) const;
+  // the ankle pitch of each leg is solved by forward kinematics so that the sole is flat; the shoulder
+  // rolls are set to an outward abduction `shoulder_roll` [rad], mirrored (left +, right -; at 0 the
+  // upper arm is 0.05 rad from touching the torso in the MJCF collision model, D-031); all other joints
+  // are zero; the base is at x = y = 0 with identity orientation and its height puts the soles on z = 0.
+  Eigen::VectorXd standingConfiguration(double hip_pitch = -0.25, double knee = 0.5, double shoulder_roll = 0.0) const;
 
  private:
   pinocchio::Model model_;

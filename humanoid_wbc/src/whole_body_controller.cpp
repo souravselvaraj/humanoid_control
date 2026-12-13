@@ -27,7 +27,7 @@ constexpr double kGravity = 9.81;
 }  // namespace
 
 WholeBodyController::WholeBodyController(const model::RobotModel& robot, WbcSettings settings)
-    : robot_(robot), s_(settings), data_(robot.model()), solver_(qp::makeDenseQpBackend(settings.backend), settings.lex) {
+    : robot_(robot), s_(settings), data_(robot.model()), solver_(qp::makeDenseQpBackend(settings.backend, settings.qp), settings.lex) {
   const auto& m = robot_.model();
   state_.model = &m;
   state_.data = &data_;
@@ -239,6 +239,25 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   // ---- solve ---------------------------------------------------------------------------------------------
   const auto t1 = std::chrono::steady_clock::now();
   out.lex = solver_.solve(Es, e_, Cs, l_, u_, levels_, zs_);
+  out.infeasible_group = nullptr;
+  out.infeasible_index = -1;
+  if (out.lex.worst_row >= 0) {  // row layout of C_ above: cones (active contacts in order), torque, viability
+    int r = out.lex.worst_row;
+    for (std::size_t i = 0; i < contacts_.size() && out.infeasible_group == nullptr; ++i) {
+      if (st.contact_offset[i] < 0) continue;
+      const int rows = static_cast<int>(contacts_[i].cone.rows());
+      if (r < rows) {
+        out.infeasible_group = "cone";
+        out.infeasible_index = static_cast<int>(i);
+      } else {
+        r -= rows;
+      }
+    }
+    if (out.infeasible_group == nullptr) {
+      out.infeasible_group = r < nj ? "torque" : "viability";
+      out.infeasible_index = r < nj ? r : r - nj;
+    }
+  }
   out.solve_us = usSince(t1);
   out.status = out.lex.status;
   z_ = D_.cwiseProduct(zs_);

@@ -44,7 +44,55 @@ int nullSpaceAndParticular(const Eigen::MatrixXd& M, const Eigen::VectorXd& b, d
 }
 
 LexicographicSolver::LexicographicSolver(std::unique_ptr<qp::DenseQpBackend> backend, LexSettings s)
-    : backend_(std::move(backend)), s_(s) {}
+    : backend_(std::move(backend)), phase1_(qp::makeDenseQpBackend("hpipm", qp::DenseQpSettings{1e-9, 100, 3})), s_(s) {}
+
+// Phase 1 on the first level's reduced inequalities (Cn_ y in [lb_, ub_], y = 0 at zbar): variables (y, t),
+// rows normalized by ||Cn_i|| so that t is a distance in the scaled variables. A tiny proximal term makes
+// the Hessian positive definite; it moves t* by O(delta |y*|^2), far below classify_tol.
+void LexicographicSolver::classifyFirstLevelFailure(const Eigen::MatrixXd& C, LexInfo& info) {
+  const Eigen::Index k = Cn_.cols(), m = Cn_.rows();
+  constexpr double delta = 1e-10;
+  H1_.setZero(k + 1, k + 1);
+  H1_.diagonal().setConstant(delta);
+  g1_.setZero(k + 1);
+  g1_(k) = 1.0;
+  C1_.setZero(2 * m + 1, k + 1);
+  l1_.setConstant(2 * m + 1, -qp::kInf);
+  u1_.setConstant(2 * m + 1, qp::kInf);
+  rown_.resize(m);
+  for (Eigen::Index i = 0; i < m; ++i) {
+    const double nrm = Cn_.row(i).norm();
+    rown_(i) = nrm;
+    if (nrm <= 0.0) continue;  // constant row on the equality manifold: decided by zbar alone (checked below)
+    if (ub_(i) < qp::kInf) {  // Cn_i y - nrm t <= ub_i
+      C1_.row(2 * i).head(k) = Cn_.row(i) / nrm;
+      C1_(2 * i, k) = -1.0;
+      u1_(2 * i) = ub_(i) / nrm;
+    }
+    if (lb_(i) > -qp::kInf) {  // Cn_i y + nrm t >= lb_i
+      C1_.row(2 * i + 1).head(k) = Cn_.row(i) / nrm;
+      C1_(2 * i + 1, k) = 1.0;
+      l1_(2 * i + 1) = lb_(i) / nrm;
+    }
+  }
+  C1_(2 * m, k) = 1.0;  // t >= 0
+  l1_(2 * m) = 0.0;
+  y1_.setZero(k + 1);
+  const qp::DenseQpInfo qi = phase1_->solve(H1_, g1_, C1_, l1_, u1_, y1_);
+  if (!qi.ok) return;  // unclassified (hard_infeasibility stays < 0)
+  info.hard_infeasibility = std::max(0.0, y1_(k));
+  info.hard_set_infeasible = info.hard_infeasibility > s_.classify_tol;
+  // Most violated row of C at z = zbar + N y (units of C).
+  for (Eigen::Index i = 0; i < m; ++i) {
+    const double ci = Cn_.row(i).dot(y1_.head(k));
+    const double viol = std::max({0.0, lb_(i) - ci, ci - ub_(i)});
+    if (viol > info.worst_row_violation) {
+      info.worst_row_violation = viol;
+      info.worst_row = static_cast<int>(i);
+    }
+  }
+  (void)C;
+}
 
 LexInfo LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen::VectorXd& e, const Eigen::MatrixXd& C, const Eigen::VectorXd& l,
                                    const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels, Eigen::VectorXd& z) {
@@ -105,11 +153,13 @@ LexInfo LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen::Vector
     y_.setZero(N_.cols());
     const qp::DenseQpInfo qi = backend_->solve(H_, g_, Cn_, lb_, ub_, y_);
     li.qp_ok = qi.ok;
+    li.qp_status = qi.status;
     li.qp_iterations = qi.iterations;
     li.qp_us = qi.solve_us;
     if (!qi.ok) {
       info.status = k == 0 ? LexStatus::FirstLevelQpFailure : LexStatus::LaterLevelQpFailure;
       info.failed_level = static_cast<int>(k);
+      if (k == 0 && s_.classify_failures) classifyFirstLevelFailure(C, info);
       li.dof_after = li.dof_before;
       li.residual = (L.B * zbar_ - L.r).norm();
       info.levels.push_back(li);

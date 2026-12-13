@@ -62,6 +62,10 @@ WbcDemoController::WbcDemoController(const model::RobotModel& robot, const commo
   s.contact_kd = c.getDouble("wbc.contact_kd");
   s.viability_horizon = c.getDouble("wbc.viability_horizon");
   s.max_joint_acceleration = c.getDouble("wbc.max_joint_acceleration");
+  s.lex.epsilon = c.getDouble("wbc.epsilon", s.lex.epsilon);
+  s.qp.tol = c.getDouble("wbc.qp_tol", s.qp.tol);
+  s.qp.max_iter = c.getInt("wbc.qp_max_iter", s.qp.max_iter);
+  s.qp.hpipm_mode = c.getInt("wbc.hpipm_mode", s.qp.hpipm_mode);
   wbc_ = std::make_unique<wbc::WholeBodyController>(robot_, s);
   const auto& m = robot_.model();
   const char* sides[2] = {"left", "right"};

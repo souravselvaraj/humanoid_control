@@ -202,6 +202,22 @@ GroundTruth Simulator::groundTruth() const {
   return g;
 }
 
+std::vector<std::string> Simulator::otherContactPairs() const {
+  std::vector<std::string> out;
+  auto bodyName = [&](int b) {
+    const char* n = mj_id2name(m_.get(), mjOBJ_BODY, b);
+    return std::string(n ? n : "world");
+  };
+  for (int c = 0; c < d_->ncon; ++c) {
+    const mjContact& con = d_->contact[c];
+    const int b0 = con.geom[0] >= 0 ? m_->geom_bodyid[con.geom[0]] : -1, b1 = con.geom[1] >= 0 ? m_->geom_bodyid[con.geom[1]] : -1;
+    const bool foot0 = b0 == foot_body_[0] || b0 == foot_body_[1], foot1 = b1 == foot_body_[0] || b1 == foot_body_[1];
+    if ((foot0 && b1 == 0) || (foot1 && b0 == 0)) continue;
+    out.push_back(bodyName(b0) + " <-> " + bodyName(b1));
+  }
+  return out;
+}
+
 std::string Simulator::describe() const {
   std::ostringstream os;
   const int floor = mj_name2id(m_.get(), mjOBJ_GEOM, "floor");

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -82,7 +83,8 @@ int main(int argc, char** argv) {
   const model::RobotModel robot(desc + "/" + cfg.getString("robot.urdf"), cfg.getDouble("robot.armature"));
   sim::Simulator simulator(desc + "/" + cfg.getString("robot.mjcf"), HC_G1_MESH_DIR, robot.model(), robot.limits().effort,
                            simulatorOptions(cfg));
-  Eigen::VectorXd q0 = robot.standingConfiguration(cfg.getDouble("standing.hip_pitch"), cfg.getDouble("standing.knee"));
+  Eigen::VectorXd q0 = robot.standingConfiguration(cfg.getDouble("standing.hip_pitch"), cfg.getDouble("standing.knee"),
+                                                    cfg.getDouble("standing.shoulder_roll"));
   q0(2) += cfg.getDouble("standing.clearance");
   simulator.reset(q0, Eigen::VectorXd::Zero(robot.model().nv));
   if (!log_path.empty()) simulator.openLog(log_path, log_every);
@@ -122,11 +124,12 @@ int main(int argc, char** argv) {
   if (csv)
     std::fprintf(csv, "t,phase,ok,fallback,com_ref_x,com_ref_y,com_ref_z,com_x,com_y,com_z,ori_err,lambda_l_fz,lambda_r_fz,gt_l_fz,gt_r_fz,"
                       "contact_l,contact_r,swing_ref_z,swing_z,tau_ratio_max,tau_sat_joint,solve_us,total_us,dyn_res,levels,status,reason,"
-                      "plant_contacts_l,plant_contacts_r,applied_tau_ratio,other_contacts\n");
+                      "plant_contacts_l,plant_contacts_r,applied_tau_ratio,other_contacts,failed_level,qp_status,qp_iter,hard_infeasibility,infeasible_group,infeasible_index\n");
 
   const double control_dt = 0.002;  // 500 Hz command rate
   const auto t0 = std::chrono::steady_clock::now();
   bool fell = false;
+  std::map<std::string, int> other_pairs;  // non-foot plant contacts, contact-ticks per body pair
   std::vector<double> lat;
   double worst_com = 0.0, worst_tau = 0.0, worst_dyn = 0.0;
   for (double t = 0.0; t < duration - 1e-9; t += control_dt) {
@@ -154,16 +157,21 @@ int main(int argc, char** argv) {
       worst_tau = std::max(worst_tau, applied);
       if (out.ok) worst_dyn = std::max(worst_dyn, out.dynamics_residual);
       if (csv)
-        std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f,%d\n", t,
+        std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f,%d,%d,%d,%d,%.3e,%s,%d\n", t,
                      ds.phase.c_str(), out.ok, ds.fallback, ds.com_ref.x(), ds.com_ref.y(), ds.com_ref.z(), ds.com.x(), ds.com.y(), ds.com.z(),
                      ds.orientation_error, out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), ds.contact[0],
                      ds.contact[1], ds.swing_ref.z(), ds.swing.z(), tr, robot.jointNames()[static_cast<std::size_t>(tj)].c_str(), out.solve_us,
                      out.total_us, out.dynamics_residual, out.level_residual.size(), wbc::toString(out.status), out.reason.empty() ? "-" : out.reason.c_str(),
-                     gt.foot_contacts[0], gt.foot_contacts[1], applied, gt.other_contacts);
+                     gt.foot_contacts[0], gt.foot_contacts[1], applied, gt.other_contacts, out.lex.failed_level,
+                     out.lex.failed_level >= 0 ? out.lex.levels.back().qp_status : 0,
+                     out.lex.failed_level >= 0 ? out.lex.levels.back().qp_iterations : 0, out.lex.hard_infeasibility,
+                     out.infeasible_group ? out.infeasible_group : "-", out.infeasible_index);
     }
     simulator.setCommand(cmd);
     simulator.advance(control_dt);
     const auto g = simulator.groundTruth();
+    if (g.other_contacts > 0)  // attribute non-foot plant contacts (diagnostics only; this loop is not real time)
+      for (const auto& pair : simulator.otherContactPairs()) ++other_pairs[pair];
     if (g.q(2) < 0.4) {
       fell = true;
       std::printf("FALL detected at t = %.3f s (base height %.3f m)\n", g.t, g.q(2));
@@ -179,6 +187,11 @@ int main(int argc, char** argv) {
                 "worst dynamics residual %.1e | latency median %.0f us, P95 %.0f, P99 %.0f, max %.0f\n",
                 lat.size(), ds.wbc_failures, ds.fallback_ticks, worst_com, worst_tau, worst_dyn, pct(0.5), pct(0.95), pct(0.99),
                 lat.empty() ? 0.0 : lat.back());
+  }
+  if (!other_pairs.empty()) {
+    std::printf("non-foot contacts (contact-ticks per body pair):");
+    for (const auto& [pair, n] : other_pairs) std::printf(" [%s: %d]", pair.c_str(), n);
+    std::printf("\n");
   }
   const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   simulator.closeLog();

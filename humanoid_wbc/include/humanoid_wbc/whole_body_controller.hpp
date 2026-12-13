@@ -6,6 +6,7 @@
 #pragma once
 
 #include "humanoid_model/robot_model.hpp"
+#include "humanoid_optimization/qp/dense_qp.hpp"
 #include "humanoid_wbc/lexicographic_solver.hpp"
 #include "humanoid_wbc/task.hpp"
 
@@ -47,6 +48,7 @@ struct WbcSettings {
   // is biased by O(eps): measured 4e-4 m/s^2 on a CoP-limited 2 m/s^2 CoM acceleration at 1e-7 (4e-3 at
   // 1e-6). Preservation of every level's ACHIEVED rows is exact regardless of eps.
   LexSettings lex = LexSettings{1e-9, 1e-7, 1e-8, 1e-7};
+  qp::DenseQpSettings qp;          // level-QP backend tolerance and iteration cap
   // Verification tolerances (physical units, MATHEMATICS §11).
   double tol_dynamics = 1e-6;      // relative to max(1, |b|_inf) [N, N m]
   double tol_contact = 1e-6;       // [m/s^2, rad/s^2] relative to max(1, |rhs|_inf)
@@ -66,6 +68,11 @@ struct WbcOutput {
   int viability_conflicts = 0;   // joints whose position bound contradicted the velocity bound (velocity won)
   std::vector<double> level_residual;  // ||W^{1/2}(A z - b)|| per level
   LexInfo lex;
+  // On a first-level failure classified as infeasible (lex.hard_set_infeasible): the hard-constraint group
+  // most violated at the phase-1 solution ("cone" with the contact index, "torque" or "viability" with
+  // the joint index); nullptr otherwise.
+  const char* infeasible_group = nullptr;
+  int infeasible_index = -1;
   double setup_us = 0.0, solve_us = 0.0, total_us = 0.0;
 };
 

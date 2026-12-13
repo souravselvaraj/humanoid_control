@@ -81,6 +81,8 @@ class Simulator {
   const mjData& data() const { return *d_; }
   const StateMap& stateMap() const { return map_; }
   std::string describe() const;                // plant options in effect (for logs)
+  // The current contacts that are not foot-on-floor, as "bodyA <-> bodyB" (diagnostics; allocates).
+  std::vector<std::string> otherContactPairs() const;
 
   // Replay log: every `decimation` steps, the time and qpos as float64 (binary, header "HCQPOS1").
   void openLog(const std::string& path, int decimation);

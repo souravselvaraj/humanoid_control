@@ -25,7 +25,9 @@ LoopResult runLoop(const std::string& wbc_config, controllers::Demo demo, double
   const std::string desc = HC_G1_DESCRIPTION_DIR;
   static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
   sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
-  Eigen::VectorXd q0 = robot.standingConfiguration();
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
   q0(2) += 0.001;
   sim.reset(q0, Eigen::VectorXd::Zero(29));
   const common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/" + wbc_config);

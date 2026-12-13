@@ -84,7 +84,7 @@ struct HpipmDenseBackend::Impl {
     d_dense_qp_sol_create(&dim, &sol, sol_mem.data());
     arg_mem.assign(d_dense_qp_ipm_arg_memsize(&dim), 0);
     d_dense_qp_ipm_arg_create(&dim, &arg, arg_mem.data());
-    d_dense_qp_ipm_arg_set_default(BALANCE, &arg);
+    d_dense_qp_ipm_arg_set_default(static_cast<hpipm_mode>(s.hpipm_mode), &arg);
     double tol = s.tol;
     int it = s.max_iter;
     d_dense_qp_ipm_arg_set_tol_stat(&tol, &arg);
