@@ -43,8 +43,10 @@ uv run --locked --group viz python tools/replay.py /tmp/g1.bin --video /tmp/g1.m
 WBC demonstrations (ground-truth state; MuJoCo plant):
 ```bash
 build/release/apps/g1_sim --controller wbc --demo squat --duration 10 --log /tmp/squat.bin --csv /tmp/squat.csv
-#   demos: stand | squat | shift_x | shift_y | arms | single_leg | step (step in place: known failure, M4 open)
-#   --mode weighted --wbc-config humanoid_examples/humanoid_g1/config/wbc_weighted.conf   (weighted WBC)
+#   demos: stand | squat | shift_x | shift_y | arms | single_leg | step        (--push T0 DUR FX FY FZ for pushes)
+#   --wbc-config humanoid_examples/humanoid_g1/config/wbc_weighted.conf   (weighted WBC: the operational baseline)
+#   --set wbc.contact_kp=100                                              (override any WBC config key)
+scripts/wbc_push_matrix.sh                                                # push-recovery matrix, both modes
 ```
 Configuration: `humanoid_examples/humanoid_g1/config/*.conf` (INI-style; `--config FILE`, `--wbc-config FILE`).
 

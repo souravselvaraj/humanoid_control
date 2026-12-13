@@ -182,6 +182,12 @@ void WbcDemoController::comTo(const Eigen::Vector3d& p, const Eigen::Vector3d& v
 void WbcDemoController::references(double t, const common::RobotState& state) {
   com_->dc_ref.setZero();
   com_->ddc_ref.setZero();
+  if (!anchors_settled_ && t >= settle_time) {  // re-anchor the stance feet on their settled, loaded poses
+    pinocchio::framesForwardKinematics(robot_.model(), fk_, state.q);
+    for (int i = 0; i < 2; ++i)
+      if (wbc_->contactActive(i)) wbc_->setContactActive(i, true, fk_.oMf[robot_.soleFrame(static_cast<model::Side>(i))]);
+    anchors_settled_ = true;
+  }
   const double tau = t - 1.0;  // demos start after 1 s of standing
   switch (demo_) {
     case Demo::Stand: st_.phase = "stand"; break;

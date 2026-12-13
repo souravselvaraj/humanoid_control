@@ -49,7 +49,8 @@ class WbcDemoController {
   const DemoStatus& status() const { return st_; }
   wbc::WholeBodyController& wbc() { return *wbc_; }
 
-  int max_reuse = 5;  // ticks (10 ms at 500 Hz)
+  int max_reuse = 5;          // ticks (10 ms at 500 Hz)
+  double settle_time = 0.5;   // [s] the stance anchors are re-captured on the settled, loaded feet
 
  private:
   void references(double t, const common::RobotState& state);
@@ -81,6 +82,7 @@ class WbcDemoController {
   int swing_side_ = -1;
   double phase_t0_ = 0.0;
   int step_count_ = 0, touch_ticks_ = 0;
+  bool anchors_settled_ = false;
   enum class Phase { Stand, Shift, Unload, Lift, Hold, Lower, Settle, ShiftBack, Done } phase_ = Phase::Stand;
   double kd_hold_ = 5.0, kp_hold_ = 300.0;
 };

@@ -704,6 +704,7 @@ O2's structure is therefore the better GPU or many-core target. Its algorithmic 
 **External wrench test.** In free fall, the CoM velocity change after 0.1 s matches (g + F/m) T within one physics step.
 
 ## M4 — whole-body controller in MuJoCo (2026-12-13, laptop; GROUND-TRUTH state)
+> **Superseded by "M4 final" below** for contact_kp and stepping: this first table used contact_kp = 0, and step in place fell. It is kept as the record.
 **Setup**
 - **Plant:** `apps/g1_sim --controller wbc --demo D` with the M3 plant (1 ms physics, armature 0.01, μ 1.0).
 - **Control:** 500 Hz pure feed-forward torque (kp = kd = 0). Ground-truth q and v (no estimator yet). No delays.
@@ -750,3 +751,46 @@ Run with the hierarchical weights (all equal to 1), weighted mode loses the CoM:
 - Medians are 0.1–0.2 ms against the 2 ms period.
 - Hierarchical maxima reach 2.36 ms in single-leg, which exceeds the period. With zero command delay this is not yet a real-time result: lockstep simulation does not feed latency back.
 - The Jetson is unmeasured.
+
+## M4 final — contact position stabilization with settled anchors; stepping; push recovery (2026-12-13)
+**Changes from the first M4 table**
+- contact_kp = 100. The stance anchors are re-captured at t = 0.5 s on the settled, loaded feet, and touchdown anchors are terrain footholds (D-030).
+- Everything else as above.
+- Log: `benchmark_logs/m4_wbc_final.txt`.
+- Ground-truth state, no delays, Release laptop.
+
+| demo | hierarchical: failures, CoM error, max τ/τ_max, latency median / P95 / P99 / max | weighted (`wbc_weighted.conf`): same |
+|---|---|---|
+| stand 5 s | 0, 0.8 mm, 0.07, 176 / 208 / 245 / 447 µs | 0, 0.6 mm, 0.08, 134 / 166 / 200 / 404 µs |
+| squat 8 cm | 0, 0.8 mm, 0.15, 182 / 206 / 232 / 643 µs | 0, 7.9 mm, 0.15, 133 / 153 / 168 / 319 µs |
+| forward shift ±3 cm | 0, 1.7 mm, 0.18, 177 / 214 / 233 / 640 µs | 0, 2.0 mm, 0.18, 132 / 151 / 171 / 537 µs |
+| lateral shift ±7 cm | 0, 4.1 mm, 0.26, 217 / 249 / 279 / 677 µs | 0, 4.4 mm, 0.18, 152 / 183 / 200 / 437 µs |
+| arm motion | 0, 0.8 mm, 0.13, 206 / 240 / 259 / 373 µs | 0, 1.1 mm, 0.13, 133 / 154 / 168 / 629 µs |
+| single-leg balance, 4 s | 0, 2.9 mm, **1.00 (arms)**, 195 / 259 / 1052 / 2081 µs | 0, 6.2 mm, 0.31, 115 / 171 / 199 / 375 µs |
+| step in place, 30 s, 8 steps | 0, 3.2 mm, **1.00 (arms)**, 262 / **1652 / 2180 / 2866** µs | 0, 6.2 mm, 0.32, 110 / 149 / 172 / 391 µs |
+
+Stepping (hierarchical, 30 s, 8 touchdowns):
+- maximum pelvis orientation error 0.096 rad, in the weight-shift phases;
+- no non-foot plant contact;
+- arms at their torque limit on 78 ticks during shifts.
+
+The 1025 ticks above 1 ms are almost all in double-support weight shifts. **Hierarchical misses the 2 ms period at P99 in stepping.** Per the owner's instruction, weighted is the operational baseline and hierarchical is preserved.
+
+**Push recovery** (standing, 0.2 s pelvis push at t = 1 s; `scripts/wbc_push_matrix.sh`). Capture-point limits without stepping: about 17 N s lateral and 10 N s forward.
+
+| push | hierarchical | weighted |
+|---|---|---|
+| lateral 8 N s | recovers: peak CoM deviation 9 mm, pelvis 0.035 rad | recovers: 9 mm, 0.036 rad |
+| lateral 14 N s | recovers: 16 mm, 0.072 rad (arms at limit) | recovers: 21 mm, 0.065 rad (2 WBC failures, reused torque) |
+| lateral 20 N s | recovers: 22 mm, **0.82 rad** pelvis (hip strategy) | recovers: 61 mm, 0.092 rad (58 failures, reused torque, 0 fallback ticks) |
+| forward 6 N s | recovers: 6.5 mm | recovers: 6.7 mm |
+| forward 10 N s | recovers: 11 mm, 0.40 rad | recovers: 20 mm, 0.046 rad |
+| backward 10 N s | recovers: 11 mm | recovers: 42 mm |
+| forward 14 N s | **falls** | recovers: 66 mm, 0.064 rad |
+
+**Interpretation (measured, one plant, ground truth).**
+- *Hierarchy:* enforces the level-1 CoM to the limit of the hardware. It holds the CoM tight by upper-body motion and fails once that saturates.
+- *Weighted:* lets the CoM deviate and recovers larger forward pushes with small pelvis motion.
+- Neither mode steps to recover. That needs the MPC and a stepping strategy (M7–M9).
+
+**Videos (local, not committed):** `bench_results/videos/g1_wbc_{stand,squat,shift_x,shift_y,arms,single_leg,step,push_weighted}.mp4`, rendered with `tools/replay.py`.

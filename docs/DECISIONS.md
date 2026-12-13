@@ -611,8 +611,9 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 - *Top-level task residuals in the level-change test:* ≤ 1e-6 became ≤ 2e-3 (m/s², rad/s²). This is the ε bias above with the CoP at the heel. Measured 4.8e-6 and 7.1e-4.
 
 **Contact model in the closed loop** (ground truth, MuJoCo plant)
-- **contact_kp = 0 in the standing demos.** The anchors captured at t = 0 were 1.7 mm above the settled soles (initial clearance plus sinkage). With kp = 100 that bias produced a static CoM error of 0.8 mm and a 0.85 % force mismatch. With kp = 0 the double-support demos track to below 0.05 mm.
-- **Stepping is not settled.** kp 100 with foothold anchors survived 20 s; kp 0 fell at 10 s. This is unresolved. The next experiment re-captures anchors after settling and changes one parameter at a time (PROGRESS, M4 open items).
+- **Contact position stabilization, final: contact_kp = 100, with the stance anchors re-captured at t = 0.5 s on the settled, loaded feet.**
+  - The anchors captured at t = 0 had been 1.7 mm above the settled soles (initial clearance plus sinkage). That bias, not the stabilization itself, caused the static error.
+  - An intermediate configuration with contact_kp = 0 made double support exact but stepping fell (25.6 s). With kp 100 and settled anchors, stepping runs 30 s with 0 failures (BENCHMARKS "M4 final"). The advisor's one-change-at-a-time plan found this.
 - **Touchdown anchors are footholds on the terrain:** measured x, y and yaw, ground height, sole flat. A measured pose of a lightly loaded foot would hold the foot above the surface.
 
 **Reference generation**
@@ -622,3 +623,7 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 **Corrections and unimplemented items**
 - **Angular-momentum damping now sits at level 4 (redundancy).** The claim that "at level 2 it forbade swing-leg motion" is **not supported**: the level change was made in the same edit as the feed-forward, and its effect was not isolated.
 - **MATHEMATICS §11's recovery step 2 is not implemented** (a retry with contact consistency demoted to a task). The controller currently reports the failure, reuses the last valid torque for at most 5 ticks (10 ms), then falls back to a joint PD hold, and counts every such tick.
+- **Operational baseline: weighted WBC** (`wbc_weighted.conf`).
+  - Hierarchical stepping has P99 2.18 ms and max 2.87 ms, missing the 2 ms period.
+  - The owner's rule: keep weighted operational and preserve hierarchical.
+  - The weighted mode also recovered a forward push that the hierarchical mode did not (BENCHMARKS "M4 final").

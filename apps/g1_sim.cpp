@@ -2,6 +2,7 @@
 //   g1_sim [--config FILE] [--controller pd|wbc] [--demo stand|squat|shift_x|shift_y|arms|single_leg|step]
 //          [--wbc-config FILE] [--mode hierarchical|weighted] [--backend hpipm|proxqp] [--duration S]
 //          [--log FILE] [--log-every N] [--csv FILE] [--push T0 DURATION FX FY FZ]  (pelvis CoM force, world, N)
+//          [--set section.key=value ...]   (override WBC configuration keys; printed in the header)
 // The WBC runs on GROUND-TRUTH state (labelled in the output) until the estimator exists (M5). Prints the
 // plant configuration, a run summary and the real-time factor; --csv writes per-tick telemetry; the replay
 // log (--log) can be rendered with tools/replay.py.
@@ -48,6 +49,7 @@ sim::SimulatorOptions simulatorOptions(const common::Config& c) {
 int main(int argc, char** argv) {
   std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", controller = "pd", log_path, csv_path, demo = "stand";
   std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc.conf", mode_override, backend_override;
+  std::vector<std::string> overrides;  // --set section.key=value (WBC configuration), printed in the header
   double duration = 5.0;
   int log_every = 10;
   double push[5] = {-1, 0, 0, 0, 0};
@@ -68,6 +70,7 @@ int main(int argc, char** argv) {
     else if (a == "--mode") mode_override = next();
     else if (a == "--backend") backend_override = next();
     else if (a == "--csv") csv_path = next();
+    else if (a == "--set") overrides.push_back(next());
     else {
       std::fprintf(stderr, "usage: g1_sim [--config FILE] [--controller pd|wbc] [--demo NAME] [--wbc-config FILE] [--mode M] [--backend B] "
                            "[--duration S] [--log FILE] [--log-every N] [--csv FILE] [--push T0 DURATION FX FY FZ]\n");
@@ -96,6 +99,12 @@ int main(int argc, char** argv) {
     wcfg = common::Config::fromFile(wbc_config);
     if (!mode_override.empty()) wcfg.set("wbc.mode", mode_override);
     if (!backend_override.empty()) wcfg.set("wbc.backend", backend_override);
+    for (const auto& o : overrides) {
+      const auto eq = o.find('=');
+      if (eq == std::string::npos) throw std::runtime_error("--set expects section.key=value, got " + o);
+      wcfg.set(o.substr(0, eq), o.substr(eq + 1));
+      std::printf("# override: %s\n", o.c_str());
+    }
     wbc = std::make_unique<controllers::WbcDemoController>(robot, wcfg, controllers::demoFromString(demo));
     common::RobotState s0;
     const auto g0 = simulator.groundTruth();
