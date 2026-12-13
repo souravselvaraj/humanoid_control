@@ -251,39 +251,23 @@ These are M11/M12 by design.
 
 **Next:** M4, the weighted and hierarchical WBC.
 
-## M4 — Whole-body controller (2026-12-13; demonstrations complete on ground truth)
-**Done**
-- **`humanoid_wbc`:**
-  - `LexicographicSolver`: strict hierarchy and weighted mode, exact preservation, rank-revealing; MATHEMATICS §11.
-  - `WholeBodyController`: full floating-base dynamics with armature; hard contact acceleration with position stabilization; wrench cones (6D surface or 3D point, on any frame); torque limits; joint viability; independent verification.
-  - Reusable tasks: frame position and orientation, CoM, centroidal momentum, posture over any joint subset, contact wrench, torque, acceleration.
-- **Dense QP backends** (HPIPM, ProxQP) in `humanoid_optimization`.
-- **`humanoid_controllers::WbcDemoController`:** configurable levels and weights; LIP-feasible weight shifts; kinematic touchdown; terrain-foothold anchors; bounded failure handling.
-- **`g1_sim --controller wbc`:** `--set` overrides; telemetry CSV.
+## M4 — Whole-body controller (2026-12-13; demonstrations complete on ground truth; corrected)
+**Done:** the WBC core, tasks and demos described in the M4 entries above.
 
-**Tests**
-- `test_lexicographic` (7): analytic cases and an independent HPIPM equality cascade.
-- `test_wbc` (6): equilibrium, ideal-plant squat, hierarchy preservation vs weighted compromise, task activation and level changes, contact activation, backend agreement.
-- 114 tests pass.
+**Final results:** BENCHMARKS "M4 final (corrected)".
+- **Weighted** (the operational baseline): all 7 demos with 0 failures, including 30 s of stepping in place (8 counted touchdowns), with no non-foot plant contact. It recovers every tested push.
+- **Hierarchical:** all 7 demos with 0 non-foot contacts once DOF-budgeted; a few reused-torque ticks.
 
-**Demonstrations** (MuJoCo, GROUND-TRUTH state, no delays; BENCHMARKS "M4 final"), all with 0 WBC failures in both modes:
-- double-support standing;
-- squat;
-- forward and lateral weight shift;
-- arm motion while balancing;
-- single-leg weight transfer and 4 s single-leg balance;
-- 30 s of stepping in place (8 steps).
+**Corrections recorded**
+- **Earlier hierarchical demos:** the arms struck the body. This was unmeasured, so the earlier "no non-foot contact" claim was false.
+- **Earlier weighted stepping:** it never stepped (touchdowns were not counted).
 
-**Push recovery:**
-- hierarchical: up to 20 N s lateral and 10 N s forward;
-- weighted: all tested pushes up to 20 N s lateral and 14 N s forward.
-
-**Operational baseline: weighted WBC.** Hierarchical P99 is 2.18 ms in stepping (D-030).
+**Tests:** 116 pass, including `test_wbc_closed_loop` (MuJoCo, ground truth).
 
 **Open**
-- **Hierarchical latency:** P99 above 2 ms in stepping and single support. Not profiled yet.
-- **WBC heap allocations:** not measured (Eigen temporaries, QP re-creation on dimension change).
-- **One-tick plant consistency test:** τ → `mj_forward`, comparing qacc with a and contact wrench with λ.
-- **Contact-consistency demotion retry** (MATHEMATICS §11): not implemented.
-- **Arm saturation** in hierarchical single support: arms used as a reaction mass for the level-1 CoM.
-- **Everything uses ground-truth state.** The estimator is M5, and nothing here is hardware-ready.
+- **Hierarchical first-level QP failures** in weight shifts, and its falls in backward and forward pushes.
+- **Unattributed non-foot contacts** during lateral pushes.
+- **WBC heap allocations** not measured.
+- **One-tick plant consistency test.**
+- **Contact-consistency demotion retry** (MATHEMATICS §11).
+- **Ground-truth state only** (M5).

@@ -752,7 +752,11 @@ Run with the hierarchical weights (all equal to 1), weighted mode loses the CoM:
 - Hierarchical maxima reach 2.36 ms in single-leg, which exceeds the period. With zero command delay this is not yet a real-time result: lockstep simulation does not feed latency back.
 - The Jetson is unmeasured.
 
-## M4 final — contact position stabilization with settled anchors; stepping; push recovery (2026-12-13)
+## M4 interim — contact position stabilization with settled anchors (2026-12-13) — SUPERSEDED
+> **Invalid as a final result. Use "M4 final (corrected)" below.**
+> - The hierarchical rows here had the arms striking the body: up to 6277 contact-ticks of hand on hip and of shoulder on torso. The telemetry did not measure non-foot contacts, so the claim "no non-foot plant contact" was wrong.
+> - The weighted "step in place" row **never stepped**: it stood on one foot from 3.9 s with the swing foot hovering about 4 mm up. Touchdowns were not counted.
+> - The push rows for the hierarchical mode are affected by the same collisions.
 **Changes from the first M4 table**
 - contact_kp = 100. The stance anchors are re-captured at t = 0.5 s on the settled, loaded feet, and touchdown anchors are terrain footholds (D-030).
 - Everything else as above.
@@ -794,3 +798,49 @@ The 1025 ticks above 1 ms are almost all in double-support weight shifts. **Hier
 - Neither mode steps to recover. That needs the MPC and a stepping strategy (M7–M9).
 
 **Videos (local, not committed):** `bench_results/videos/g1_wbc_{stand,squat,shift_x,shift_y,arms,single_leg,step,push_weighted}.mp4`, rendered with `tools/replay.py`.
+
+## M4 final (corrected) — DOF-budgeted hierarchy, measured non-foot contacts, counted touchdowns (2026-12-13)
+**Setup**
+- Scripts: `scripts/wbc_demo_matrix.sh` and `scripts/wbc_push_matrix.sh`.
+- Log: `benchmark_logs/m4_wbc_final.txt`.
+- **Pass criteria:** no fall, the expected touchdowns, and **zero non-foot plant contacts** (self-collision, or knee/hand/torso on the floor; counted from every MuJoCo contact that is not foot on floor).
+- Ground-truth state; contact_kp 100 with settled anchors.
+- **Hierarchical (`wbc.conf`), levels:**
+  - 2: CoM, pelvis orientation, swing foot, arm posture (22 rows within the 23 single-support DOF);
+  - 3: angular-momentum damping;
+  - 4: posture and torque.
+- **Weighted (`wbc_weighted.conf`):** swing-foot weight 2000; with 100 the swing foot could not reach the ground against the CoM task.
+
+| demo | hierarchical: failures (reused ticks), touchdowns, non-foot, CoM err, pelvis err, τ/τ_max, latency P50 / P99 / max | weighted: same |
+|---|---|---|
+| stand 5 s | 0, –, 0, 0.8 mm, 0.001, 0.08, 159 / 218 / 861 µs | 0, –, 0, 0.6 mm, 0.001, 0.08, 123 / 168 / 568 µs |
+| squat 8 cm | 0, –, 0, 0.8 mm, 0.001, 0.15, 154 / 198 / 667 µs | 0, –, 0, 8.0 mm, 0.002, 0.14, 122 / 155 / 587 µs |
+| forward shift | 0, –, 0, 1.8 mm, 0.001, 0.50, 153 / 201 / 702 µs | 0, –, 0, 2.0 mm, 0.001, 0.18, 124 / 162 / 462 µs |
+| lateral shift | 0, –, 0, 4.2 mm, 0.004, 0.20, 179 / 223 / 406 µs | 0, –, 0, 4.4 mm, 0.004, 0.18, 143 / 187 / 371 µs |
+| arm motion | 0, –, 0, 0.8 mm, 0.001, 0.14, 163 / 205 / 1109 µs | 0, –, 0, 1.1 mm, 0.001, 0.13, 124 / 157 / 498 µs |
+| single-leg balance | 3, 1, 0, 10.4 mm, 0.015, 1.00, 151 / 233 / 1735 µs | 0, 1, 0, 7.5 mm, 0.010, 0.35, 124 / 182 / 405 µs |
+| step in place 30 s | 34, 8, 0, 31.4 mm, 0.118, 1.00, 185 / 318 / 2090 µs | **0, 8, 0, 7.8 mm, 0.010, 0.35, 142 / 190 / 652 µs** |
+
+All hierarchical failures are first-level QP failures in weight-shift phases. They are covered by the bounded torque reuse, with 0 PD-fallback ticks; their cause is open.
+
+**Push recovery** (standing, 0.2 s pelvis push)
+
+| push | hierarchical | weighted |
+|---|---|---|
+| lateral 8 N s | recovers (peak 9 mm) | recovers (9 mm) |
+| lateral 14 N s | recovers (21 mm) | recovers (22 mm; 9 reused ticks) |
+| lateral 20 N s | recovers (61 mm; 13 reused) | recovers (62 mm; 49 reused) |
+| forward 6 / 10 N s | recovers (7 / 19 mm) | recovers (7 / 20 mm) |
+| backward 10 N s | **falls** | recovers (42 mm) |
+| forward 14 N s | **falls** | recovers (66 mm; 1 reused) |
+
+The lateral pushes still show 12–62 ticks of non-foot contact in both modes. These are not yet attributed; arm motion is suspected.
+
+**Conclusions (measured, ground truth, one plant).**
+- **Weighted is the operational baseline.** It passes everything, with 0 failures in every demo, P99 ≤ 190 µs and no saturation.
+- **Hierarchical works** once its levels are DOF-budgeted. Its residual failures and push weaknesses are open.
+- **DOF budgeting is essential for strict hierarchies.** A high level with many rows silently starved a lower but essential task: the swing leg folded up to the hip. A lone CoM at level 1 used the arms as reaction masses, which struck the body.
+
+**Delay sensitivity (weighted, stand and step):** 2 ms and 4 ms command delay give the same results as 0 ms (0 failures, CoM error unchanged).
+
+**Regression:** `tests/humanoid_controllers/test_wbc_closed_loop.cpp` covers weighted stand plus one step (with a touchdown count) and hierarchical stand, including the non-foot contact check.

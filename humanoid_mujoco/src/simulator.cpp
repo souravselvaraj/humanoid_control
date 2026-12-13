@@ -174,6 +174,11 @@ GroundTruth Simulator::groundTruth() const {
   }
   for (int c = 0; c < d_->ncon; ++c) {
     const mjContact& con = d_->contact[c];
+    {  // classify: foot-on-floor or anything else
+      const int b0 = con.geom[0] >= 0 ? m_->geom_bodyid[con.geom[0]] : -1, b1 = con.geom[1] >= 0 ? m_->geom_bodyid[con.geom[1]] : -1;
+      const bool foot0 = b0 == foot_body_[0] || b0 == foot_body_[1], foot1 = b1 == foot_body_[0] || b1 == foot_body_[1];
+      if (!((foot0 && b1 == 0) || (foot1 && b0 == 0))) ++g.other_contacts;
+    }
     for (int k = 0; k < 2; ++k) {
       if (con.geom[k] < 0) continue;
       const int body = m_->geom_bodyid[con.geom[k]];

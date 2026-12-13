@@ -17,8 +17,13 @@ for cfg in wbc wbc_weighted; do
 import csv, math, sys
 r = list(csv.DictReader(open(sys.argv[1])))
 dev = [math.hypot(float(x['com_x']) - float(x['com_ref_x']), float(x['com_y']) - float(x['com_ref_y'])) for x in r]
-print('peak CoM deviation %.1f mm, final %.1f mm, max pelvis orientation error %.3f rad, max applied tau/limit %.2f' % (
-    1e3 * max(dev), 1e3 * dev[-1], max(float(x['ori_err']) for x in r), max(float(x['applied_tau_ratio']) for x in r)))
+reasons = {}
+for x in r:
+    if x['ok'] == '0': reasons[x['reason']] = reasons.get(x['reason'], 0) + 1
+print('peak CoM deviation %.1f mm, final %.1f mm, max pelvis orientation error %.3f rad (final %.3f), max applied tau/limit %.2f, '
+      'non-foot contact ticks %d, failure reasons %s' % (
+    1e3 * max(dev), 1e3 * dev[-1], max(float(x['ori_err']) for x in r), float(r[-1]['ori_err']), max(float(x['applied_tau_ratio']) for x in r),
+    sum(1 for x in r if int(x['other_contacts']) > 0), reasons or '-'))
 PY
 )
     echo "$cfg push ($fx, $fy, $fz) N x 0.2 s = $(python3 -c "print(round(0.2*((${fx})**2+(${fy})**2)**0.5,1))") N s | $(echo "$summary" | grep -oE 'FALL[^|]*|failures [0-9]+, fallback ticks [0-9]+') | $stats"

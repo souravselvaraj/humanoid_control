@@ -112,7 +112,7 @@ WbcDemoController::WbcDemoController(const model::RobotModel& robot, const commo
   }
   auto arms = std::make_unique<wbc::PostureTask>("arms", arm_joints_, c.getDouble("task.arms.kp"), c.getDouble("task.arms.kd"));
   setup(*arms, "arms");
-  arms->active = demo == Demo::Arms;
+  arms->active = true;  // holds the arms (moves them in the arm demo); without it the arms act as reaction masses
   arms_ = &dynamic_cast<wbc::PostureTask&>(wbc_->addTask(std::move(arms)));
   std::vector<int> all(model::RobotModel::kNj);
   std::iota(all.begin(), all.end(), 0);

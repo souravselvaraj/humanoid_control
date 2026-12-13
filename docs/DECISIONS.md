@@ -627,3 +627,9 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
   - Hierarchical stepping has P99 2.18 ms and max 2.87 ms, missing the 2 ms period.
   - The owner's rule: keep weighted operational and preserve hierarchical.
   - The weighted mode also recovered a forward push that the hierarchical mode did not (BENCHMARKS "M4 final").
+- **DOF budgeting of the hierarchy** (corrected configuration).
+  - With the CoM alone at level 1, the hierarchy met it with the arms as reaction masses, and they struck the body. This is a property of that configuration (a PD demand beyond the CoP limit at the top level), not of strict priority as such.
+  - With 19 level-2 rows, the swing foot at level 3 had 4 of the 6 DOF it needs, and the swing leg folded up to the hip.
+  - Final levels: 2 = CoM, orientation, swing foot, arm posture (22 rows within 23 DOF); 3 = angular momentum; 4 = posture and torque.
+- **Weighted swing-foot weight 2000.** At 100 the swing foot hovered 4 mm above the ground against the CoM task (weight 1000), so the touchdown was never detected.
+- **Pass criteria now include counted touchdowns and zero non-foot plant contacts.** Results without them were invalid (BENCHMARKS "M4 interim").

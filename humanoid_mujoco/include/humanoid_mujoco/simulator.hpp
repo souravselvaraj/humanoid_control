@@ -53,6 +53,7 @@ struct GroundTruth {
   Eigen::Matrix<double, 6, 1> foot_wrench[2];    // [f; tau] on each foot from the ground, world axes,
                                                  // about that foot's sole reference point (RobotModel)
   int foot_contacts[2] = {0, 0};                 // active sphere contacts per foot
+  int other_contacts = 0;                        // every other contact (self-collision, knee/hand/torso on the floor)
 };
 
 class Simulator {

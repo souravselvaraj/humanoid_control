@@ -1,32 +1,32 @@
-# g1_sim WBC demos with contact_kp 100 and anchors re-captured after settling (final M4 configuration), both modes, HPIPM, Release, laptop, ground-truth state. Code: the M4-stepping commit.
-wbc kp100 stand | failures 0, fallback ticks 0;max CoM tracking error 0.0008 m;max applied |tau|/effort 0.07;latency median 176 us, P95 208, P99 245, max 447;
-wbc kp100 squat | failures 0, fallback ticks 0;max CoM tracking error 0.0008 m;max applied |tau|/effort 0.15;latency median 182 us, P95 206, P99 232, max 643;
-wbc kp100 shift_x | failures 0, fallback ticks 0;max CoM tracking error 0.0017 m;max applied |tau|/effort 0.18;latency median 177 us, P95 214, P99 233, max 640;
-wbc kp100 shift_y | failures 0, fallback ticks 0;max CoM tracking error 0.0041 m;max applied |tau|/effort 0.26;latency median 217 us, P95 249, P99 279, max 677;
-wbc kp100 arms | failures 0, fallback ticks 0;max CoM tracking error 0.0008 m;max applied |tau|/effort 0.13;latency median 206 us, P95 240, P99 259, max 373;
-wbc kp100 single_leg | failures 0, fallback ticks 0;max CoM tracking error 0.0029 m;max applied |tau|/effort 1.00;latency median 195 us, P95 259, P99 1052, max 2081;
-wbc kp100 step | failures 0, fallback ticks 0;max CoM tracking error 0.0032 m;max applied |tau|/effort 1.00;latency median 262 us, P95 1652, P99 2180, max 2866;
-wbc_weighted kp100 stand | failures 0, fallback ticks 0;max CoM tracking error 0.0006 m;max applied |tau|/effort 0.08;latency median 134 us, P95 166, P99 200, max 404;
-wbc_weighted kp100 squat | failures 0, fallback ticks 0;max CoM tracking error 0.0079 m;max applied |tau|/effort 0.15;latency median 133 us, P95 153, P99 168, max 319;
-wbc_weighted kp100 shift_x | failures 0, fallback ticks 0;max CoM tracking error 0.0020 m;max applied |tau|/effort 0.18;latency median 132 us, P95 151, P99 171, max 537;
-wbc_weighted kp100 shift_y | failures 0, fallback ticks 0;max CoM tracking error 0.0044 m;max applied |tau|/effort 0.18;latency median 152 us, P95 183, P99 200, max 437;
-wbc_weighted kp100 arms | failures 0, fallback ticks 0;max CoM tracking error 0.0011 m;max applied |tau|/effort 0.13;latency median 133 us, P95 154, P99 168, max 629;
-wbc_weighted kp100 single_leg | failures 0, fallback ticks 0;max CoM tracking error 0.0062 m;max applied |tau|/effort 0.31;latency median 115 us, P95 171, P99 199, max 375;
-wbc_weighted kp100 step | failures 0, fallback ticks 0;max CoM tracking error 0.0062 m;max applied |tau|/effort 0.32;latency median 110 us, P95 149, P99 172, max 391;
+# FINAL M4 (corrected): scripts/wbc_demo_matrix.sh and scripts/wbc_push_matrix.sh; DOF-budgeted hierarchy (wbc.conf), weighted with swing weight 2000 (wbc_weighted.conf); contact_kp 100 with settled anchors; Release laptop; GROUND-TRUTH state. Code: the M4-corrections commit.
+wbc stand 5s | failures 0, fallback ticks 0;max CoM tracking error 0.0008 m;max applied |tau|/effort 0.08;latency median 159 us, P95 193, P99 218, max 861; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.001 rad
+wbc squat 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0008 m;max applied |tau|/effort 0.15;latency median 154 us, P95 179, P99 198, max 667; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.001 rad
+wbc shift_x 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0018 m;max applied |tau|/effort 0.50;latency median 153 us, P95 173, P99 201, max 702; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.001 rad
+wbc shift_y 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0042 m;max applied |tau|/effort 0.20;latency median 179 us, P95 204, P99 223, max 406; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.004 rad
+wbc arms 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0008 m;max applied |tau|/effort 0.14;latency median 163 us, P95 189, P99 205, max 1109; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.001 rad
+wbc single_leg 14s | failures 3, fallback ticks 0;max CoM tracking error 0.0104 m;max applied |tau|/effort 1.00;latency median 151 us, P95 202, P99 233, max 1735; touchdowns 1, non-foot contact ticks 0, max pelvis error 0.015 rad
+wbc step 30s | failures 34, fallback ticks 0;max CoM tracking error 0.0314 m;max applied |tau|/effort 1.00;latency median 185 us, P95 241, P99 318, max 2090; touchdowns 8, non-foot contact ticks 0, max pelvis error 0.118 rad
+wbc_weighted stand 5s | failures 0, fallback ticks 0;max CoM tracking error 0.0006 m;max applied |tau|/effort 0.08;latency median 123 us, P95 144, P99 168, max 568; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.001 rad
+wbc_weighted squat 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0080 m;max applied |tau|/effort 0.14;latency median 122 us, P95 145, P99 155, max 587; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.002 rad
+wbc_weighted shift_x 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0020 m;max applied |tau|/effort 0.18;latency median 124 us, P95 149, P99 162, max 462; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.001 rad
+wbc_weighted shift_y 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0044 m;max applied |tau|/effort 0.18;latency median 143 us, P95 170, P99 187, max 371; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.004 rad
+wbc_weighted arms 10s | failures 0, fallback ticks 0;max CoM tracking error 0.0011 m;max applied |tau|/effort 0.13;latency median 124 us, P95 143, P99 157, max 498; touchdowns 0, non-foot contact ticks 0, max pelvis error 0.001 rad
+wbc_weighted single_leg 14s | failures 0, fallback ticks 0;max CoM tracking error 0.0075 m;max applied |tau|/effort 0.35;latency median 124 us, P95 164, P99 182, max 405; touchdowns 1, non-foot contact ticks 0, max pelvis error 0.010 rad
+wbc_weighted step 30s | failures 0, fallback ticks 0;max CoM tracking error 0.0078 m;max applied |tau|/effort 0.35;latency median 142 us, P95 172, P99 190, max 652; touchdowns 8, non-foot contact ticks 0, max pelvis error 0.010 rad
 
-# scripts/wbc_push_matrix.sh (0.2 s pelvis pushes at t = 1 s, standing)
-wbc push (0, 40, 0) N x 0.2 s = 8.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 9.0 mm, final 0.1 mm, max pelvis orientation error 0.035 rad, max applied tau/limit 0.13
-wbc push (0, 70, 0) N x 0.2 s = 14.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 15.6 mm, final 1.0 mm, max pelvis orientation error 0.072 rad, max applied tau/limit 1.00
-wbc push (0, 100, 0) N x 0.2 s = 20.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 22.4 mm, final 3.2 mm, max pelvis orientation error 0.816 rad, max applied tau/limit 1.00
-wbc push (30, 0, 0) N x 0.2 s = 6.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 6.5 mm, final 0.1 mm, max pelvis orientation error 0.027 rad, max applied tau/limit 0.31
-wbc push (50, 0, 0) N x 0.2 s = 10.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 11.4 mm, final 0.4 mm, max pelvis orientation error 0.395 rad, max applied tau/limit 1.00
-wbc push (-50, 0, 0) N x 0.2 s = 10.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 10.9 mm, final 0.3 mm, max pelvis orientation error 0.057 rad, max applied tau/limit 1.00
-wbc push (70, 0, 0) N x 0.2 s = 14.0 N s | FALL detected at t = 2.304 s (base height 0.400 m) wbc: ticks 1152 
-failures 181, fallback ticks 116 | peak CoM deviation 137.5 mm, final 137.5 mm, max pelvis orientation error 2.067 rad, max applied tau/limit 1.00
-wbc_weighted push (0, 40, 0) N x 0.2 s = 8.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 9.1 mm, final 0.1 mm, max pelvis orientation error 0.036 rad, max applied tau/limit 0.13
-wbc_weighted push (0, 70, 0) N x 0.2 s = 14.0 N s | failures 2, fallback ticks 0 | peak CoM deviation 21.4 mm, final 0.2 mm, max pelvis orientation error 0.065 rad, max applied tau/limit 0.26
-wbc_weighted push (0, 100, 0) N x 0.2 s = 20.0 N s | failures 58, fallback ticks 0 | peak CoM deviation 61.2 mm, final 0.2 mm, max pelvis orientation error 0.092 rad, max applied tau/limit 0.29
-wbc_weighted push (30, 0, 0) N x 0.2 s = 6.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 6.7 mm, final 0.1 mm, max pelvis orientation error 0.028 rad, max applied tau/limit 0.31
-wbc_weighted push (50, 0, 0) N x 0.2 s = 10.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 20.0 mm, final 0.1 mm, max pelvis orientation error 0.046 rad, max applied tau/limit 0.35
-wbc_weighted push (-50, 0, 0) N x 0.2 s = 10.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 41.7 mm, final 0.2 mm, max pelvis orientation error 0.041 rad, max applied tau/limit 0.14
-wbc_weighted push (70, 0, 0) N x 0.2 s = 14.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 65.9 mm, final 0.2 mm, max pelvis orientation error 0.064 rad, max applied tau/limit 0.39
+wbc push (0, 40, 0) N x 0.2 s = 8.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 9.0 mm, final 0.1 mm, max pelvis orientation error 0.035 rad (final 0.000), max applied tau/limit 0.13, non-foot contact ticks 12, failure reasons -
+wbc push (0, 70, 0) N x 0.2 s = 14.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 21.0 mm, final 0.2 mm, max pelvis orientation error 0.064 rad (final 0.003), max applied tau/limit 0.24, non-foot contact ticks 48, failure reasons -
+wbc push (0, 100, 0) N x 0.2 s = 20.0 N s | failures 13, fallback ticks 0 | peak CoM deviation 60.6 mm, final 0.2 mm, max pelvis orientation error 0.090 rad (final 0.003), max applied tau/limit 0.31, non-foot contact ticks 61, failure reasons {'FirstLevelQpFailure': 13}
+wbc push (30, 0, 0) N x 0.2 s = 6.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 6.5 mm, final 0.1 mm, max pelvis orientation error 0.027 rad (final 0.001), max applied tau/limit 0.38, non-foot contact ticks 0, failure reasons -
+wbc push (50, 0, 0) N x 0.2 s = 10.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 19.0 mm, final 0.3 mm, max pelvis orientation error 0.045 rad (final 0.000), max applied tau/limit 0.49, non-foot contact ticks 0, failure reasons -
+wbc push (-50, 0, 0) N x 0.2 s = 10.0 N s | FALL detected at t = 2.612 s (base height 0.397 m) wbc: ticks 1306 
+failures 6, fallback ticks 0 | peak CoM deviation 416.1 mm, final 416.1 mm, max pelvis orientation error 0.169 rad (final 0.169), max applied tau/limit 0.91, non-foot contact ticks 0, failure reasons {'FirstLevelQpFailure': 6}
+wbc push (70, 0, 0) N x 0.2 s = 14.0 N s | FALL detected at t = 3.402 s (base height 0.398 m) wbc: ticks 1701 
+failures 74, fallback ticks 16 | peak CoM deviation 375.3 mm, final 375.3 mm, max pelvis orientation error 0.788 rad (final 0.250), max applied tau/limit 1.00, non-foot contact ticks 28, failure reasons {'FirstLevelQpFailure': 74}
+wbc_weighted push (0, 40, 0) N x 0.2 s = 8.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 9.1 mm, final 0.1 mm, max pelvis orientation error 0.036 rad (final 0.000), max applied tau/limit 0.13, non-foot contact ticks 21, failure reasons -
+wbc_weighted push (0, 70, 0) N x 0.2 s = 14.0 N s | failures 9, fallback ticks 0 | peak CoM deviation 21.5 mm, final 0.2 mm, max pelvis orientation error 0.065 rad (final 0.002), max applied tau/limit 0.25, non-foot contact ticks 49, failure reasons {'FirstLevelQpFailure': 9}
+wbc_weighted push (0, 100, 0) N x 0.2 s = 20.0 N s | failures 49, fallback ticks 0 | peak CoM deviation 62.0 mm, final 0.2 mm, max pelvis orientation error 0.092 rad (final 0.002), max applied tau/limit 0.29, non-foot contact ticks 62, failure reasons {'FirstLevelQpFailure': 49}
+wbc_weighted push (30, 0, 0) N x 0.2 s = 6.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 6.7 mm, final 0.1 mm, max pelvis orientation error 0.028 rad (final 0.000), max applied tau/limit 0.31, non-foot contact ticks 0, failure reasons -
+wbc_weighted push (50, 0, 0) N x 0.2 s = 10.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 20.1 mm, final 0.1 mm, max pelvis orientation error 0.046 rad (final 0.000), max applied tau/limit 0.35, non-foot contact ticks 0, failure reasons -
+wbc_weighted push (-50, 0, 0) N x 0.2 s = 10.0 N s | failures 0, fallback ticks 0 | peak CoM deviation 42.3 mm, final 0.2 mm, max pelvis orientation error 0.041 rad (final 0.000), max applied tau/limit 0.14, non-foot contact ticks 0, failure reasons -
+wbc_weighted push (70, 0, 0) N x 0.2 s = 14.0 N s | failures 1, fallback ticks 0 | peak CoM deviation 66.4 mm, final 0.2 mm, max pelvis orientation error 0.064 rad (final 0.000), max applied tau/limit 0.39, non-foot contact ticks 0, failure reasons {'FirstLevelQpFailure': 1}

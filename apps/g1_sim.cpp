@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
   if (csv)
     std::fprintf(csv, "t,phase,ok,fallback,com_ref_x,com_ref_y,com_ref_z,com_x,com_y,com_z,ori_err,lambda_l_fz,lambda_r_fz,gt_l_fz,gt_r_fz,"
                       "contact_l,contact_r,swing_ref_z,swing_z,tau_ratio_max,tau_sat_joint,solve_us,total_us,dyn_res,levels,status,reason,"
-                      "plant_contacts_l,plant_contacts_r,applied_tau_ratio\n");
+                      "plant_contacts_l,plant_contacts_r,applied_tau_ratio,other_contacts\n");
 
   const double control_dt = 0.002;  // 500 Hz command rate
   const auto t0 = std::chrono::steady_clock::now();
@@ -154,12 +154,12 @@ int main(int argc, char** argv) {
       worst_tau = std::max(worst_tau, applied);
       if (out.ok) worst_dyn = std::max(worst_dyn, out.dynamics_residual);
       if (csv)
-        std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f\n", t,
+        std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f,%d\n", t,
                      ds.phase.c_str(), out.ok, ds.fallback, ds.com_ref.x(), ds.com_ref.y(), ds.com_ref.z(), ds.com.x(), ds.com.y(), ds.com.z(),
                      ds.orientation_error, out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), ds.contact[0],
                      ds.contact[1], ds.swing_ref.z(), ds.swing.z(), tr, robot.jointNames()[static_cast<std::size_t>(tj)].c_str(), out.solve_us,
                      out.total_us, out.dynamics_residual, out.level_residual.size(), wbc::toString(out.status), out.reason.empty() ? "-" : out.reason.c_str(),
-                     gt.foot_contacts[0], gt.foot_contacts[1], applied);
+                     gt.foot_contacts[0], gt.foot_contacts[1], applied, gt.other_contacts);
     }
     simulator.setCommand(cmd);
     simulator.advance(control_dt);

@@ -87,3 +87,10 @@ if(HC_WITH_MUJOCO)
   target_link_libraries(test_simulator PRIVATE humanoid_mujoco humanoid_model)
   target_compile_definitions(test_simulator PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
 endif()
+
+# humanoid_controllers: WBC closed loop on the MuJoCo plant (ground truth).
+if(HC_WITH_MUJOCO)
+  humanoid_add_test(test_wbc_closed_loop humanoid_controllers/test_wbc_closed_loop.cpp)
+  target_link_libraries(test_wbc_closed_loop PRIVATE humanoid_controllers humanoid_mujoco)
+  target_compile_definitions(test_wbc_closed_loop PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
+endif()
