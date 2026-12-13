@@ -1,12 +1,12 @@
-# M7 push comparison (scripts/mpc_push_comparison.sh), mpc.sigma_hang 0.005 (D-037 revision)
+# M7 push comparison (scripts/mpc_push_comparison.sh), mpc.sigma_hang 0.005 (D-037 revision); regenerated 2026-12-13 with the code of the review's last commit (D-046); laptop Release, unpinned
 push (0, 40) N x 0.2 s = 8.0 N s | WBC-only: stands  peak CoM deviation   9.2 mm, final   0.1 mm failures 0 | MPC+WBC: stands  peak CoM deviation  11.8 mm, final   0.6 mm rejected 0, wbc failures 0
 push (0, 70) N x 0.2 s = 14.0 N s | WBC-only: stands  peak CoM deviation  21.7 mm, final   0.2 mm failures 0 | MPC+WBC: stands  peak CoM deviation  25.7 mm, final   1.3 mm rejected 0, wbc failures 0
 push (0, 100) N x 0.2 s = 20.0 N s | WBC-only: stands  peak CoM deviation  63.2 mm, final   0.2 mm failures 1 | MPC+WBC: stands  peak CoM deviation  68.9 mm, final   1.1 mm rejected 0, wbc failures 0
-push (0, 150) N x 0.2 s = 30.0 N s | WBC-only: FALLS   peak CoM deviation 689.4 mm, final 689.4 mm failures 219 | MPC+WBC: FALLS   peak CoM deviation 688.1 mm, final 688.1 mm rejected 39, wbc failures 131
-push (0, 200) N x 0.2 s = 40.0 N s | WBC-only: FALLS   peak CoM deviation 682.3 mm, final 682.3 mm failures 261 | MPC+WBC: FALLS   peak CoM deviation 690.8 mm, final 690.8 mm rejected 31, wbc failures 175
+push (0, 150) N x 0.2 s = 30.0 N s | WBC-only: FALLS   peak CoM deviation 689.4 mm, final 689.4 mm failures 219 | MPC+WBC: FALLS   peak CoM deviation 494.4 mm, final 494.4 mm rejected 31, wbc failures 136
+push (0, 200) N x 0.2 s = 40.0 N s | WBC-only: FALLS   peak CoM deviation 682.3 mm, final 682.3 mm failures 261 | MPC+WBC: FALLS   peak CoM deviation 524.2 mm, final 524.2 mm rejected 26, wbc failures 120
 push (50, 0) N x 0.2 s = 10.0 N s | WBC-only: stands  peak CoM deviation  20.4 mm, final   0.1 mm failures 0 | MPC+WBC: stands  peak CoM deviation  25.2 mm, final   0.7 mm rejected 0, wbc failures 0
-push (100, 0) N x 0.2 s = 20.0 N s | WBC-only: FALLS   peak CoM deviation 579.6 mm, final 579.6 mm failures 44 | MPC+WBC: FALLS   peak CoM deviation 522.5 mm, final 522.5 mm rejected 23, wbc failures 99
-push (150, 0) N x 0.2 s = 30.0 N s | WBC-only: FALLS   peak CoM deviation 585.0 mm, final 585.0 mm failures 46 | MPC+WBC: FALLS   peak CoM deviation 528.8 mm, final 528.8 mm rejected 24, wbc failures 138
+push (100, 0) N x 0.2 s = 20.0 N s | WBC-only: FALLS   peak CoM deviation 579.6 mm, final 579.6 mm failures 44 | MPC+WBC: FALLS   peak CoM deviation 739.1 mm, final 739.1 mm rejected 50, wbc failures 29
+push (150, 0) N x 0.2 s = 30.0 N s | WBC-only: FALLS   peak CoM deviation 585.0 mm, final 585.0 mm failures 46 | MPC+WBC: FALLS   peak CoM deviation 628.1 mm, final 628.1 mm rejected 34, wbc failures 9
 push (-50, 0) N x 0.2 s = 10.0 N s | WBC-only: stands  peak CoM deviation  44.0 mm, final   0.2 mm failures 0 | MPC+WBC: stands  peak CoM deviation  52.9 mm, final   0.6 mm rejected 0, wbc failures 0
-push (-100, 0) N x 0.2 s = 20.0 N s | WBC-only: FALLS   peak CoM deviation 423.4 mm, final 423.4 mm failures 7 | MPC+WBC: FALLS   peak CoM deviation 396.5 mm, final 396.5 mm rejected 20, wbc failures 131
-push (-150, 0) N x 0.2 s = 30.0 N s | WBC-only: FALLS   peak CoM deviation 434.3 mm, final 434.3 mm failures 11 | MPC+WBC: FALLS   peak CoM deviation 407.2 mm, final 407.2 mm rejected 20, wbc failures 146
+push (-100, 0) N x 0.2 s = 20.0 N s | WBC-only: FALLS   peak CoM deviation 423.4 mm, final 423.4 mm failures 7 | MPC+WBC: FALLS   peak CoM deviation 616.4 mm, final 616.4 mm rejected 35, wbc failures 8
+push (-150, 0) N x 0.2 s = 30.0 N s | WBC-only: FALLS   peak CoM deviation 434.3 mm, final 434.3 mm failures 11 | MPC+WBC: FALLS   peak CoM deviation 462.4 mm, final 462.4 mm rejected 29, wbc failures 9

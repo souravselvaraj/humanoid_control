@@ -136,6 +136,7 @@ class MpcWbcController {
   double mismatch_bound_contact = 0.32;  // [s] type A bound (max_late + policy_delay; set from the config)
   double mismatch_bound_swing = 0.06;    // [s] type B bound (policy_delay + 2 MPC periods)
   double contact_loss_height = 0.015;    // [m] a contact foot this much above the other (double support): lifted
+  double late_touchdown_height = 0.005;  // [m] touchdown height criterion once a touchdown is late (D-046; 1.5 mm before)
   // Fault injection: the next `ticks` MPC plans are corrupted before the gate (mpc::PlanFault; D-041). Lockstep:
   // applied directly; realtime: handed to the worker, which owns the MPC.
   void injectPlanFault(mpc::PlanFault f, int ticks);
@@ -215,6 +216,7 @@ class MpcWbcController {
   std::array<double, 2> mismatch_since_{{-1.0, -1.0}};
   std::array<bool, 2> contact_lost_{{false, false}};
   std::array<int, 2> lift_ticks_{{0, 0}};
+  std::array<int, 2> late_ticks_{{0, 0}};  // late-touchdown detection (D-046)
   std::array<double, 2> td_delay_s_{{0.0, 0.0}}, td_delay_until_{{0.0, 0.0}};  // injected touchdown-detection delay
   std::array<bool, 2> early_td_{{false, false}};
   void contactLossAndRecontact(double t, const std::array<bool, 2>& touch, const std::array<pinocchio::SE3, 2>& soles);

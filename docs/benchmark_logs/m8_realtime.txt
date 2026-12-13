@@ -1,30 +1,50 @@
-# M8 realtime (g1_mpc_sim --realtime); laptop stock kernel, no privileged changes; ground truth unless noted
+# M8 realtime (g1_mpc_sim --realtime); laptop stock kernel, no privileged changes; ground truth unless noted; regenerated 2026-12-13 with the code of the review's last commit (D-046); laptop Release, unpinned
 == --gait stand --duration 30 --realtime
-mpc: ticks 1450, published 1450, rejected 0 | cold start 23.7 ms | per tick median 7.60 ms, P99 9.63, max 11.89 (lockstep: not fed back to time)
-realtime: tick work (controller + plant) median 362 us, P99 763, max 1160 | wake-up lateness median 105 us, P99 332, max 1999 | overruns 2 of 15000 ticks | MPC policy arrival age median 10.0 ms, P99 12.0, max 26.0 | deadline misses 1, inputs dropped 0
+mpc: ticks 1450, published 1450, rejected 0 | cold start 23.1 ms | per tick median 7.55 ms, P99 9.73, max 11.22 (lockstep: not fed back to time)
+gate (every plan, D-041): time median 237 us, P99 341, max 519 | max initial-state error 6.5e-19 | max defects: hbar lin 4.8e-17 m/s, hbar ang 2.2e-09 m^2/s, base pos 5.0e-09 m, ori 2.5e-09 rad, joints 5.6e-17 rad | max plan stance rows (k >= 1) 1.4e-06 m/s
+policy: stale ticks 0 (waiting for the first 13), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 0.13 % | MPC vs WBC left f_z (double support) max 0.7 N | published stage-0 stance residual max 5.23e-07 m/s
+realtime: tick work (controller + plant) median 364 us, P99 906, max 1173 | wake-up lateness median 65 us, P99 253, max 917 | overruns 0 of 15000 ticks | MPC policy arrival age median 10.0 ms, P99 12.0, max 26.0 | deadline misses 1, inputs dropped 0
 safety: mode nominal (latched faults 0x0, escalated at -1.000 s) | degraded ticks 0 (torque clamped/rate-limited 0), fallback ticks 0, damping ticks 0
-wbc: failures 0, fallback ticks 0 | latency median 259 us, P99 592, max 852 | max |tau|/effort 0.08 | max feed-forward torque rate 184 N m/s
-tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+checkpoints: 0 ticks without a controller (invalid observation or state)
+wbc: failures 0, fallback ticks 0 | latency median 263 us, P99 674, max 869 | max |tau|/effort 0.08 | max feed-forward torque rate 184 N m/s
+wbc regularization: [level 1: coupled 0/15000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0 | pelvis tilt (ground truth, before any fall): max 0.002 rad, final 0.001 rad
 t 30.000 s | base (0.0002, -0.0000, 0.7719), yaw 0.000 rad, base speed 0.000 m/s | planner mode stand | standing | wall 30.0 s
 == --gait walk --vx 0.1 --duration 30 --realtime
-mpc: ticks 1448, published 1448, rejected 0 | cold start 64.2 ms | per tick median 10.20 ms, P99 12.57, max 15.05 (lockstep: not fed back to time)
-realtime: tick work (controller + plant) median 382 us, P99 1122, max 2355 | wake-up lateness median 122 us, P99 301, max 851 | overruns 1 of 15000 ticks | MPC policy arrival age median 12.0 ms, P99 14.0, max 66.0 | deadline misses 1, inputs dropped 4
+mpc: ticks 1450, published 1449, rejected 1 [stance_residual_plan: 1] | cold start 35.4 ms | per tick median 9.18 ms, P99 13.42, max 16.12 (lockstep: not fed back to time)
+gate (every plan, D-041): time median 240 us, P99 358, max 546 | max initial-state error 3.6e-15 | max defects: hbar lin 1.6e-13 m/s, hbar ang 8.2e-04 m^2/s, base pos 1.1e-04 m, ori 4.0e-04 rad, joints 2.6e-13 rad | max plan stance rows (k >= 1) 1.2e-02 m/s
+policy: stale ticks 0 (waiting for the first 19), contact-mode mismatch ticks 186 | MPC sum f_z vs m g max 40.77 % | MPC vs WBC left f_z (double support) max 69.7 N | published stage-0 stance residual max 6.92e-03 m/s
+realtime: tick work (controller + plant) median 393 us, P99 1102, max 1554 | wake-up lateness median 65 us, P99 352, max 1446 | overruns 0 of 15000 ticks | MPC policy arrival age median 12.0 ms, P99 16.0, max 38.0 | deadline misses 2, inputs dropped 0
 safety: mode nominal (latched faults 0x0, escalated at -1.000 s) | degraded ticks 0 (torque clamped/rate-limited 0), fallback ticks 0, damping ticks 0
-wbc: failures 0, fallback ticks 0 | latency median 286 us, P99 945, max 1448 | max |tau|/effort 0.48 | max feed-forward torque rate 20808 N m/s
-tracking (after settle): max CoM error 0.0022 m, max pelvis orientation error 0.030 rad | steps 26 | non-foot contact ticks 0
-t 30.000 s | base (2.7892, 0.0019, 0.7710), yaw -0.000 rad, base speed 0.232 m/s | planner mode stepping | standing | wall 30.0 s
+checkpoints: 0 ticks without a controller (invalid observation or state)
+wbc: failures 0, fallback ticks 0 | latency median 307 us, P99 908, max 1299 | max |tau|/effort 0.48 | max feed-forward torque rate 20602 N m/s
+wbc regularization: [level 1: coupled 0/15000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+tracking (after settle): max CoM error 0.0022 m, max pelvis orientation error 0.031 rad | steps 26 | non-foot contact ticks 0 | pelvis tilt (ground truth, before any fall): max 0.079 rad, final 0.003 rad
+t 30.000 s | base (2.7891, 0.0020, 0.7710), yaw -0.000 rad, base speed 0.232 m/s | planner mode stepping | standing | wall 30.0 s
 == --gait walk --vx 0.1 --wz 0.15 --duration 30 --realtime
-mpc: ticks 1450, published 1440, rejected 10 [stance_residual: 10] | cold start 36.6 ms | per tick median 8.18 ms, P99 11.34, max 13.94 (lockstep: not fed back to time)
-realtime: tick work (controller + plant) median 386 us, P99 1162, max 2125 | wake-up lateness median 61 us, P99 312, max 2091 | overruns 4 of 15000 ticks | MPC policy arrival age median 10.0 ms, P99 14.0, max 38.0 | deadline misses 2, inputs dropped 0
+mpc: ticks 1449, published 1437, rejected 12 [stance_residual: 10] [stance_residual_plan: 2] | cold start 47.6 ms | per tick median 9.66 ms, P99 13.13, max 15.50 (lockstep: not fed back to time)
+gate (every plan, D-041): time median 246 us, P99 358, max 576 | max initial-state error 2.8e-15 | max defects: hbar lin 8.0e-14 m/s, hbar ang 8.3e-04 m^2/s, base pos 1.3e-04 m, ori 3.0e-04 rad, joints 1.3e-13 rad | max plan stance rows (k >= 1) 1.1e-02 m/s
+policy: stale ticks 0 (waiting for the first 25), contact-mode mismatch ticks 186 | MPC sum f_z vs m g max 43.89 % | MPC vs WBC left f_z (double support) max 76.6 N | published stage-0 stance residual max 9.53e-03 m/s
+realtime: tick work (controller + plant) median 404 us, P99 1110, max 2001 | wake-up lateness median 63 us, P99 418, max 953 | overruns 1 of 15000 ticks | MPC policy arrival age median 12.0 ms, P99 16.0, max 50.0 | deadline misses 1, inputs dropped 1
 safety: mode nominal (latched faults 0x0, escalated at -1.000 s) | degraded ticks 0 (torque clamped/rate-limited 0), fallback ticks 0, damping ticks 0
-wbc: failures 0, fallback ticks 0 | latency median 310 us, P99 942, max 1928 | max |tau|/effort 0.53 | max feed-forward torque rate 22818 N m/s
-tracking (after settle): max CoM error 0.0024 m, max pelvis orientation error 0.031 rad | steps 26 | non-foot contact ticks 0
-t 30.000 s | base (-0.5927, 0.9783, 0.7712), yaw -2.091 rad, base speed 0.238 m/s | planner mode stepping | standing | wall 30.0 s
+checkpoints: 0 ticks without a controller (invalid observation or state)
+wbc: failures 0, fallback ticks 0 | latency median 323 us, P99 900, max 1601 | max |tau|/effort 0.53 | max feed-forward torque rate 22779 N m/s
+wbc regularization: [level 1: coupled 0/15000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+tracking (after settle): max CoM error 0.0024 m, max pelvis orientation error 0.031 rad | steps 26 | non-foot contact ticks 0 | pelvis tilt (ground truth, before any fall): max 0.086 rad, final 0.007 rad
+t 30.000 s | base (-0.5926, 0.9783, 0.7712), yaw -2.092 rad, base speed 0.238 m/s | planner mode stepping | standing | wall 30.0 s
 == --gait walk --vx 0.1 --duration 30 --estimator kf --realtime
-mpc: ticks 1450, published 1450, rejected 0 | cold start 34.1 ms | per tick median 8.58 ms, P99 12.69, max 18.30 (lockstep: not fed back to time)
-realtime: tick work (controller + plant) median 375 us, P99 1061, max 2304 | wake-up lateness median 62 us, P99 359, max 2050 | overruns 12 of 15000 ticks | MPC policy arrival age median 10.0 ms, P99 14.0, max 36.0 | deadline misses 2, inputs dropped 0
-estimation (vs ground truth): base position drift max xy 0.0030 m, z 0.0021 m | world velocity error max 0.257 m/s (at t = 0.010 s; after 1.0 s: 0.074), RMS 0.009 m/s | orientation max 0.0008 rad | angular velocity max 0.091 rad/s
+mpc: ticks 1449, published 1448, rejected 1 [stance_residual_plan: 1] | cold start 42.7 ms | per tick median 8.85 ms, P99 13.32, max 18.71 (lockstep: not fed back to time)
+gate (every plan, D-041): time median 238 us, P99 389, max 612 | max initial-state error 3.6e-15 | max defects: hbar lin 2.3e-14 m/s, hbar ang 7.8e-04 m^2/s, base pos 1.2e-04 m, ori 4.1e-04 rad, joints 4.1e-14 rad | max plan stance rows (k >= 1) 1.2e-02 m/s
+policy: stale ticks 0 (waiting for the first 22), contact-mode mismatch ticks 186 | MPC sum f_z vs m g max 35.82 % | MPC vs WBC left f_z (double support) max 79.6 N | published stage-0 stance residual max 5.48e-03 m/s
+realtime: tick work (controller + plant) median 452 us, P99 1261, max 1792 | wake-up lateness median 64 us, P99 340, max 856 | overruns 0 of 15000 ticks | MPC policy arrival age median 10.0 ms, P99 16.0, max 44.0 | deadline misses 1, inputs dropped 1
+estimation (vs ground truth): base position drift max xy 0.0029 m, z 0.0020 m | world velocity error max 0.254 m/s (at t = 0.010 s; after 1.0 s: 0.027), RMS 0.007 m/s | orientation max 0.0008 rad | angular velocity max 0.091 rad/s
 safety: mode nominal (latched faults 0x0, escalated at -1.000 s) | degraded ticks 0 (torque clamped/rate-limited 0), fallback ticks 0, damping ticks 0
-wbc: failures 0, fallback ticks 0 | latency median 282 us, P99 835, max 1884 | max |tau|/effort 0.46 | max feed-forward torque rate 18830 N m/s
-tracking (after settle): max CoM error 0.0022 m, max pelvis orientation error 0.028 rad | steps 26 | non-foot contact ticks 0
-t 30.000 s | base (2.7905, 0.0042, 0.7708), yaw 0.001 rad, base speed 0.231 m/s | planner mode stepping | standing | wall 30.0 s
+checkpoints: 0 ticks without a controller (invalid observation or state) | KF: accepted 14999, rejected 1 (last: -), decomposition failures 0, gated feet 0 + 0, max NIS 2.1, valid 1
+wbc: failures 0, fallback ticks 0 | latency median 333 us, P99 1013, max 1628 | max |tau|/effort 0.46 | max feed-forward torque rate 20270 N m/s
+wbc regularization: [level 1: coupled 0/15000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+tracking (after settle): max CoM error 0.0021 m, max pelvis orientation error 0.029 rad | steps 26 | non-foot contact ticks 0 | pelvis tilt (ground truth, before any fall): max 0.079 rad, final 0.002 rad
+t 30.000 s | base (2.7893, 0.0046, 0.7709), yaw 0.001 rad, base speed 0.231 m/s | planner mode stepping | standing | wall 30.0 s

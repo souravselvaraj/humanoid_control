@@ -170,6 +170,7 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   if (mpc_start_ < settle_time) throw std::invalid_argument("mpc.start_time must be after the anchor settling (0.5 s)");
   mismatch_bound_contact = c.getDouble("gait.max_late") + policy_delay_;
   contact_adaptation = c.getBool("mpc.contact_adaptation", true);
+  late_touchdown_height = c.getDouble("mpc.late_touchdown_height", late_touchdown_height);
   recovery.enabled = c.getBool("recovery.enabled", recovery.enabled);
   recovery.margin = c.getDouble("recovery.margin", recovery.margin);
   recovery.max_step = c.getDouble("recovery.max_step", recovery.max_step);
@@ -336,6 +337,13 @@ void MpcWbcController::detectTouchdown(const common::RobotState& state, std::arr
     const double h = soles[static_cast<std::size_t>(i)].translation().z() - ground;
     touch_ticks_[static_cast<std::size_t>(i)] = h <= 0.0015 ? touch_ticks_[static_cast<std::size_t>(i)] + 1 : 0;
     touch[static_cast<std::size_t>(i)] = touch_ticks_[static_cast<std::size_t>(i)] >= 2;
+    // Late touchdown (D-046): once the planner holds a late swing (the touchdown was due; the swing target keeps the
+    // foot descending), a height <= late_touchdown_height (two ticks) is a touchdown. The estimated sole height can
+    // stay a few millimetres above the ground in real contact (encoder and IMU orientation biases plus noise): the
+    // 1.5 mm criterion missed such touchdowns and the robot fell in the sensor-bias sweep. Threshold: D-046.
+    const auto ii = static_cast<std::size_t>(i);
+    late_ticks_[ii] = planner_.holding(i) && h <= late_touchdown_height ? late_ticks_[ii] + 1 : 0;
+    if (late_ticks_[ii] >= 2) touch[ii] = true;
     // Fault injection (D-043).
     // Delayed detection: the first detected touchdown of the foot arms the delay; detections are suppressed until
     // it has elapsed (the foot meanwhile stands on the ground while the WBC keeps it swinging).

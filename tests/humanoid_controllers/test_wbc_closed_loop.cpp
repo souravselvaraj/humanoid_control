@@ -4,6 +4,7 @@
 #include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_controllers/wbc_demo_controller.hpp"
+#include "humanoid_estimation/kinematic_kf.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "humanoid_safety/safety_supervisor.hpp"
@@ -679,4 +680,57 @@ TEST(RecoveryStepping, NoStepIsTakenStandingUndisturbedOrAfterASmallPush) {
   EXPECT_EQ(steps, 0);
   EXPECT_TRUE(standingPushSurvived(30.0, true, &steps));  // 6 N s: the ankle strategy suffices
   EXPECT_EQ(steps, 0);
+}
+
+// Review finding 9 (D-046): with biased, noisy sensors (KF in the loop) the estimated swing-sole height can stay a few
+// millimetres above the ground after a real touchdown; the 1.5 mm criterion alone missed it and the robot fell (the
+// sensor-bias sweep, seed 6). Once the touchdown is late, a 5 mm criterion detects it (mpc.late_touchdown_height).
+TEST(ContactMismatch, LateTouchdownIsDetectedOnABiasedEstimate) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  sim::SimulatorOptions so;
+  so.seed = 6;
+  so.noise_q = 0.002;
+  so.noise_dq = 0.04;
+  so.noise_gyro = 0.01;
+  so.noise_accel = 0.1;
+  so.noise_orientation = 0.004;
+  so.bias_q = 0.002;
+  so.bias_gyro = 0.005;
+  so.bias_accel = 0.05;
+  so.bias_orientation = 0.005;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, so);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd qn = q0;
+  q0(2) += sim_cfg.getDouble("standing.clearance");
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, qn);
+  ctl.own_fallback = false;
+  ctl.setGait(planning::GaitMode::Walk, 0.1, 0.0, 0.0);
+  estimation::KinematicKf kf(robot);
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, &kf, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+  auto g = sim.groundTruth();
+  kf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
+  ctl.initialize(kf.state());
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  bool fell = false;
+  for (long tick = 0; tick < 3500; ++tick) {  // 7 s
+    const double t = 0.002 * static_cast<double>(tick);
+    loop.tick(t, sim.groundTruth().t, sim.observe(), nullptr, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    if (sim.groundTruth().q(2) < 0.5) {
+      fell = true;
+      break;
+    }
+  }
+  std::printf("  [biased KF] fell %d, steps %d, supervisor %s\n", fell, ctl.status().steps, safety::toString(sup.status().mode));
+  EXPECT_FALSE(fell);
+  EXPECT_GE(ctl.status().steps, 4);  // lift-offs from 2 s, one step per 1.1 s cycle
 }

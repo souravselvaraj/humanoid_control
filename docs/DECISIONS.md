@@ -1166,6 +1166,13 @@ Nothing detected the loss of an active contact (`detectTouchdown` skips active c
 | foot lifted by 180 N (walking) | walks on (no loss registered) | walks on (no loss registered) |
 | foot lifted by 250 N (walking) | falls | falls |
 
+- **Walking lifts depend on the gait phase (D-046 re-check).**
+  - Every row above reproduces with the final code. The walking lifts act on the right foot at t = 4.0 s, in a 10 s run. The one difference: the pre-review 250 N run latches faults 0x18 instead of 0x118; it still falls.
+  - **The same 180 N lift at t = 5.0 s, another gait phase:**
+    - *with adaptation:* the loss is detected, then Damping (joint limit + controller failure, faults 0x110), and the robot **falls**. Without the supervisor it re-contacts and stops, with no fall.
+    - *pre-review:* no loss is registered; the bounded recovery stops the gait, and the robot stands.
+    - *with adaptation, lower forces:* 150 N stops; 120 N walks on.
+  - In that case adaptation with the supervisor on is worse than the pre-review behaviour. The cause is the same supervisor reaction as in the 220–250 N standing falls, an owner decision.
 - **The 220–250 N falls are caused by the supervisor, not the controller.** Without the supervisor, every lift up to 250 N standing is survived (loss detected 40–90 ms after the force starts, re-contact after 0.3–0.4 s). With it, a joint driven beyond its limit by more than the 0.05 rad margin is a hold fault, and without double support that means Damping (D-035). Relaxing that reaction is a safety-policy change and is left to the owner.
 - **Nominal walk matrix:**
   - all 11 runs stand; end states within 0.3 mm of D-041;
@@ -1246,3 +1253,111 @@ Result: **0 allocations.**
 - Walk matrix: identical end states.
 - WBC demo matrix: 13 of 14 identical. Hierarchical stepping, the marginal demo (D-039), differs: 8 touchdowns, no failure, max CoM error 3.43 vs 3.25 cm, pelvis 0.30 vs 0.22 rad. The zero rows change the floating-point summation order.
 - WBC latency +2–6 % median in the demos; within noise in walking.
+
+## D-046 Review of 94a2b95, finding 9: multi-seed robustness (2026-12-13)
+**Verified (94a2b95).** M11 was a smoke test: one seed per cell, friction and command delay only. None of the following existed:
+- mass or inertia mismatch;
+- torque-limit reduction;
+- sensor bias;
+- contact-timing uncertainty;
+- solver-failure injection.
+
+**Infrastructure.** All of it is simulation-only; the controllers keep the URDF model and limits.
+- **Simulator options:**
+  - `link_mass_noise`: every body's mass and inertia scaled by max(0.5, 1 + σN(0,1));
+  - `torque_scale`: the plant's motor torque limits;
+  - constant sensor biases `bias_q`, `bias_gyro`, `bias_accel` and `bias_orientation`. The orientation bias is a fixed body-frame rotation of the IMU quaternion.
+  - Every draw comes from `simulation.seed`. The existing options are `mass_scale` and `torso_com_dx/dy` (D-041) and `friction`.
+- **`g1_mpc_sim` flags:**
+  - `--random-faults P_MPC P_WBC`: an injected MPC solver failure per MPC period with probability P_MPC, and an injected WBC level-QP failure per tick with probability P_WBC;
+  - `--random-touchdown-delay MAX`: re-armed every 0.1 s, each foot's next touchdown is detected U[0, MAX] s late;
+  - the fault RNG is seeded from `simulation.seed`.
+- **Absolute pelvis-tilt metric** (ground truth). The orientation error printed so far is relative to the plan, and the plan starts at the measured state, so it cannot see a drift.
+- **`scripts/robustness_seeds.py`:** 50 seeds per axis by default; outcome per run walk / stop / fall; Wilson 95 % intervals.
+- **Tests:**
+  - `Simulator.PlantMismatchAndSensorBiasesFollowTheSeed`: torque limit, per-link mass draw, seed determinism;
+  - `Simulator.ImuBiasesAreConstantAndAppliedOnce`.
+
+**Protocol.**
+- **Task:** walk at 0.1 m/s with the MPC (O1 RTI-1) + weighted WBC, lockstep, supervisor on. 12 s runs (stepping from 2 s); the KF axes and a 10-seed subset of the others also at 30 s.
+- **Outcomes:**
+  - *walk*: no fall, still stepping at the end, at least half the nominal distance;
+  - *stop*: no fall, but the gait was stopped (bounded recovery, D-041, or a supervisor hold);
+  - *fall*: base below 0.4 m.
+- **Axes:** PLAN M10's ranges, plus a sensor-bias axis that PLAN does not ask for.
+
+| axis | per-seed draw |
+|---|---|
+| mass | total mass × U(0.9, 1.1), and every link ± 10 % (σ) |
+| com | torso CoM shifted U(±2 cm) in x and y |
+| friction | plant μ U(0.4, 1.0) (controllers assume 0.6) |
+| torque | plant torque limits × U(0.8, 1.0) |
+| noise | KF; twice the nominal sensor noise (PLAN's sensor criterion) |
+| sensor | as noise, plus constant biases (σ): encoders 2 mrad, gyro 5 mrad/s, accelerometer 0.05 m/s², IMU orientation 5 mrad |
+| delay | command delay U(2, 10) ms and observation delay U(0, 4) ms |
+| contact | plant μ U(0.5, 1.0), and every touchdown detected U(0, 60) ms late |
+| solver | 1 % of MPC solves and 1 % of WBC ticks fail (injected) |
+| combined | KF, nominal noise, and every perturbation above at moderate levels (biases at 40 %, 0.5 % failures, 30 ms touchdown delays) |
+
+*The bias magnitudes are assumptions, not G1 data.* No IMU or encoder specification was available, and none is invented. The values are typical of MEMS IMUs and absolute encoders.
+
+**Results** (`benchmark_logs/r9_robustness.txt`):
+
+| axis | 12 s, 50 seeds: walk / stop / fall | 30 s | max pelvis tilt at 30 s (no-fall runs; nominal 0.079 rad) |
+|---|---|---|---|
+| mass, com, friction, torque, delay, contact, solver | 50 / 0 / 0 each (walk CI 92.9–100 %) | 10 seeds each: 10 / 0 / 0 | ≤ 0.100 rad |
+| noise | not run at 12 s | 49 / 1 / 0 (walk 98 %, CI 89.5–99.6 %) | median 0.115, max 0.163 rad |
+| sensor | 42 / 4 / 4 (walk 84 %, CI 71.5–91.7 %) | **37 / 3 / 10** (walk 74 %, CI 60.4–84.1 %; no fall 80 %) | median 0.136, max 0.407 rad |
+| combined | 50 / 0 / 0 | 50 / 0 / 0 | median 0.105, max 0.140 rad |
+
+- **PLAN M10 (≥ 90 % success near nominal):** met on every axis PLAN lists, at 12 s, with noise at 30 s.
+- **The added sensor-bias axis is not met.**
+- **Censoring is real.** The 12 s runs understated the sensor-axis failures by more than half, because its falls come late: between 4.7 and 26 s.
+
+**Failure found and fixed: late touchdowns missed on a biased estimate.** In 2 of the first 6 sensor-axis falls (seeds 6 and 11) the swing foot was on the ground. In seed 6 it carried 90–160 N of true normal force, while the KF's estimated sole height stayed between 1 and 4.5 mm. The 1.5 mm touchdown criterion never fired. The planner held the late swing, the MPC planned a swing foot that was standing, and the gate rejected the plans as stance residual and defect. The policy went stale, and the robot fell.
+
+Estimated sole height in real contact over the 50 sensor-axis seeds (n = 4.0e5 loaded-stance ticks):
+
+| statistic | value |
+|---|---|
+| median | 0.0 mm |
+| P99 | 2.1 mm |
+| P99.9 | 3.4 mm |
+| max | 8.5 mm |
+
+The 1.5 mm criterion lies below P99.
+
+- **Fix:** while the planner holds a late swing (`GaitPlanner::holding`), the criterion is `mpc.late_touchdown_height` = 5 mm (about 1.5 × P99.9). Outside the hold the 1.5 mm criterion is unchanged.
+- **Why the hold:** the touchdown is already due and the swing target is below the ground, so a false detection means at most a 5 mm drop, and D-043's early-touchdown handling covers it.
+- **Rejected trigger:** a second one, a sole that stops descending, was tried. The height trigger alone gives results identical to both triggers together; the stall trigger alone does not save seed 6. It was removed.
+- **Effect:** sensor-axis falls at 12 s went from 6 to 4. The other 7 axes are unchanged: 350 runs with identical outcomes and distances. The walk matrix is identical.
+- **Re-checks:** the D-044 push survive/fall pairs and the D-043 runs all reproduce (log).
+- **Test:** `ContactMismatch.LateTouchdownIsDetectedOnABiasedEstimate`, seed 6. It falls at 0 steps with the trigger disabled and walks with it.
+- **Seed 6 still falls in the 30 s run, at 21 s.** All 10 falls at 30 s latch the base-tilt fault (0x8), seed 6 included, which is consistent with the open failure below. The latched mask does not record which fault came first.
+
+**Open failure, [C]/[S]: pelvis pitch diverges under gyro and orientation biases together.** The 4 remaining 12 s falls (seeds 4, 19, 36, 46) all go the same way:
+1. The true pelvis tilt grows over seconds, from 0.05 to 0.6 rad. The KF's orientation error stays ≤ 0.024 rad, so this is a real tilt, not an estimation error.
+2. The supervisor's tilt limit (0.6 rad) latches Damping, and the robot falls.
+
+- **The plan-relative orientation error stays ≤ 0.03 rad throughout.** The WBC tracks a plan that follows the tilt.
+- **Bias ablation** on those seeds:
+  - noise only, or any single bias: no fall, max tilt 0.09–0.16 rad;
+  - gyro + orientation biases: falls in 2 of 2 seeds;
+  - gyro + accelerometer, or accelerometer + orientation: no fall;
+  - all biases except encoders: falls in 4 of 4.
+- **Source check** (seed 4; temporary diagnostic build): until about 5 s the plan brings the pitch back toward the zero reference within the horizon. From about 5.2 s the plan's own terminal pitch exceeds the measured one (−0.16 against −0.11 rad at 5.4 s; −0.52 against −0.35 rad at 6.0 s). **The divergence is in the MPC's solution from the biased initial state, not in the WBC's tracking.** Which cost or constraint term drives it is not identified.
+- **Not done:** `sigma_ori`, `max_tilt` and the bias magnitudes were **not** tuned to clear the sweep.
+- **Consequences:**
+  - an IMU whose orientation and rate biases are both at the assumed level would make walking fail within about 30 s in 20 % of cases;
+  - a hardware IMU's bias specification, a bias-estimating estimator (PLAN's E2, invariant EKF with biases) and the MPC-side mechanism are prerequisites for hardware walking.
+- **Stops.** The 3–4 sensor-axis *stops* and the one noise-axis stop are the bounded recovery working as designed (D-041): stale policies, the gait stopped, standing, no fall.
+
+**Not covered:**
+- realtime solve times in the loop (lockstep; the delay axis covers command and observation delays only);
+- terrain;
+- speeds above 0.1 m/s;
+- pushes while walking;
+- biases that drift over time;
+- actuator dynamics beyond the motor law.
+
+The ground-truth axes use ground truth for the state.

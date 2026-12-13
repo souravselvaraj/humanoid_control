@@ -4,7 +4,22 @@ This document records the state at the end of the session. **Every result is fro
 - **The physical robot and its Jetson were never contacted or actuated.**
 - **The Jetson is unmeasured;** every latency below is preliminary.
 
-Details live in `docs/PROGRESS.md`, `docs/DECISIONS.md` (D-021 … D-038), `docs/BENCHMARKS.md` and `docs/benchmark_logs/`.
+Details live in `docs/PROGRESS.md`, `docs/DECISIONS.md` (D-021 … D-046), `docs/BENCHMARKS.md` and `docs/benchmark_logs/`.
+
+**Update after the review of 94a2b95** (D-039 … D-046; PROGRESS "Review of 94a2b95"). An independent review raised ten findings. All ten were reproduced or verified, then fixed or answered. Sections 2, 3 and 5 below reflect the state after them.
+- **Correctness:**
+  - the hierarchical-WBC regularization bias is quantified and the exactness claim corrected;
+  - a NaN WBC output was certified before; that is fixed.
+- **Safety:**
+  - observation and state checkpoints come before the estimator and the controllers;
+  - the estimator got its own checks;
+  - an MPC gate with physical defect thresholds;
+  - bounded recovery from missing policies and lost contacts.
+- **Runtime:**
+  - the warm start is shifted by elapsed time;
+  - the complete operational tick makes 0 allocations, including contact transitions.
+- **Recovery stepping** exists, but **M7 ≥ 1.5× is still not met.**
+- **Robustness:** 10 axes × 50 seeds. PLAN M10's axes pass. An added sensor-bias axis fails (section 3a).
 
 ## 1. What runs
 The G1 EDU 23-DoF (rev_1_0 model) does the following in MuJoCo:
@@ -34,21 +49,21 @@ The G1 EDU 23-DoF (rev_1_0 model) does the following in MuJoCo:
 - **In every run:** 0 WBC failures, 0 non-foot contacts, CoM error ≤ 2.5 mm, pelvis error ≤ 0.033 rad.
 
 **Timing**
-- **MPC (O1 RTI-1, N = 25, dt = 0.02 s) on the laptop:** median 6–9 ms, P99 7–12 ms per tick.
-- **WBC (weighted, HPIPM ROBUST):** P99 0.16–0.29 ms.
-- **Realtime loop:** tick-work P99 ≤ 1.2 ms; 1–12 overruns per 30 s.
+- **MPC (O1 RTI-1, N = 25, dt = 0.02 s) on the laptop:** median 6–8 ms, P99 7–11 ms per tick (lockstep). The publication gate adds about 0.26 ms median (D-041).
+- **WBC (weighted, HPIPM ROBUST):** P99 0.25–0.38 ms (lockstep walk matrix). The same matrix at 94a2b95 gave 0.23–0.39 ms; the 0.16–0.29 ms quoted here before came from an older measurement. In realtime with the MPC worker running concurrently: P99 0.67–1.0 ms.
+- **Realtime loop:** tick-work P99 ≤ 1.26 ms; 0–1 overruns per 30 s.
 
-**Estimation** (contact-aided KF, sensor noise): drift ≤ 5.6 mm; velocity RMS ≤ 12 mm/s.
+**Estimation** (contact-aided KF, white sensor noise): drift ≤ 7.4 mm; velocity error after 1 s ≤ 0.042 m/s. **With constant IMU biases, walking fails in 20 % of 30 s runs (section 3a).**
 
 **Constraint satisfaction**
 - **WBC:** every published command is independently verified, with dynamics, contact, cone and torque residuals ≤ 1e-6 relative; otherwise it counts as a failure.
 - **MPC:** every published plan passes the physical-unit gate (cone, friction, stance residual, joint and velocity limits, lift-off force ceiling).
-- **Rejected plans** (0–6 per 950) are never applied.
+- **Rejected plans** (0–9 per 950) are never applied. A missing policy triggers bounded recovery (D-041).
 - **Supervisor:** clamps total torque; never needed in these runs.
 
 **Tests**
-- 145 tests (dev preset), all passing.
-- 4 in the `tsan` preset: 3 pass, 1 timing-dependent test skipped there.
+- 177 tests (dev preset), all passing.
+- 5 in the `tsan` preset: 3 pass, 2 timing-dependent tests skipped there.
 
 ## 1b. Demonstrations (exact commands)
 ```bash
@@ -71,30 +86,48 @@ scripts/mpc_walk_matrix.sh; scripts/wbc_demo_matrix.sh; scripts/mpc_push_compari
 | M4 hierarchical / weighted WBC | done | Weighted is the operational baseline. Hierarchical stepping has pelvis excursions (D-031), and a joint slightly passes its URDF limit (D-035). |
 | M5 estimation | done (baseline KF) | No force sensors. IMU frame and offset verified only indirectly (D-034). |
 | M6 per-stage footholds and swing in the OCP; planner | done | |
-| M7 MPC + WBC | done except the push criterion | Push recovery is equal to WBC-only (same pushes survived), not ≥ 1.5× (D-037). |
-| M8 asynchronous execution | **partial** | Realtime scheduler, TSan, 0 allocations on steady and handoff ticks. **Contact-mode changes still allocate** in the RT thread. |
+| M7 MPC + WBC | done except the push criterion | Bisected standing thresholds, WBC-only / MPC / MPC + recovery step: backward 10.3 / 10.0 / 11.9 N·s, forward 14.1 / 13.1 / 13.1, lateral 23.1 / 22.7 / 22.5. Not ≥ 1.5× (D-037, D-044). |
+| M8 asynchronous execution | done in simulation | Realtime scheduler, TSan, elapsed-time warm start (D-042). **0 allocations in the complete operational tick**, including contact transitions, handoffs, failures and safety transitions (D-045). Jetson unmeasured. |
 | M9 walking | done at low speed | The stride limit (0.15 m per 1.1 s cycle) caps it at about 0.136 m/s. PLAN's provisional 0.4 m/s is not reached. |
 | M10 GPU | not started | Deferred by the brief. |
-| M11 robustness | smoke subset only | One seed per cell. PLAN's ≥ 50 seeds per axis not done. |
+| M11 robustness | multi-seed (D-046); **sensor-bias axis fails** | 10 axes × 50 seeds; section 3a. |
 | Safety supervisor | done for simulation | No fallback is validated on hardware. Joint hold saves standing, not walking. |
 
 ## 3. Unmet acceptance criteria and known failures (stated, not hidden)
-- **M7 push recovery ≥ 1.5× WBC-only: not met.** MPC + WBC survives the same pushes as WBC-only, with slightly larger peaks.
-  - The backward-push regression was found and fixed (angular-momentum cost; D-037 revision).
-  - The first diagnosis ("formulation limit") was wrong and is retracted in D-037.
-- **M8 "0 RT allocations": partly met.** Contact-mode changes re-size the WBC problem (about 18–37 allocations per change, two changes per step).
+- **M7 push recovery ≥ 1.5× WBC-only: not met** (D-044). A DCM recovery step adds 19 % backward and nothing forward or laterally. The reasons:
+  - lateral pushes load the push-side foot, and crossover steps are not implemented;
+  - forward pushes trigger only when the CoM is already at the toes;
+  - the MPC rarely gives a valid plan for the imposed schedule change.
+- **The MPC without stepping is 1–7 % below WBC-only** in standing push thresholds (D-037).
 - **M9 speed:** about 0.14 m/s maximum with the current stride limit and timing. 0.4 m/s was not attempted.
 - **Hierarchical WBC:**
   - stepping: 0.22 rad pelvis excursions and 1846 near-limit ticks;
   - falls after a 10 N·s backward push.
   - It is not run under the MPC at all.
 - **Policy delay:** 0–2 ms (standing) and 0–6 ms (walking) diverge. The mechanism is known (D-036). The realtime scheduler activates at t0 + 20 ms, so this does not apply in operation, but **a Jetson solve time above about 20 ms would need a longer delay** (30 and 40 ms were stable).
-- **Never exercised closed loop:** the late-touchdown timeout path; the contact-consistency demotion retry (MATHEMATICS §11); per-level QP timing; the one-tick plant test.
+- **Late-touchdown timeout:** now exercised (a 400 ms detection delay; D-043).
+- **Never exercised closed loop:** the contact-consistency demotion retry (MATHEMATICS §11); per-level QP timing; the one-tick plant test.
+- **Hierarchical-WBC refinement** (exact lexicographic optimum, D-039): available but off. It raises torque jitter 8–30 %, and refined to convergence the hierarchical stepping demo fell.
+- **Owner decisions left open:**
+  - a single invalid sensor packet latches Damping (D-040);
+  - a joint pushed beyond its limit by an external force gives Damping in single support. This caused falls in foot-lift tests that the controller alone survived (D-043).
 - **Simulation idealizations:**
   - the IMU orientation is truth plus white noise (no bias or drift);
   - flat ground;
   - plant friction 1.0 by default (0.4 tested once);
   - no actuator dynamics beyond the motor law and armature.
+
+## 3a. Robustness (D-046; `benchmark_logs/r9_robustness.txt`)
+Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
+- **Pass, at 12 s and at 30 s on 10 seeds:** mass ±10 % (and per link), torso CoM ±2 cm, μ 0.4–1.0, torque limits −20 %, command delay 2–10 ms plus observation delay 0–4 ms, touchdown detection up to 60 ms late, and 1 % solver failures (MPC and WBC). 50 of 50 each.
+- **KF with twice the noise:** 49 / 1 / 0 (walk / stop / fall) at 30 s.
+- **Combined:** 50 / 0 / 0.
+- **KF with 2× noise plus constant biases fails: 37 / 3 / 10 at 30 s** (42 / 4 / 4 at 12 s). The biases are encoders 2 mrad, gyro 5 mrad/s, accelerometer 0.05 m/s² and orientation 5 mrad; they are assumptions, not G1 data.
+  - **Fixed:** two of the 12 s falls came from late touchdowns that were not detected on the biased estimate (5 mm criterion during a held swing).
+  - **Open [C]/[S]:** with the gyro and orientation biases together, the MPC plan's pelvis pitch diverges over seconds, until the supervisor's 0.6 rad tilt limit gives Damping. The source is in the MPC solution, not the tracking; the responsible term is not identified.
+  - **Before hardware walking:** a real IMU bias specification, a bias-estimating estimator (E2) and this diagnosis.
+- **Re-checked with the final code:** the D-043 and D-044 results, the walk matrix, and the regenerated "Final state" logs.
+- **Correction to D-043:** a 180 N foot lift while walking survives at t = 4 s. At t = 5 s, another gait phase, it falls through the supervisor's joint-limit Damping (it survives without the supervisor). This is the same owner decision as in section 3.
 
 ## 4. Blockers needing the owner
 - **Jetson:** facts (JetPack/CUDA/gcc/cores) and timing. Needs authorization to inspect.
@@ -103,12 +136,14 @@ scripts/mpc_walk_matrix.sh; scripts/wbc_demo_matrix.sh; scripts/mpc_push_compari
 - **Hardware-justified limits:** the torque-rate limit (currently 2× the simulated maximum), and the ankle PR-mode limits.
 
 ## 5. Next milestones (recommended order)
-1. **M8 completion:** per-contact-pattern WBC workspaces, for no allocation on mode changes.
-2. **Recovery stepping (capture steps) in the planner.** This is the remaining route to the M7 push criterion.
-3. **Jetson measurement**, with the owner's authorization, and the policy delay T chosen from it.
-4. **M11:** ≥ 50 seeds per axis, plus mass, CoM and torque-limit perturbations.
-5. **Faster walking:** shorter cycle and stride limit, with a longer horizon only if the timing allows.
-6. **Hierarchical WBC under the MPC**, if wanted.
+1. **Jetson measurement**, with the owner's authorization, and the policy delay T chosen from it.
+2. **Push recovery beyond the ankle strategy:**
+   - crossover or inner-foot steps;
+   - stepping that starts during the push (a momentum/external-force observer, not force sensors);
+   - footholds and timing as MPC decision variables (D-044).
+3. **Faster walking:** shorter cycle and stride limit, with a longer horizon only if the timing allows.
+4. **Robustness:** extend the axes where D-046 shows a stop or fall rate; terrain (non-flat ground breaks the KF height update and the contact-loss criterion).
+5. **Hierarchical WBC:** smoothing for the exact refinement (D-039 addendum); under the MPC, if wanted.
 
 ## 6. Commits
 - All pushed to `origin/main`; no force-push, no history rewrite.

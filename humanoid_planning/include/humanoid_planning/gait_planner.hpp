@@ -88,6 +88,8 @@ class GaitPlanner {
   // `t_swing` (instead of the gait's); then the planner stands again. Returns false (nothing changed) otherwise.
   bool requestRecoveryStep(int side, const pinocchio::SE3& foothold, double lift_delay, double t_swing);
   bool recoveryStepActive() const { return recovery_.active; }
+  // A late touchdown is being waited for: the clock is held just before the end of the swing of `side`.
+  bool holding(int side) const { return holding_ && !stance_[static_cast<std::size_t>(side)]; }
   // Advance to time t (non-decreasing). touchdown[i]: the controller's kinematic touchdown detection;
   // sole[i]: the measured sole pose (used for an accepted touchdown).
   GaitEvents update(double t, const std::array<bool, 2>& touchdown, const std::array<pinocchio::SE3, 2>& sole);

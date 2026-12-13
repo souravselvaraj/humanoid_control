@@ -321,7 +321,7 @@ These are M11/M12 by design.
 - Fallback validation.
 - Ankle PR-mode limits.
 
-## M8 — Asynchronous execution (2026-12-13; PARTIAL: allocation on contact-mode changes remains)
+## M8 — Asynchronous execution (2026-12-13; allocation on contact-mode changes resolved by D-045, see the review section below)
 **Done (D-036, D-038)**
 - **Realtime scheduler:** MPC worker thread, triple buffers, fixed-delay activation, deadline and drop counters.
 - **TSan preset;** `test_realtime`; `test_rt_allocation` (0 allocations per steady tick).
@@ -334,7 +334,7 @@ These are M11/M12 by design.
 - Jetson timing (needs authorization).
 - RT priority, affinity and CPU isolation (need approval).
 
-## M11 — Robustness (2026-12-13; smoke subset only)
+## M11 — Robustness (2026-12-13; smoke subset, superseded by D-046 below)
 **Done:** one-seed sweep over plant friction 0.4 / 0.6 / 1.0, command delay 2 / 4 ms, and KF with sensor noise. Every cell passes (BENCHMARKS "M11 subset").
 
 **Open**
@@ -343,3 +343,29 @@ These are M11/M12 by design.
 - Torque-limit reduction.
 - Solver-failure injection rates.
 - Push recovery with stepping (D-037).
+
+## Review of 94a2b95: ten findings (2026-12-13)
+An independent source review raised ten findings. Each was reproduced or verified first, then fixed with the smallest change, tested, measured and committed separately (D-039 … D-046).
+
+| # | finding | state | commit | decision |
+|---|---|---|---|---|
+| 1 | Hierarchical WBC regularization bias | quantified, claim corrected; refinement available (off) | dcebce9 | D-039 |
+| 7 | WBC output certification | fixed (NaN certified before) | dcebce9 | D-039 |
+| 3 | Validation before estimation and control | fixed (ControlLoop checkpoints) | a8d1d9a | D-040 |
+| 6 | Estimator time stamps, checks, gating, confidence | fixed | a8d1d9a | D-040 |
+| 2 | MPC publication gate | fixed; physical defect thresholds; bounded recovery | 205beaf, 4ee8561 | D-041 |
+| 5 | Asynchronous warm start | fixed (elapsed-time shift, exact drop counts) | a1eaffd | D-042 |
+| 4 | Contact-mode mismatch | fixed (bounded adaptation, kinematic contact loss) | 198e343 | D-043 |
+| 10 | Recovery stepping | implemented; **M7 1.5× not met** (backward +19 % only) | c5af9ea | D-044 |
+| 8 | Real-time allocations | fixed (0 in the complete operational tick) | 56bb205 | D-045 |
+| 9 | Multi-seed robustness | 10 axes, 50 seeds, 12 s and 30 s. A late-touchdown detection fix. **The sensor-bias axis fails** (open) | (last three commits) | D-046 |
+
+- **M8** is now complete in simulation: 0 RT allocations, including contact transitions.
+- **M11** now has multi-seed results (D-046):
+  - PLAN's axes pass (≥ 98 % walk);
+  - the added sensor-bias axis does not: 74 % walk and 10 of 50 falls at 30 s. Gyro and IMU-orientation biases together make the MPC plan's pelvis pitch diverge. Root cause open; [C]/[S].
+- **Re-checked on the final code:** the D-043 and D-044 results; the walk matrix; the "Final state" logs (regenerated).
+- **Owner decisions left open:**
+  - whether a single invalid sensor packet should latch Damping (D-040);
+  - whether a joint driven beyond its limit by an external force should give Damping in single support (D-043);
+  - the video release.

@@ -969,7 +969,7 @@ The 0.26 m/s maximum velocity error occurs at t = 0.010 s, during the initial 1 
 
 ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed loop are race-free, with MuJoCo internals suppressed.
 
-## M11 (subset) — robustness smoke test (2026-12-13)
+## M11 (subset) — robustness smoke test (2026-12-13) — superseded by the multi-seed experiments (finding 9, D-046)
 `scripts/robustness_sweep.sh`; log `benchmark_logs/m11_robustness_subset.txt`. MPC + WBC, lockstep, policy delay 20 ms, supervisor in the loop. Controllers assume μ = 0.6. **One seed per cell: a smoke test, not a success rate** (PLAN M11 asks for ≥ 50 seeds per axis; not done).
 
 | perturbation | walk 0.1 m/s, ground truth | step in place, ground truth | walk 0.1 m/s, KF + sensor noise |
@@ -992,7 +992,8 @@ ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed lo
 ## Final state of the MPC + WBC results (2026-12-13; current configuration)
 **Setup.**
 - **Configuration:** `mpc.sigma_hang` 0.005 (D-037 revision), swing yaw-rate feed-forward (D-033), supervisor in the loop.
-- **Logs regenerated with exactly this code:** `m9_mpc_walking.txt`, `m5_mpc_walking_kf.txt` (noise now via `--set`, reproducible), `m7_push_comparison.txt`, `m8_realtime.txt`, `m11_robustness_subset.txt`.
+- **Logs regenerated with the code of the review's last commit (D-046):** `m9_mpc_walking.txt`, `m5_mpc_walking_kf.txt` (noise via `--set`, reproducible), `m7_push_comparison.txt`, `m8_realtime.txt`, `m11_robustness_subset.txt`. The tables below give those numbers.
+- **Changes from the 94a2b95 numbers.** Every end state and push outcome is the same. Plans are now gated on dynamics defects and stance rows (D-041), so 0–9 plans per run are rejected and never applied.
 - **Superseded:** the tables in the M7, M9, M5, M8 and M11 sections above were measured with σ_hang 0.05 and, for turning, before the feed-forward. Where they differ, the numbers below govern.
 - **Platform:** laptop, Release, unpinned; lockstep, policy delay 20 ms unless "realtime".
 
@@ -1000,24 +1001,24 @@ ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed lo
 
 | run | plans published | MPC median / P99 | outcome |
 |---|---|---|---|
-| stand, 15 s | 700 / 700 | 5.9 / 7.2 ms | stands |
-| quasi-static step in place, 30 s | 1450 / 1450 | 7.6 / 9.7 ms | 8 steps |
-| dynamic step in place | 950 / 950 | 7.5 / 9.1 ms | 17 steps |
-| walk 0.1 m/s | 950 / 950 | 7.5 / 9.4 ms | 1.781 m |
-| walk, 0.2 m/s commanded | 944 / 950 (6 `stance_residual`) | 7.8 / 9.9 ms | 2.429 m (stride-limited) |
-| walk −0.05 m/s | 950 / 950 | 8.2 / 11.0 ms | −0.884 m |
-| walk lateral 0.05 m/s | 950 / 950 | 8.7 / 11.0 ms | +0.849 m |
-| turn 0.2 rad/s | 950 / 950 | 8.5 / 10.9 ms | yaw −2.644 rad (≡ 3.64 rad unwrapped) |
-| arc 0.1 m/s + 0.15 rad/s | 944 / 950 | 9.2 / 11.6 ms | to (0.29, 1.30) m |
-| walk 0.1 m/s, stop at 10 s, 16 s | 750 / 750 | 8.3 / 10.3 ms | 0.822 m, at rest |
+| stand, 15 s | 700 / 700 | 6.0 / 7.3 ms | stands |
+| quasi-static step in place, 30 s | 1442 / 1450 (8 `stance_residual_plan`, D-043) | 7.6 / 10.1 ms | 8 steps |
+| dynamic step in place | 950 / 950 | 7.8 / 10.1 ms | 17 steps |
+| walk 0.1 m/s | 949 / 950 | 7.6 / 9.6 ms | 1.781 m |
+| walk, 0.2 m/s commanded | 941 / 950 | 8.0 / 10.2 ms | 2.429 m (stride-limited) |
+| walk −0.05 m/s | 950 / 950 | 7.5 / 9.7 ms | −0.884 m |
+| walk lateral 0.05 m/s | 950 / 950 | 7.4 / 9.6 ms | +0.848 m |
+| turn 0.2 rad/s | 950 / 950 | 7.8 / 10.8 ms | yaw −2.644 rad (≡ 3.64 rad unwrapped) |
+| arc 0.1 m/s + 0.15 rad/s | 942 / 950 | 7.5 / 9.8 ms | to (0.29, 1.30) m |
+| walk 0.1 m/s, stop at 10 s, 16 s | 749 / 750 | 7.0 / 9.7 ms | 0.822 m, at rest |
 
 **In every run:**
 - 0 WBC failures, 0 non-foot contacts, supervisor nominal;
 - max CoM error 0.5–2.5 mm, max pelvis error ≤ 0.033 rad.
 
-**On the KF estimate:** the same matrix gives the same outcomes. Drift is ≤ 4.4 mm (xy) and 2.1 mm (z); world-velocity RMS 6–9 mm/s; orientation ≤ 1 mrad.
+**On the KF estimate:** the same matrix gives the same outcomes. Drift is ≤ 4.3 mm (xy) and 2.0 mm (z); world-velocity RMS 5–10 mm/s; orientation ≤ 1 mrad.
 
-**With sensor noise:** drift ≤ 5.6 mm and 2.2 mm; velocity RMS 8–12 mm/s, maximum after 1 s ≤ 0.099 m/s; orientation ≤ 5.3 mrad. The simulated IMU orientation is truth plus white noise.
+**With sensor noise:** drift ≤ 7.4 mm and 2.1 mm; maximum velocity error after 1 s ≤ 0.042 m/s; orientation ≤ 5.3 mrad. The simulated IMU orientation is truth plus white noise. With constant biases, see D-046.
 
 **Push comparison** (`m7_push_comparison.txt`)
 - **MPC + WBC and WBC-only survive the same pushes:** lateral 8 / 14 / 20 N·s, forward 10 N·s, backward 10 N·s.
@@ -1026,12 +1027,13 @@ ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed lo
 - **The M7 criterion (≥ 1.5×) is not met.**
 
 **Realtime** (`m8_realtime.txt`, 30 s each; stand, walk, arc, walk on the KF): all succeed.
-- **Tick work:** P99 0.76–1.16 ms, max 2.36 ms.
-- **Overruns:** 1–12 of 15 000 ticks.
-- **Policy arrival age:** P99 12–14 ms (max 66 ms, once).
-- **Deadline misses:** 1–2 per run.
+- **Tick work:** P99 0.91–1.26 ms, max 2.0 ms.
+- **Overruns:** 0–1 of 15 000 ticks.
+- **Policy arrival age:** P99 12–16 ms, max 50 ms.
+- **Deadline misses:** 1–2 per run; 0–1 inputs dropped.
+- **Plans rejected by the gate:** 0–12 per run.
 
-**Robustness subset** (`m11_robustness_subset.txt`; one seed per cell): every cell 950/950 published, 17 steps, 0 failures, CoM error ≤ 2.9 mm.
+**Robustness subset** (`m11_robustness_subset.txt`; one seed per cell; superseded by D-046): every cell 949–950 of 950 published, 17 steps, 0 failures, CoM error ≤ 3.2 mm.
 - friction 0.4 / 0.6 / 1.0;
 - command delay 2 / 4 ms;
 - KF with noise.
@@ -1168,3 +1170,33 @@ Bisected survived impulse while standing, N·s; full data in `benchmark_logs/r10
 - **Walk matrix:** identical end states.
 - **WBC demos:** 13 of 14 identical (hierarchical stepping slightly different, still passing).
 - **WBC latency:** +2–6 % median in the demos.
+
+### Finding 9: multi-seed robustness (D-046)
+`scripts/robustness_seeds.py`; log `benchmark_logs/r9_robustness.txt`. Walk at 0.1 m/s, MPC + weighted WBC, lockstep, supervisor on. Outcome: walk / stop (no fall, gait stopped) / fall; Wilson 95 % intervals.
+
+| axis (per-seed draw) | 12 s, 50 seeds: walk / stop / fall | 30 s |
+|---|---|---|
+| mass ×U(0.9, 1.1), links ±10 % | 50 / 0 / 0 | 10 seeds: 10 / 0 / 0 |
+| torso CoM ±2 cm | 50 / 0 / 0 | 10 / 0 / 0 |
+| plant μ U(0.4, 1.0) | 50 / 0 / 0 | 10 / 0 / 0 |
+| torque limits ×U(0.8, 1.0) | 50 / 0 / 0 | 10 / 0 / 0 |
+| delays: command U(2, 10) ms, observation U(0, 4) ms | 50 / 0 / 0 | 10 / 0 / 0 |
+| touchdown detection U(0, 60) ms late, μ U(0.5, 1.0) | 50 / 0 / 0 | 10 / 0 / 0 |
+| 1 % injected MPC and WBC solver failures | 50 / 0 / 0 | 10 / 0 / 0 |
+| KF, 2× sensor noise | — | 50 seeds: 49 / 1 / 0 |
+| KF, 2× noise + constant biases | 42 / 4 / 4 (walk CI 71.5–91.7 %) | 50 seeds: **37 / 3 / 10** (walk CI 60.4–84.1 %) |
+| KF, combined at moderate levels | 50 / 0 / 0 | 50 seeds: 50 / 0 / 0 |
+
+- **Max pelvis tilt at 30 s** (ground truth, runs without a fall):
+
+  | case | tilt |
+  |---|---|
+  | nominal | 0.079 rad |
+  | ground-truth axes | ≤ 0.100 rad |
+  | noise | ≤ 0.163 rad |
+  | combined | ≤ 0.140 rad |
+  | sensor-bias | median 0.136 rad, max 0.407 rad |
+
+- **Late-touchdown fix** (5 mm criterion during a held swing): sensor-axis falls at 12 s went from 6 to 4. Every other axis is unchanged.
+- **Open failure:** gyro and orientation biases together make the MPC plan diverge in pelvis pitch, until the supervisor's 0.6 rad tilt limit latches Damping.
+- **Determinism:** identical code, identical rows (100 of 100 compared).

@@ -1,0 +1,168 @@
+# Review finding 9 (D-046): multi-seed robustness. MuJoCo 3.17.0, lockstep, MPC (O1 RTI-1) + weighted WBC, supervisor on. Laptop. 2026-12-13
+# scripts/robustness_seeds.py bench_results/f9_final --seeds 50 --jobs 11   (task: walk 0.1 m/s, 12 s; KF where stated)
+# per-run rows: bench_results/f9_final/runs.csv (gitignored); the summary and every non-walking run:
+nominal distance 0.987 m (12 s at 0.1 m/s); outcome per axis (50 seeds; Wilson 95 % interval of the walk rate):
+  mass      walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+  com       walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+  friction  walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+  torque    walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+  sensor    walk  42/50 ( 84.0 %, CI  71.5- 91.7) | stop   4 | fall   4 | no fall  92.0 % (CI  81.2- 96.8)
+  delay     walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+  contact   walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+  solver    walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+  combined  walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+
+sensor    seed   4: fall x   0.078 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  16: stop x   0.583 nominal  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  19: fall x   0.494 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  23: stop x   0.409 degraded noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  25: stop x   0.420 nominal  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  36: fall x   0.239 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  46: fall x   0.173 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  48: stop x   0.586 fallback noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+
+# determinism: f9b (sensor, combined, same code) vs f9_final: 100 runs compared, 0 differ
+# the late-touchdown change (D-046) vs the pre-change sweep (f9) on the other 7 axes: 350 runs, 0 outcomes or distances changed
+# pre-change sensor axis (f9): walk 40, stop 4, fall 6 (seeds 4, 6, 11, 19, 36, 46)
+
+## Sensor-axis falls: bias ablation (the seed's sensor-axis noise and only the named biases, KF, 12 s; max pelvis tilt sampled every 0.25 s from the estimated state by a temporary diagnostic build, not committed)
+seed 4 bias none: standing max tilt 0.0951
+seed 4 bias q: standing max tilt 0.0975
+seed 4 bias gyro: standing max tilt 0.1545
+seed 4 bias accel: standing max tilt 0.0949
+seed 4 bias orientation: standing max tilt 0.0965
+seed 4 bias all_but_q: FELL max tilt 1.3561
+seed 19 bias none: standing max tilt 0.0953
+seed 19 bias q: standing max tilt 0.0948
+seed 19 bias gyro: standing max tilt 0.1516
+seed 19 bias accel: standing max tilt 0.0890
+seed 19 bias orientation: standing max tilt 0.1340
+seed 19 bias all_but_q: FELL max tilt 1.4176
+seed 36 bias none: standing max tilt 0.1021
+seed 36 bias q: standing max tilt 0.1022
+seed 36 bias gyro: standing max tilt 0.1609
+seed 36 bias accel: standing max tilt 0.1020
+seed 36 bias orientation: standing max tilt 0.1410
+seed 36 bias all_but_q: FELL max tilt 1.7416
+seed 46 bias none: standing max tilt 0.1086
+seed 46 bias q: standing max tilt 0.1109
+seed 46 bias gyro: standing max tilt 0.1478
+seed 46 bias accel: standing max tilt 0.1085
+seed 46 bias orientation: standing max tilt 0.1352
+seed 46 bias all_but_q: FELL max tilt 1.2767
+seed 4 bias go (g gyro, o orientation, a accel): FELL max tilt 0.6319
+seed 4 bias ga (g gyro, o orientation, a accel): standing max tilt 0.1540
+seed 4 bias ao (g gyro, o orientation, a accel): standing max tilt 0.0967
+seed 19 bias go (g gyro, o orientation, a accel): FELL max tilt 1.4212
+seed 19 bias ga (g gyro, o orientation, a accel): standing max tilt 0.1515
+seed 19 bias ao (g gyro, o orientation, a accel): standing max tilt 0.1338
+
+## Late-touchdown triggers (seeds 6 and 11 of the sensor axis; final code has the height trigger only)
+seed 6 triggers none: FELL base (0.1095 steps 0 max tilt (ground truth) 1.349
+seed 6 triggers height: standing base (0.9511 steps 9 max tilt (ground truth) 0.147
+seed 6 triggers stall: FELL base (0.2821 steps 4 max tilt (ground truth) 1.437
+seed 6 triggers both: standing base (0.9511 steps 9 max tilt (ground truth) 0.147
+seed 11 triggers none: FELL base (0.1517 steps 1 max tilt (ground truth) 1.391
+seed 11 triggers height: standing base (0.9897 steps 9 max tilt (ground truth) 0.123
+seed 11 triggers stall: standing base (0.9767 steps 9 max tilt (ground truth) 0.098
+seed 11 triggers both: standing base (0.9897 steps 9 max tilt (ground truth) 0.123
+
+## Estimated sole height vs real contact (sensor axis, 50 seeds x 12 s, KF; bench_results/f9/soleh, final code)
+estimated sole height [mm], controller stance and true normal force > 50 N: n 398765, P1 -2.20, median -0.00, P99 2.10, P99.9 3.40, max 8.50
+estimated sole height [mm], controller swing and true force < 1 N: n 103448; <= 5 mm: 8712 ticks (8.4 %; near lift-off and touchdown)
+-> base criterion 1.5 mm < P99 (2.1 mm): real touchdowns are missed; late criterion 5 mm ~ 1.5 x P99.9, applied only while the planner holds a late swing
+
+## Source check of the gyro+orientation-bias tilt (seed 4, sensor axis, temporary diagnostic build): measured pelvis pitch vs the MPC plan's pitch at stages 1, N/2, N [rad]; reference 0
+t 2.40 pub 1 | measured  0.0666 | plan k=1  0.0658 k=N/2  0.0240 k=N -0.0185
+t 3.40 pub 1 | measured  0.0659 | plan k=1  0.0684 k=N/2  0.0213 k=N -0.0197
+t 4.60 pub 1 | measured  0.0554 | plan k=1  0.0506 k=N/2  0.0107 k=N -0.0331
+t 5.00 pub 1 | measured -0.0344 | plan k=1 -0.0397 k=N/2 -0.0870 k=N -0.0535
+t 5.20 pub 1 | measured -0.0900 | plan k=1 -0.1026 k=N/2 -0.0917 k=N -0.0740
+t 5.40 pub 1 | measured -0.1138 | plan k=1 -0.1136 k=N/2 -0.0901 k=N -0.1640
+t 5.60 pub 1 | measured -0.1007 | plan k=1 -0.1093 k=N/2 -0.2073 k=N -0.2451
+t 5.80 pub 1 | measured -0.2257 | plan k=1 -0.2320 k=N/2 -0.3120 k=N -0.3365
+t 6.00 pub 1 | measured -0.3487 | plan k=1 -0.3630 k=N/2 -0.4980 k=N -0.5214
+t 6.20 pub 0 | measured -0.5943 | plan k=1 -0.6299 k=N/2 -0.8264 k=N -0.7811
+-> until ~5 s the plan returns the pitch toward the reference over the horizon; from ~5.2 s the plan's own terminal pitch
+   exceeds the measured one: the divergence is in the MPC's solution (cost/constraint trade-off from the biased
+   initial state), not in the WBC's tracking. Root cause not identified (open).
+
+## Re-check of earlier results on the final code (bench_results/f9/recheck; "standing" = no fall, the run may have stopped walking)
+# D-044 survive/fall pairs, standing, 0.2 s push at 2 s (impulse = 0.2 F):
+step_back_s: standing
+step_back_f: FELL
+step_fwd_s: standing
+step_fwd_f: FELL
+step_lat_s: standing
+step_lat_f: FELL
+nostep_back_s: standing
+nostep_back_f: FELL
+nostep_fwd_s: standing
+nostep_fwd_f: FELL
+nostep_lat_s: standing
+nostep_lat_f: FELL
+# D-043 (original parameters; walking lifts at t = 4.0 s, 10 s runs):
+early_l: standing base (0.9431
+early_r: standing base (0.9866
+late_010: standing base (0.9843
+late_025: standing base (0.2718
+late_040: standing base (0.2725
+lift_stand_180: standing base (0.0012
+lift_stand_220: FELL base (-0.0347
+lift_stand_250: FELL base (-0.0398
+lift_walk_180_true: standing base (0.7709 latched faults 0x0
+lift_walk_180_false: standing base (0.7709 latched faults 0x0
+lift_walk_250_true: FELL base (0.3524 latched faults 0x110
+lift_walk_250_false: FELL base (0.5461 latched faults 0x18
+# 180 N walking lift at t = 5.0 s (12 s): adaptation FELL (latched faults 0x110); no adaptation standing; no supervisor standing; 150 N standing; 120 N standing
+
+## 30 s runs (censoring check). KF axes, 50 seeds: scripts/robustness_seeds.py bench_results/f9_kf30 --seeds 50 --duration 30 --axes noise,sensor,combined
+nominal distance 2.789 m (30 s at 0.1 m/s); outcome per axis (50 seeds; Wilson 95 % interval of the walk rate):
+  noise     walk  49/50 ( 98.0 %, CI  89.5- 99.6) | stop   1 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.115, max 0.163 rad
+  sensor    walk  37/50 ( 74.0 %, CI  60.4- 84.1) | stop   3 | fall  10 | no fall  80.0 % (CI  67.0- 88.8)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.136, max 0.407 rad
+  combined  walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.105, max 0.140 rad
+noise     seed  25: stop x   0.388 nominal  tilt 0.080 noise_q=0.002;noise_
+sensor    seed   4: fall x   0.078 damping  tilt 1.893 noise_q=0.002;noise_
+sensor    seed   6: fall x   1.798 damping  tilt 1.351 noise_q=0.002;noise_
+sensor    seed  16: stop x   0.620 fallback tilt 0.332 noise_q=0.002;noise_
+sensor    seed  19: fall x   0.494 damping  tilt 1.176 noise_q=0.002;noise_
+sensor    seed  23: fall x   0.006 damping  tilt 0.930 noise_q=0.002;noise_
+sensor    seed  25: stop x   0.454 fallback tilt 0.156 noise_q=0.002;noise_
+sensor    seed  30: fall x   2.017 damping  tilt 1.162 noise_q=0.002;noise_
+sensor    seed  33: stop x   0.953 fallback tilt 0.407 noise_q=0.002;noise_
+sensor    seed  36: fall x   0.239 damping  tilt 1.795 noise_q=0.002;noise_
+sensor    seed  39: fall x   2.376 damping  tilt 1.391 noise_q=0.002;noise_
+sensor    seed  43: fall x   1.043 damping  tilt 1.307 noise_q=0.002;noise_
+sensor    seed  46: fall x   0.173 damping  tilt 1.456 noise_q=0.002;noise_
+sensor    seed  48: fall x   1.191 damping  tilt 1.079 noise_q=0.002;noise_
+  fall sensor seed 4 t 6.658 latched faults 0x108
+  fall sensor seed 6 t 21.350 latched faults 0x118
+  fall sensor seed 19 t 7.600 latched faults 0x118
+  fall sensor seed 23 t 15.378 latched faults 0x208
+  fall sensor seed 30 t 19.962 latched faults 0x1118
+  fall sensor seed 36 t 8.054 latched faults 0x118
+  fall sensor seed 39 t 25.952 latched faults 0x118
+  fall sensor seed 43 t 14.482 latched faults 0x118
+  fall sensor seed 46 t 4.658 latched faults 0x118
+  fall sensor seed 48 t 12.964 latched faults 0x208
+# ground-truth axes, 10 seeds each, 30 s: scripts/robustness_seeds.py bench_results/f9_gt30 --seeds 10 --duration 30 --axes mass,com,friction,torque,delay,contact,solver
+nominal distance 2.789 m (30 s at 0.1 m/s); outcome per axis (10 seeds; Wilson 95 % interval of the walk rate):
+  mass      walk  10/10 (100.0 %, CI  72.2-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  72.2-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.089, max 0.100 rad
+  com       walk  10/10 (100.0 %, CI  72.2-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  72.2-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.086, max 0.098 rad
+  friction  walk  10/10 (100.0 %, CI  72.2-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  72.2-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.078, max 0.079 rad
+  torque    walk  10/10 (100.0 %, CI  72.2-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  72.2-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.079, max 0.079 rad
+  delay     walk  10/10 (100.0 %, CI  72.2-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  72.2-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.082, max 0.083 rad
+  contact   walk  10/10 (100.0 %, CI  72.2-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  72.2-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.081, max 0.081 rad
+  solver    walk  10/10 (100.0 %, CI  72.2-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  72.2-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.079, max 0.080 rad
+# nominal walk 30 s, ground truth: pelvis tilt (ground truth, before any fall): max 0.079 rad, final 0.003 rad
+# supervisor fault bits: 0x8 base tilt, 0x10 joint position, 0x100 controller failure, 0x200 policy stale, 0x1000 recovery timeout
