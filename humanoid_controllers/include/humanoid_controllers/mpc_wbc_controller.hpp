@@ -68,6 +68,10 @@ struct MpcWbcStatus {
   long contact_losses = 0;             // stance contacts the kinematics showed lifted (deactivated, D-043)
   long recontacts = 0;                 // lost contacts re-established at their footholds
   bool contact_recovering = false;     // a lost contact is being re-established (reported as recovering: bounded)
+  // Recovery stepping (D-044): while standing, a DCM beyond the support polygon triggers one step.
+  long recovery_steps = 0;
+  double xi_outside = -1e9;            // [m] signed distance of the DCM beyond the support polygon (> 0: outside), this tick
+  double max_xi_outside = -1e9;        // [m] largest over the run
   bool stale = false;                  // this tick ran without a covering policy (after the first one)
   bool recovering = false;             // a recovery is in progress (stale, stepping not yet finished)
   long recoveries = 0;                 // recoveries started
@@ -120,6 +124,15 @@ class MpcWbcController {
   }
   void injectEarlyTouchdown(int side) { early_td_[static_cast<std::size_t>(side)] = true; }
   bool contact_adaptation = true;        // false: the pre-review behaviour (mismatches counted only; comparisons)
+  // Recovery stepping (D-044; [recovery] section).
+  struct RecoveryStepSettings {
+    bool enabled = true;
+    double margin = 0.005;     // [m] the DCM must be this far beyond the support polygon to trigger a step
+    double max_step = 0.35;    // [m] largest displacement of the stepping foot
+    double min_width = 0.12;   // [m] lateral distance kept between the feet (heading frame; no crossing)
+    double t_swing = 0.25;     // [s] recovery swing duration (0.20 s fails even unperturbed)
+    double lift_delay = 0.05;  // [s] from the trigger to lift-off (unload)
+  } recovery;
   double mismatch_bound_contact = 0.32;  // [s] type A bound (max_late + policy_delay; set from the config)
   double mismatch_bound_swing = 0.06;    // [s] type B bound (policy_delay + 2 MPC periods)
   double contact_loss_height = 0.015;    // [m] a contact foot this much above the other (double support): lifted
@@ -205,6 +218,7 @@ class MpcWbcController {
   std::array<double, 2> td_delay_s_{{0.0, 0.0}}, td_delay_until_{{0.0, 0.0}};  // injected touchdown-detection delay
   std::array<bool, 2> early_td_{{false, false}};
   void contactLossAndRecontact(double t, const std::array<bool, 2>& touch, const std::array<pinocchio::SE3, 2>& soles);
+  void recoveryStep(double t, const common::RobotState& state);
   bool policyMismatch(double t);  // false: the policy is refused (mismatch beyond its bound)
   bool adapt_feedforward_ = false;
   double now_ = 0.0;

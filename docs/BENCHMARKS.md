@@ -1149,3 +1149,15 @@ Full data: `benchmark_logs/r4_contact_mismatch.txt`.
 - **Late touchdowns of 100, 250 and 400 ms:** same outcomes as before (walk on; stand; stand).
 - **Lifts of 220–250 N:** fall in both versions, through the supervisor's joint-limit reaction. Without the supervisor they are survived.
 - **Nominal matrix:** 11 runs stand, mismatch ≤ 22 ms, end states within 0.3 mm.
+
+### Finding 10: DCM recovery stepping (D-044)
+Bisected survived impulse while standing, N·s; full data in `benchmark_logs/r10_recovery_step.txt`:
+
+| push | WBC only | MPC, no step | MPC + recovery step |
+|---|---|---|---|
+| backward | 10.3 | 10.0 | 11.9 |
+| forward | 14.1 | 13.1 | 13.1 |
+| lateral | 23.1 | 22.7 | 22.5 |
+
+- **M7 ≥ 1.5×: not met.**
+- **Why:** lateral pushes load the push-side foot (a crossover step is not implemented); forward pushes trigger only when the CoM is already at the toes; the MPC rarely yields a valid plan for the imposed schedule change.

@@ -270,3 +270,28 @@ TEST(GaitPlanner, LipReferenceIsAConsistentBoundedPendulumTrajectory) {
   EXPECT_LE((e.com.head<2>() - Eigen::Vector2d(0.02, 0.0)).norm(), 2e-3);
   EXPECT_LE(e.com_vel.norm(), 1e-2);
 }
+
+// D-044: a recovery step requested while standing: one step of the requested foot to the requested foothold, lifting off
+// after the delay, swinging for the requested duration; then standing again with the gait's swing duration.
+TEST(GaitPlanner, RecoveryStepIsOneStepToTheRequestedFootholdThenStanding) {
+  IdealFeet f;
+  GaitPlanner q = standing();
+  for (double t = 0.0; t < 0.5; t += 0.002) tick(q, t, f);
+  ASSERT_TRUE(q.requestRecoveryStep(1, sole(0.15, -0.20), 0.05, 0.25));  // the right foot (index parity re-aligned)
+  EXPECT_FALSE(q.requestRecoveryStep(0, sole(0.0, 0.3), 0.05, 0.25));   // one at a time
+  double t_lift = -1.0, t_down = -1.0;
+  for (double t = 0.5; t < 2.0; t += 0.002) {
+    const GaitEvents ev = tick(q, t, f);
+    if (ev.liftoff[1]) t_lift = t;
+    if (ev.touchdown[1]) t_down = t;
+    EXPECT_FALSE(ev.liftoff[0]);  // only the requested foot steps
+  }
+  EXPECT_NEAR(t_lift, 0.55, 0.005);
+  EXPECT_NEAR(t_down - t_lift, 0.25, 0.01);
+  // The landed foothold is the measured pose at the accepted touchdown (here the ideal foot just before its target).
+  EXPECT_NEAR(q.foothold(1).translation().x(), 0.15, 1e-3);
+  EXPECT_NEAR(q.foothold(1).translation().y(), -0.20, 1e-3);
+  EXPECT_FALSE(q.recoveryStepActive());
+  EXPECT_EQ(q.mode(), GaitMode::Stand);
+  EXPECT_NEAR(q.settings().t_swing, GaitSettings{}.t_swing, 1e-12);  // the gait's swing duration restored
+}

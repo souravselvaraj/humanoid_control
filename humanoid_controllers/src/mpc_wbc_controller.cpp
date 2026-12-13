@@ -5,6 +5,7 @@
 
 #include <Eigen/Geometry>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <numeric>
@@ -169,6 +170,12 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   if (mpc_start_ < settle_time) throw std::invalid_argument("mpc.start_time must be after the anchor settling (0.5 s)");
   mismatch_bound_contact = c.getDouble("gait.max_late") + policy_delay_;
   contact_adaptation = c.getBool("mpc.contact_adaptation", true);
+  recovery.enabled = c.getBool("recovery.enabled", recovery.enabled);
+  recovery.margin = c.getDouble("recovery.margin", recovery.margin);
+  recovery.max_step = c.getDouble("recovery.max_step", recovery.max_step);
+  recovery.min_width = c.getDouble("recovery.min_width", recovery.min_width);
+  recovery.t_swing = c.getDouble("recovery.t_swing", recovery.t_swing);
+  recovery.lift_delay = c.getDouble("recovery.lift_delay", recovery.lift_delay);
   mismatch_bound_swing = policy_delay_ + 2.0 * mpc_period_;
 }
 
@@ -403,6 +410,119 @@ void MpcWbcController::setSwingReferences(double t) {
     if (track) wrench_[ii]->weight = wrench_weight_[ii];
     else wrench_[ii]->weight.setZero();
   }
+}
+
+namespace {
+// Convex hull of up to 8 points (Andrew's monotone chain; fixed capacity, no allocation), counter-clockwise.
+int convexHull(std::array<Eigen::Vector2d, 8> p, int n, std::array<Eigen::Vector2d, 9>& h) {
+  std::sort(p.begin(), p.begin() + n, [](const Eigen::Vector2d& a, const Eigen::Vector2d& b) { return a.x() < b.x() || (a.x() == b.x() && a.y() < b.y()); });
+  auto cross = [](const Eigen::Vector2d& o, const Eigen::Vector2d& a, const Eigen::Vector2d& b) {
+    return (a.x() - o.x()) * (b.y() - o.y()) - (a.y() - o.y()) * (b.x() - o.x());
+  };
+  int k = 0;
+  for (int i = 0; i < n; ++i) {
+    while (k >= 2 && cross(h[static_cast<std::size_t>(k - 2)], h[static_cast<std::size_t>(k - 1)], p[static_cast<std::size_t>(i)]) <= 0) --k;
+    h[static_cast<std::size_t>(k++)] = p[static_cast<std::size_t>(i)];
+  }
+  for (int i = n - 2, lo = k + 1; i >= 0; --i) {
+    while (k >= lo && cross(h[static_cast<std::size_t>(k - 2)], h[static_cast<std::size_t>(k - 1)], p[static_cast<std::size_t>(i)]) <= 0) --k;
+    h[static_cast<std::size_t>(k++)] = p[static_cast<std::size_t>(i)];
+  }
+  return k - 1;  // the last point repeats the first
+}
+// Signed distance of x to a counter-clockwise convex polygon (> 0: outside) and the closest polygon point.
+double signedDistance(const std::array<Eigen::Vector2d, 9>& h, int m, const Eigen::Vector2d& x, Eigen::Vector2d& closest) {
+  bool inside = true;
+  double best = 1e18;
+  for (int i = 0; i < m; ++i) {
+    const Eigen::Vector2d& a = h[static_cast<std::size_t>(i)];
+    const Eigen::Vector2d& b = h[static_cast<std::size_t>((i + 1) % m)];
+    const Eigen::Vector2d e = b - a;
+    if (e.x() * (x.y() - a.y()) - e.y() * (x.x() - a.x()) < 0.0) inside = false;  // right of a CCW edge
+    const double s = std::clamp((x - a).dot(e) / std::max(e.squaredNorm(), 1e-12), 0.0, 1.0);
+    const Eigen::Vector2d q = a + s * e;
+    const double d = (x - q).norm();
+    if (d < best) {
+      best = d;
+      closest = q;
+    }
+  }
+  if (inside) closest = x;
+  return inside ? -best : best;
+}
+}  // namespace
+
+// Recovery stepping (D-044). While standing (the planner stands, both feet in contact, no step in progress), the
+// divergent component of motion xi = c + c_dot / omega (LIP, omega = sqrt(g / z_c)) is compared with the support
+// polygon (convex hull of both soles' CoP rectangles, the WBC's). With the CoP saturated at the polygon point p
+// closest to xi, xi(T) = p + (xi - p) exp(omega T): once xi is beyond the polygon no CoP inside it can stop the
+// divergence, so a step is needed. Trigger: xi beyond the polygon by more than `margin`. Step: the foot on the side
+// of xi (lateral), else the left; foothold at the predicted xi at touchdown, T = lift_delay + t_swing, then kept at
+// least min_width laterally from the other foot (no crossing) and within max_step of where the foot is.
+void MpcWbcController::recoveryStep(double t, const common::RobotState& state) {
+  (void)t;
+  st_.xi_outside = -1e9;
+  if (!recovery.enabled || !mpc_started_ || planner_.mode() != planning::GaitMode::Stand || !planner_.stance(0) || !planner_.stance(1) ||
+      planner_.recoveryStepActive() || !wbc_->contactActive(0) || !wbc_->contactActive(1))
+    return;
+  const auto& m = robot_.model();
+  pinocchio::centerOfMass(m, fk_, state.q, state.v);
+  const Eigen::Vector3d c = fk_.com[0], cv = fk_.vcom[0];
+  const pinocchio::SE3& fl = planner_.foothold(0);
+  const pinocchio::SE3& fr = planner_.foothold(1);
+  const double zc = c.z() - 0.5 * (fl.translation().z() + fr.translation().z());
+  if (!(zc > 0.2)) return;
+  const double omega = std::sqrt(9.81 / zc);
+  const Eigen::Vector2d xi = c.head<2>() + cv.head<2>() / omega;
+  std::array<Eigen::Vector2d, 8> pts;
+  int n = 0;
+  for (int i = 0; i < 2; ++i) {
+    const pinocchio::SE3& f = planner_.foothold(i);
+    const double hx = wbc_->contact(i).half_x, hy = wbc_->contact(i).half_y;
+    for (double sx : {-1.0, 1.0})
+      for (double sy : {-1.0, 1.0}) pts[static_cast<std::size_t>(n++)] = (f.translation() + f.rotation() * Eigen::Vector3d(sx * hx, sy * hy, 0.0)).head<2>();
+  }
+  std::array<Eigen::Vector2d, 9> hull;
+  const int hn = convexHull(pts, n, hull);
+  Eigen::Vector2d p;
+  const double out = signedDistance(hull, hn, xi, p);
+  st_.xi_outside = out;
+  st_.max_xi_outside = std::max(st_.max_xi_outside, out);
+  if (out <= recovery.margin) return;
+  // Heading frame: mean foot yaw.
+  const double yl = std::atan2(fl.rotation()(1, 0), fl.rotation()(0, 0)), yr = std::atan2(fr.rotation()(1, 0), fr.rotation()(0, 0));
+  const double yaw = yl + 0.5 * std::atan2(std::sin(yr - yl), std::cos(yr - yl));
+  const Eigen::Matrix2d R = Eigen::Rotation2Dd(yaw).toRotationMatrix();
+  const Eigen::Vector2d mid = 0.5 * (fl.translation().head<2>() + fr.translation().head<2>());
+  const Eigen::Vector2d dh = R.transpose() * (xi - mid);
+  const int side = dh.y() >= 0.0 ? 0 : 1;  // the foot on the DCM's side (a forward/backward push: the side it leans to)
+  const double T = recovery.lift_delay + recovery.t_swing;
+  const pinocchio::SE3& fs = planner_.foothold(1 - side);
+  const pinocchio::SE3& fi = planner_.foothold(side);
+  // While the stepping foot unloads and swings, the only ZMP is the stance foot: with the CoP at its point closest
+  // to xi (the best it can do), xi(T) = p_s + (xi - p_s) exp(omega T). (Lifting a foot from centred standing is itself
+  // a divergence toward the swing side of half the stance width.) The new foot is placed at xi(T): capture on it.
+  std::array<Eigen::Vector2d, 8> sp;
+  int sn = 0;
+  {
+    const double hx = wbc_->contact(1 - side).half_x, hy = wbc_->contact(1 - side).half_y;
+    for (double sx : {-1.0, 1.0})
+      for (double sy : {-1.0, 1.0}) sp[static_cast<std::size_t>(sn++)] = (fs.translation() + fs.rotation() * Eigen::Vector3d(sx * hx, sy * hy, 0.0)).head<2>();
+  }
+  std::array<Eigen::Vector2d, 9> shull;
+  const int shn = convexHull(sp, sn, shull);
+  Eigen::Vector2d ps;
+  signedDistance(shull, shn, xi, ps);
+  Eigen::Vector2d target = ps + (xi - ps) * std::exp(omega * T);
+  Eigen::Vector2d rel = R.transpose() * (target - fs.translation().head<2>());
+  if (side == 0) rel.y() = std::max(rel.y(), recovery.min_width);
+  else rel.y() = std::min(rel.y(), -recovery.min_width);
+  target = fs.translation().head<2>() + R * rel;
+  Eigen::Vector2d delta = target - fi.translation().head<2>();
+  if (delta.norm() > recovery.max_step) delta *= recovery.max_step / delta.norm();
+  target = fi.translation().head<2>() + delta;
+  const pinocchio::SE3 to(fi.rotation(), Eigen::Vector3d(target.x(), target.y(), fi.translation().z()));
+  if (planner_.requestRecoveryStep(side, to, recovery.lift_delay, recovery.t_swing)) ++st_.recovery_steps;
 }
 
 // Lost stance contacts (D-043), from kinematics only (no force sensing): in double support both soles stand on the
@@ -672,6 +792,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     detectTouchdown(state, touch, soles);
     applyGaitEvents(planner_.update(t, touch, soles));
     contactLossAndRecontact(t, touch, soles);
+    recoveryStep(t, state);
     if (scheduler_ == MpcScheduler::Realtime) collectWorkerOutput(t);
     if (t >= next_mpc_ - 1e-9) {
       if (scheduler_ == MpcScheduler::Realtime) {  // hand this tick's state and plan to the worker

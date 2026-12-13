@@ -361,8 +361,8 @@ int main(int argc, char** argv) {
               gate_us.pct(0.5), gate_us.pct(0.99), gate_us.max(), worst_gate[0], worst_gate[1], worst_gate[2], worst_gate[3], worst_gate[4],
               worst_gate[5], worst_gate[6]);
   std::printf("contacts (D-043): mismatch ticks adapted %ld, refused %ld, longest mismatch %.3f s | contact losses %ld, re-contacts %ld | "
-              "recoveries %ld\n", s.mismatch_ticks_adapted, s.mismatch_refusals, s.max_mismatch_time, s.contact_losses, s.recontacts,
-              s.recoveries);
+              "recoveries %ld | recovery steps (D-044) %ld, max DCM beyond the support polygon %.3f m\n", s.mismatch_ticks_adapted,
+              s.mismatch_refusals, s.max_mismatch_time, s.contact_losses, s.recontacts, s.recoveries, s.recovery_steps, s.max_xi_outside);
   std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
               "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
               s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);

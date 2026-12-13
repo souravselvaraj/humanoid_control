@@ -1,0 +1,24 @@
+# Review finding 10 (D-044): DCM recovery stepping. Standing, 0.2 s pelvis push at t = 2 s, ground truth, supervisor on. 2026-12-13
+## Largest survived impulse by bisection on the force (6 halvings; resolution ~0.16 N s)
+# first implementation (foothold from the two-foot polygon ZMP, 0.1 s unload, 0.35 s swing):
+mpc dir(-1,0) survived 10.0 N s, falls at 10.16 N s
+mpc dir(1,0) survived 13.12 N s, falls at 13.28 N s
+mpc dir(0,1) survived 22.66 N s, falls at 22.81 N s
+mpcstep dir(-1,0) survived 10.0 N s, falls at 10.16 N s
+mpcstep dir(1,0) survived 13.12 N s, falls at 13.28 N s
+mpcstep dir(0,1) survived 22.66 N s, falls at 22.81 N s
+wbc dir(-1,0) survived 10.31 N s, falls at 10.47 N s
+wbc dir(1,0) survived 14.06 N s, falls at 14.22 N s
+wbc dir(0,1) survived 23.12 N s, falls at 23.28 N s
+# final (foothold from the stance-foot ZMP, 0.05 s unload, 0.25 s swing, max step 0.35 m):
+mpcstep dir(-1,0) survived 11.92 N s, falls at 12.09 N s
+mpcstep dir(1,0) survived 13.06 N s, falls at 13.28 N s
+mpcstep dir(0,1) survived 22.5 N s, falls at 22.75 N s
+
+## Parameter sweep at impulses above the no-step thresholds (final foothold rule)
+(see D-044: 1 of 36 combinations survived before the timing change; capture-reference variant 0 of 36)
+
+## Unperturbed recovery steps (trigger forced: margin -0.07 m), 4 s
+foothold from the two-foot polygon ZMP: falls (the CoM drifts to the swing side: c_ddot = omega^2 (c - p_stance))
+stance-foot ZMP, 0.1 s / 0.35 s: 9 steps, stands; 0.05 s / 0.25 s: 6 steps, stands; 0.05 s / 0.20 s: falls
+capture references (measured-state LIP during the step): 4 steps, falls (variant removed)

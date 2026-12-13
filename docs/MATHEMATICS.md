@@ -678,3 +678,11 @@ A plan rejected on a physical criterion (defect, constraint, stance row) is cont
 - *Reaction:* the contact is deactivated, so no force is commanded through it. The planner still has the foot in stance, so the swing task pulls it back to its foothold, and the kinematic touchdown re-activates it there.
 - *Reporting:* while re-establishing, the controller reports `recovering` (Degraded, bounded by max_recovery), so the plans it rejects meanwhile (they assume the contact) do not count as a missing-policy fault.
 - *Limits:* a lifted stance foot is not observable this way in single support; the supervisor's tilt check is the backstop. Non-flat ground breaks the criterion, as it breaks the KF's height update.
+
+**Recovery stepping** (review finding 10, D-044; standing only).
+- *Capturability.* With the LIP, ξ = c + ċ/ω and ξ̇ = ω(ξ − p), where the CoP p is confined to the support polygon S. With p at the point of S closest to ξ, ξ(T) = p + (ξ − p)e^{ωT}. If ξ ∉ S, no CoP in S stops the divergence and a step is necessary.
+- *Trigger:* the planner stands, both feet are in contact, and ξ is beyond S by more than `margin` (0.5 cm). S is the convex hull of both soles' CoP rectangles, the same rectangles the WBC enforces.
+- *Foot:* the one on ξ's side of the feet midpoint (heading frame).
+- *Foothold.* During the unload (`lift_delay`) and the swing (`t_swing`), the only ZMP is the stance foot. With the CoP at its point p_s closest to ξ, the new foot goes to ξ(T) = p_s + (ξ − p_s)e^{ωT}, T = lift_delay + t_swing, so that ξ is captured on it. It is kept at least `min_width` laterally from the stance foot (no crossing) and within `max_step` of where it is.
+  - *Lifting a foot from centred standing is itself a divergence* toward the swing side of half the stance width. A first version used the two-foot polygon's ZMP and fell even unperturbed.
+- *Execution:* the planner runs one step with the requested foothold and swing duration (`GaitPlanner::requestRecoveryStep`), then stands. The MPC re-plans with the new contact schedule; when its plans are rejected, the WBC runs on the planner's references (D-041).

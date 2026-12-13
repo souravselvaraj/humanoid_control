@@ -1163,3 +1163,43 @@ Nothing detected the loss of an active contact (`detectTouchdown` skips active c
   - mismatch episodes ≤ 22 ms, 0 refusals, 0 false contact losses.
 - **Quasi-static stepping rejects one plan per touchdown (8 of 8; noted in D-041).** Diagnosed: the touchdown makes the planner's clock jump, which changes the contact modes of the horizon's first stages. The warm start's states there still carry the swing foot's descent, and one RTI iteration leaves a stance-row residual of 1.3–1.5 cm/s. With 2 iterations (diagnostic only) there are 0 rejections and the maximum residual is 3.1e-5 m/s. The configuration stays RTI-1 (D-021): the active policy covers the rejected plan (a type-B mismatch, ≤ 22 ms).
 - **Tests** (`ContactMismatch.*`): a premature touchdown is detected and re-established; a 100 ms late touchdown is adapted within its bound; a 180 N foot lift is recovered where the pre-review controller fell.
+
+## D-044 Review of 94a2b95, finding 10: DCM recovery stepping (2026-12-13)
+**Verified.** The MPC never changed the contact schedule while standing, so standing push recovery was the WBC's ankle and hip strategy with an MPC reference (D-037).
+
+**Implemented** (MATHEMATICS §14 "Recovery stepping"):
+- the capturability trigger;
+- the capture foothold from the stance-foot ZMP;
+- one planner step (`requestRecoveryStep`) with its own swing duration;
+- configuration in `[recovery]` (enabled, margin 0.005 m, max_step 0.35 m, min_width 0.12 m, t_swing 0.25 s, lift_delay 0.05 s).
+
+**Measured** (bisection of the largest survived 0.2 s impulse while standing, N·s; `benchmark_logs/r10_recovery_step.txt`):
+
+| push | WBC only | MPC + WBC, no step | MPC + WBC + recovery step |
+|---|---|---|---|
+| backward | 10.3 | 10.0 | **11.9** |
+| forward | 14.1 | 13.1 | 13.1 |
+| lateral | 23.1 | 22.7 | 22.5 |
+
+- **The M7 criterion (≥ 1.5× WBC-only) is not met.** The step adds 19 % backward over the no-step MPC and nothing forward or laterally.
+- The MPC without stepping is slightly below WBC-only in every direction (1–7 %): D-037 still holds.
+
+**Diagnosis** (what was tried and what failed):
+1. *Unperturbed steps work.* With the trigger forced while standing still, the robot takes 6 recovery steps and stands at 0.05/0.25 s (9 steps at 0.1/0.35 s); 0.20 s swings fall.
+2. *The first foothold rule was wrong.* Taking the ZMP over the two-foot polygon ignores that lifting a foot moves the only ZMP to the stance foot: the robot fell toward the swing side even unperturbed. Fixed (MATHEMATICS §14).
+3. *Lateral pushes load the push-side foot.* When ξ leaves S to the left, the left foot carries the body (318 N vs 0 N). Stepping it out is infeasible, and the unloaded right foot could help only by crossing over, which is excluded. Not implemented: crossover steps, or an earlier, faster weight transfer.
+4. *Forward pushes trigger late.* ξ creeps out of S about 0.4 s after the push, when the CoM is at the toes. Unloading one foot then tips the pelvis (0.25 rad) and the touchdown is hard (515 N). Triggering 1–3 cm inside S did not help (sweep: 0 of 12 survived).
+5. *The MPC rarely helps during the step.* Re-planning an abrupt schedule change from a disturbed state, one RTI iteration gives plans the gate rejects (defects, stance rows) or QPs that fail. With 2–3 iterations (diagnostic only) they still fail, and so do the falls. The step therefore runs on the planner's references.
+6. *A capture-reference variant was worse:* WBC references from the measured CoM state with the LIP feed-forward about the stance foot. It fell even unperturbed (4 steps), so it was removed.
+
+**Kept** because it does not harm:
+- no step is ever taken standing undisturbed or after a 6 N·s push (test);
+- thresholds unchanged forward and laterally;
+- the walking matrix is unaffected (the trigger is active only while standing).
+
+**Next** (not done): crossover or inner-foot steps for lateral pushes; stepping that begins during the push (an external-force or momentum observer, not force sensors); footholds and step timing as MPC decision variables, so the schedule change is solved rather than imposed.
+
+**Tests:**
+- `GaitPlanner.RecoveryStepIsOneStepToTheRequestedFootholdThenStanding`;
+- `RecoveryStepping.ABackwardPushBeyondTheNoStepThresholdIsCapturedByAStep`: 11.5 N·s backward stands with the step and falls without;
+- `RecoveryStepping.NoStepIsTakenStandingUndisturbedOrAfterASmallPush`.

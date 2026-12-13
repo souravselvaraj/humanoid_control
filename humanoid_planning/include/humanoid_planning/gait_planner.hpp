@@ -83,6 +83,11 @@ class GaitPlanner {
   // Commanded planar velocity (Walk): forward vx, lateral vy [m/s] in the heading frame, yaw rate [rad/s].
   void setVelocity(double vx, double vy, double wz) { cmd_ << vx, vy, wz; }
 
+  // Recovery step (D-044): while standing (both feet in stance, not stepping), one step of `side` to `foothold`
+  // (flattened to the stance foot's ground height), lifting off `lift_delay` after the last update and swinging for
+  // `t_swing` (instead of the gait's); then the planner stands again. Returns false (nothing changed) otherwise.
+  bool requestRecoveryStep(int side, const pinocchio::SE3& foothold, double lift_delay, double t_swing);
+  bool recoveryStepActive() const { return recovery_.active; }
   // Advance to time t (non-decreasing). touchdown[i]: the controller's kinematic touchdown detection;
   // sole[i]: the measured sole pose (used for an accepted touchdown).
   GaitEvents update(double t, const std::array<bool, 2>& touchdown, const std::array<pinocchio::SE3, 2>& sole);
@@ -131,6 +136,12 @@ class GaitPlanner {
   std::array<pinocchio::SE3, 2> foothold_;
   Step current_;               // the step in progress (valid while a foot swings)
   Eigen::Vector3d com0_ = Eigen::Vector3d::Zero();
+  struct Recovery {
+    bool active = false;
+    int step = 0;
+    pinocchio::SE3 to = pinocchio::SE3::Identity();
+    double t_swing_gait = 0.0;  // the gait's swing duration, restored at the touchdown
+  } recovery_;
   double yaw0_ = 0.0;
   Eigen::Vector2d offset_xy_[2];  // nominal sole positions relative to the feet midpoint, heading frame
   Eigen::Vector2d com_offset_xy_ = Eigen::Vector2d::Zero();  // standing CoM relative to the feet midpoint

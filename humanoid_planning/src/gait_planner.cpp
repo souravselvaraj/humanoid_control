@@ -46,6 +46,8 @@ void GaitPlanner::reset(double t, const pinocchio::SE3& left_sole, const pinocch
   stance_ = {true, true};
   step_ = completed_ = 0;
   stepping_ = holding_ = false;
+  if (recovery_.active) s_.t_swing = recovery_.t_swing_gait;
+  recovery_.active = false;
   mode_ = GaitMode::Stand;
   last_step_ = std::numeric_limits<int>::max();
   // Heading frame: mean foot yaw. Nominal geometry relative to the feet midpoint, in the heading frame.
@@ -61,6 +63,35 @@ void GaitPlanner::reset(double t, const pinocchio::SE3& left_sole, const pinocch
 }
 
 double GaitPlanner::omega() const { return std::sqrt(9.81 / std::max(com_height_, 0.1)); }
+
+bool GaitPlanner::requestRecoveryStep(int side, const pinocchio::SE3& foothold, double lift_delay, double t_swing) {
+  if (stepping_ || !stance_[0] || !stance_[1] || recovery_.active || (side != 0 && side != 1) || !(t_swing > 0.0)) return false;
+  // The planner's steps alternate (left on even step indices): align the index with the requested side.
+  const double tau = t_last_ - offset_;
+  // The LIP reference's state now, on the plan before the step (its re-anchor below keeps the CoM reference
+  // continuous, as update() does at every plan change).
+  Eigen::Vector2d c_now = lip_c_;
+  if (s_.lip_reference) {
+    Eigen::Vector2d cv, ca, z;
+    lipReference(tau, c_now, cv, ca, z);
+  }
+  if (step_ % 2 != side) ++step_;
+  recovery_.active = true;
+  recovery_.step = step_;
+  recovery_.to = flatPose(foothold.translation().x(), foothold.translation().y(), foothold_[static_cast<std::size_t>(1 - side)].translation().z(),
+                          yawOf(foothold.rotation()));
+  recovery_.t_swing_gait = s_.t_swing;
+  s_.t_swing = t_swing;
+  stepping_ = true;
+  s0_ = step_;
+  tau_walk0_ = tau + std::max(0.0, lift_delay);
+  last_step_ = step_;  // one step, then stand
+  requested_mode_ = GaitMode::Stand;
+  mode_ = GaitMode::StepInPlace;
+  lip_c_ = c_now;
+  lip_tau_ = tau;
+  return true;
+}
 
 // ZMP reference as piecewise-linear segments covering [tau0, tau0 + 30 s). The ZMP of a support is the foot's
 // position plus the standing CoM offset along the foot's heading (the standing ZMP is under the CoM).
@@ -166,6 +197,9 @@ GaitPlanner::Step GaitPlanner::plannedStep(int s) const {
     if (k == step_ && !stance_[static_cast<std::size_t>(st.side)]) {
       st.from = current_.from;  // the step in progress: committed at lift-off
       st.to = current_.to;
+    } else if (recovery_.active && k == recovery_.step) {
+      st.from = fh[static_cast<std::size_t>(st.side)];  // recovery step (D-044): the requested foothold
+      st.to = recovery_.to;
     } else {
       const int i = st.side, j = 1 - st.side;
       st.from = fh[static_cast<std::size_t>(i)];
@@ -229,6 +263,10 @@ GaitEvents GaitPlanner::update(double t, const std::array<bool, 2>& touchdown, c
       ++step_;
       ++completed_;
       ev.touchdown[i] = true;
+      if (recovery_.active) {  // the recovery step is done: the gait's swing duration again
+        s_.t_swing = recovery_.t_swing_gait;
+        recovery_.active = false;
+      }
       if (step_ > last_step_) {  // stop requested: this was the last step
         stepping_ = false;
         mode_ = GaitMode::Stand;

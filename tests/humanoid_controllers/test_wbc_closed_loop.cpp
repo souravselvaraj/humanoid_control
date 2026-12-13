@@ -611,3 +611,72 @@ TEST(ContactMismatch, UnexpectedContactLossIsRecoveredWhereThePreReviewControlle
   const ContactRun off = contactRun(planning::GaitMode::Stand, 6.0, false, lift);  // pre-review: counting only
   EXPECT_TRUE(off.fell || off.mode == safety::Mode::Damping);
 }
+
+// ---- Recovery stepping (review finding 10, D-044) ---------------------------------------------------------------
+namespace {
+bool standingPushSurvived(double fx, bool stepping, long* steps) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd qn = q0;
+  q0(2) += 0.001;
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  cfg.set("recovery.enabled", stepping ? "true" : "false");
+  controllers::MpcWbcController ctl(robot, cfg, qn);
+  ctl.own_fallback = false;
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, nullptr, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+  common::RobotState st;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  for (long tick = 0; tick < 3000; ++tick) {  // 6 s; push 0.2 s at t = 2 s
+    const double t = 0.002 * static_cast<double>(tick);
+    Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
+    if (t >= 2.0 && t < 2.2) w(0) = fx;
+    sim.setExternalWrench("pelvis", w);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
+    loop.tick(t, g.t, sim.observe(), &st, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    if (sim.groundTruth().q(2) < 0.5) {
+      *steps = ctl.status().recovery_steps;
+      return false;
+    }
+  }
+  *steps = ctl.status().recovery_steps;
+  return true;
+}
+}  // namespace
+
+TEST(RecoveryStepping, ABackwardPushBeyondTheNoStepThresholdIsCapturedByAStep) {
+  // 11.5 N s backward (bisected thresholds, D-044: no step 10.0 N s, WBC only 10.3, with the recovery step 11.9).
+  long steps_on = 0, steps_off = 0;
+  const bool on = standingPushSurvived(-57.5, true, &steps_on);
+  const bool off = standingPushSurvived(-57.5, false, &steps_off);
+  std::printf("  [recovery step] 11.5 N s backward: with stepping %s (%ld steps), without %s\n", on ? "stands" : "FALLS", steps_on,
+              off ? "stands" : "FALLS");
+  EXPECT_TRUE(on);
+  EXPECT_GE(steps_on, 1);
+  EXPECT_FALSE(off);
+}
+
+TEST(RecoveryStepping, NoStepIsTakenStandingUndisturbedOrAfterASmallPush) {
+  long steps = 0;
+  EXPECT_TRUE(standingPushSurvived(0.0, true, &steps));
+  EXPECT_EQ(steps, 0);
+  EXPECT_TRUE(standingPushSurvived(30.0, true, &steps));  // 6 N s: the ankle strategy suffices
+  EXPECT_EQ(steps, 0);
+}
