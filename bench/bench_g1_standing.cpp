@@ -2,7 +2,8 @@
 // interior point), O3 (relaxed-barrier reference) on the minimal G1 kinematic-centroidal problem.
 // Plant: the centroidal model itself with 10 Euler substeps (D-019 deviation 2). One publication gate
 // in physical units for all options; rejected ticks apply the previous plan's shifted input.
-// Usage: bench_g1_standing [cpu] [parts: C cold start, D diagnosis, Q quiet, P pushes, T step, E parallel evaluation]
+// Usage: bench_g1_standing [cpu] [parts: C cold start, D diagnosis, R push tick per iteration, Q quiet, P pushes, T step,
+//                                 E parallel evaluation]
 #include "model/robot_model.hpp"
 #include "mpc/centroidal_ocp.hpp"
 #include "ocp/nlp_ipm_solver.hpp"
@@ -160,13 +161,15 @@ Out fromIpm(const ocp::IpmResult& r) {
   return o;
 }
 
-Controller sqpController(const std::string& name, const ocp::NonlinearOcp& p, bool adaptive = false) {
+// full_step: SqpSettings::line_search = false (standard SQP-RTI with full Newton steps; D-020 amendment).
+Controller sqpController(const std::string& name, const ocp::NonlinearOcp& p, bool adaptive = false, bool full_step = false) {
   auto solver = std::make_shared<ocp::SqpSolver>(p, qp::HpipmMode::Balance, 200, 100, ocp::QpStrategy::ProjectEqualities);
   Controller c;
   c.name = name;
-  c.solve = [solver, adaptive](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us, int budget) {
+  c.solve = [solver, adaptive, full_step](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us, int budget) {
     ocp::SqpSettings s;
     s.max_iterations = budget;
+    s.line_search = !full_step;
     s.qp.iter_max = 100;
     if (adaptive) {
       s.rti_primal_threshold = 1e-6;
@@ -329,6 +332,8 @@ struct RunResult {
   double min_cop_margin = 1e9, max_friction = 0, max_drift_mm = 0, max_sole_vel_mms = 0, max_drift_after_td_mm = 0;
   double min_joint_margin = 1e9, max_com_dev_mm = 0;
   double max_cmd_sole_vel_mms = 0, max_com_excursion_mm = 0, final_com_speed_mms = 0;
+  // Largest violations among PUBLISHED plans (stage-0 stance rows; stages 0-2 cone and limits), physical units.
+  double pub_stance_lin = 0, pub_stance_ang = 0, pub_cone = 0, pub_qlim = 0, pub_vlim = 0;
   int unloaded = 0;
   int lost_tick = -1;  // first tick of kLostAfter consecutive rejections (run stopped there)
 };
@@ -337,15 +342,16 @@ struct RunResult {
 // because the open-loop fallback on the centroidal plant then produces meaningless states.
 constexpr int kLostAfter = 10;
 
-RunResult closedLoop(const World& w, const Scenario& sc, const std::string& option, int budget, double o3_joint_mu = kWbJointMu) {
+RunResult closedLoop(const World& w, const Scenario& sc, const std::string& option, int budget, double o3_joint_mu = kWbJointMu,
+                     bool full_step = false) {
   auto ocp = makeOcp(w);
   std::unique_ptr<test::RelaxedBarrierOcp> o3;
   Controller c;
-  if (option == "O1") c = sqpController("O1", *ocp, budget < 0);
+  if (option == "O1") c = sqpController("O1", *ocp, budget < 0, full_step);
   else if (option == "O2") c = ipmController("O2", *ocp);
   else {
     o3 = std::make_unique<test::RelaxedBarrierOcp>(*ocp, o3Settings(w.mg, o3_joint_mu));
-    c = sqpController("O3", *o3);
+    c = sqpController("O3", *o3, false, full_step);
   }
   const int its = budget < 0 ? 4 : budget;
   mpc::CentroidalSettings ps;
@@ -392,6 +398,11 @@ RunResult closedLoop(const World& w, const Scenario& sc, const std::string& opti
     if (g.pass) {
       consecutive = 0;
       res.max_cmd_sole_vel_mms = std::max(res.max_cmd_sole_vel_mms, 1e3 * g.sole_vel_lin);
+      res.pub_stance_lin = std::max(res.pub_stance_lin, g.stance_res_lin);
+      res.pub_stance_ang = std::max(res.pub_stance_ang, g.stance_res_ang);
+      res.pub_cone = std::max(res.pub_cone, g.cone_violation);
+      res.pub_qlim = std::max(res.pub_qlim, g.joint_limit_violation);
+      res.pub_vlim = std::max(res.pub_vlim, g.joint_vel_violation);
       u_apply = us[0];
       const Defects d3 = planDefects(*ocp, xs, us, 3), dN = planDefects(*ocp, xs, us, kN);
       res.def3.hlin = std::max(res.def3.hlin, d3.hlin); res.def3.pos_mm = std::max(res.def3.pos_mm, d3.pos_mm);
@@ -468,6 +479,8 @@ void printRun(const Scenario& sc, const std::string& name, const RunResult& r, c
               r.rejected, r.rejected_transition, rr.c_str(), r.defN.hlin, r.defN.pos_mm, r.defN.ori_mrad, r.defN.joint_mrad,
               r.def3.pos_mm, r.def3.joint_mrad, r.min_cop_margin, r.max_friction, r.unloaded, r.max_drift_mm, r.max_drift_after_td_mm,
               r.max_sole_vel_mms, r.max_cmd_sole_vel_mms, r.min_joint_margin, dev, r.max_com_excursion_mm, r.final_com_speed_mms);
+  std::printf("      published plans, max violation: stance rows %.1e m/s %.1e rad/s | cone %.2e N (N m) | joint position %.1e rad | joint velocity %.1e rad/s\n",
+              r.pub_stance_lin, r.pub_stance_ang, r.pub_cone, r.pub_qlim, r.pub_vlim);
   if (!r.lat_transition.empty()) {
     const auto tt = hc::bench::summarize(r.lat_transition);
     std::printf("      transition window latency: med %.0f p99 %.0f max %.0f us\n", tt.median_us, tt.p99_us, tt.max_us);
@@ -479,16 +492,19 @@ void printRun(const Scenario& sc, const std::string& name, const RunResult& r, c
 }
 
 void closedLoopPart(const World& w, const std::vector<Scenario>& scenarios) {
-  struct Opt { std::string name, option; int budget; double joint_mu; };
+  struct Opt { std::string name, option; int budget; double joint_mu; bool full_step = false; };
   const double jmu = jointBarrierMu(w);
-  const std::vector<Opt> opts = {{"O1 converged (ref)", "O1", 50, 1}, {"O1 RTI-1", "O1", 1, 1}, {"O1 RTI-2", "O1", 2, 1},
-                                 {"O1 adaptive<=4", "O1", -1, 1}, {"O2 1 it", "O2", 1, 1}, {"O2 3 it", "O2", 3, 1},
-                                 {"O2 10 it", "O2", 10, 1}, {"O3 RTI-1 wb", "O3", 1, kWbJointMu}, {"O3 RTI-1 rescaled", "O3", 1, jmu}};
+  const std::vector<Opt> opts = {{"O1 converged (ref)", "O1", 50, 1},     {"O1 RTI-1", "O1", 1, 1},
+                                 {"O1 RTI-1 full step", "O1", 1, 1, true}, {"O1 RTI-2", "O1", 2, 1},
+                                 {"O1 adaptive<=4", "O1", -1, 1},          {"O2 1 it", "O2", 1, 1},
+                                 {"O2 3 it", "O2", 3, 1},                  {"O2 10 it", "O2", 10, 1},
+                                 {"O3 RTI-1 wb", "O3", 1, kWbJointMu},     {"O3 RTI-1 rescaled", "O3", 1, jmu},
+                                 {"O3 RTI-1 resc. full", "O3", 1, jmu, true}};
   for (const Scenario& sc : scenarios) {
     std::printf("%s (%d ticks)\n", sc.name.c_str(), sc.ticks);
     RunResult ref;
     for (const Opt& o : opts) {
-      const RunResult r = closedLoop(w, sc, o.option, o.budget, o.joint_mu);
+      const RunResult r = closedLoop(w, sc, o.option, o.budget, o.joint_mu, o.full_step);
       if (o.name == "O1 converged (ref)") ref = r;
       printRun(sc, o.name, r, o.name == "O1 converged (ref)" ? nullptr : &ref);
     }
@@ -596,6 +612,83 @@ void diagnose(const World& w, const char* label, double push_x, double push_y, b
   std::printf("  summary: failing ticks %d (first %d) | max drift %.2f mm, max commanded sole vel %.1f mm/s, max stance res %.1e m/s | "
               "final CoM speed %.1f mm/s, CoM (%.1f, %.1f) mm\n",
               n_fail, first_fail, 1e3 * max_drift, 1e3 * max_cmd, max_res, 1e3 * x.head<3>().norm(), 1e3 * com.x(), 1e3 * com.y());
+  std::fflush(stdout);
+}
+
+// Part R: the push tick resolved one iteration at a time (each call continues from the previous iterate,
+// O2 keeping its slacks, duals and mu), after 10 warm ticks applied ungated. Reports after how many
+// iterations each option's plan first passes the publication gate, and the size of what fails before.
+void pushIterations(const World& w, const std::string& option, double push_x, double push_y) {
+  auto ocp = makeOcp(w);
+  for (int k = 0; k <= kN; ++k) configureStage(*ocp, w, k, k * kDt, false);
+  std::unique_ptr<test::RelaxedBarrierOcp> o3;
+  std::unique_ptr<ocp::SqpSolver> sqp;
+  std::unique_ptr<ocp::NlpIpmSolver> ipm;
+  const bool reset = option == "O2r";  // O2 with resetDuals() at the push tick (restart from mu_initial)
+  if (option == "O2" || reset) ipm = std::make_unique<ocp::NlpIpmSolver>(*ocp, 400);
+  else if (option == "O1") sqp = std::make_unique<ocp::SqpSolver>(*ocp, qp::HpipmMode::Balance, 200, 100, ocp::QpStrategy::ProjectEqualities);
+  else {
+    o3 = std::make_unique<test::RelaxedBarrierOcp>(*ocp, o3Settings(w.mg, jointBarrierMu(w)));
+    sqp = std::make_unique<ocp::SqpSolver>(*o3, qp::HpipmMode::Balance, 200, 100, ocp::QpStrategy::ProjectEqualities);
+  }
+  struct Step { std::string status; double mu = 0, alpha = 1, alpha_b = 1, viol = 0; };
+  auto step = [&](const VectorXd& x, std::vector<VectorXd>& xs, std::vector<VectorXd>& us, int budget) {
+    Step st;
+    if (ipm) {
+      ocp::IpmSettings s;
+      s.max_iterations = budget;
+      const ocp::IpmResult r = ipm->solve(x, xs, us, s);
+      st = {ocp::toString(r.status), r.mu, r.min_alpha, r.min_alpha_boundary, r.max_violation};
+    } else {
+      ocp::SqpSettings s;
+      s.max_iterations = budget;
+      s.qp.iter_max = 100;
+      const ocp::SqpResult r = sqp->solve(x, xs, us, s);
+      st.status = ocp::toString(r.status);
+      if (!sqp->iterationLog().empty()) st.alpha = sqp->iterationLog().back().alpha;
+    }
+    return st;
+  };
+  std::vector<VectorXd> xs(kN + 1, w.x_stand), us(kN);
+  for (int k = 0; k < kN; ++k) us[static_cast<std::size_t>(k)] = ocp->inputReference(k);
+  VectorXd x = w.x_stand;
+  step(x, xs, us, ipm ? 300 : 50);
+  mpc::CentroidalSettings ps;
+  ps.N = 1;
+  ps.dt = kDt / 10.0;
+  mpc::CentroidalOcp plant(w.robot, ps);
+  ocp::StageEvaluation pe;
+  pe.allocate(plant.structure(0), 36, 35);
+  for (int tick = 0; tick < 10; ++tick) {
+    step(x, xs, us, 1);
+    for (int sub = 0; sub < 10; ++sub) {
+      plant.evaluate(0, x, us[0], false, pe);
+      x = pe.f;
+    }
+    ocp::shiftTrajectory(xs, us);
+    if (ipm) ipm->shiftDuals();
+  }
+  x(0) += push_x;
+  x(1) += push_y;
+  if (reset) ipm->resetDuals();
+  std::printf("R  %s at the push tick (%.1f, %.1f) m/s, one iteration per call:\n", option == "O3" ? "O3 rescaled" : reset ? "O2 (resetDuals at the push)" : option.c_str(), push_x,
+              push_y);
+  int first_pass = -1;
+  for (int it = 1; it <= 300; ++it) {
+    const Step st = step(x, xs, us, 1);
+    const Gate g = judge(*ocp, x, xs, us);
+    const bool show = it <= 3 || it == 5 || it == 10 || it == 20 || it == 50 || it == 100 || it == 200 || it == 300 ||
+                      (g.pass && first_pass < 0);
+    if (g.pass && first_pass < 0) first_pass = it;
+    if (show)
+      std::printf("  it %3d %-15s | gate %s %-16s | stance res %.2e m/s %.2e rad/s | cone viol %.3f (N, N m) friction %.2f CoP margin %.1f mm"
+                  " | alpha %.2e%s\n",
+                  it, st.status.c_str(), g.pass ? "pass" : "FAIL", g.reason.c_str(), g.stance_res_lin, g.stance_res_ang, g.cone_violation,
+                  g.friction_use, g.cop_margin_mm, st.alpha,
+                  ipm ? (" alpha_boundary " + std::to_string(st.alpha_b) + " mu " + std::to_string(st.mu)).c_str() : "");
+    if (first_pass > 0 && it >= first_pass + 2 && it > 10) break;
+  }
+  std::printf("  first publishable plan after %d iteration(s)\n", first_pass);
   std::fflush(stdout);
 }
 
@@ -759,6 +852,11 @@ int main(int argc, char** argv) {
     }
     diagnose(w, "step in place", 0.0, 0.0, true, 10, 100);
   }
+  if (parts.find('R') != std::string::npos)
+    for (const char* o : {"O1", "O2", "O2r", "O3"}) {
+      pushIterations(w, o, 0.0, 0.3);
+      pushIterations(w, o, 0.3, 0.0);
+    }
   std::vector<Scenario> sc;
   if (parts.find('Q') != std::string::npos) sc.push_back({"Q quiet standing", 100, false, 0, 0});
   if (parts.find('P') != std::string::npos) {
