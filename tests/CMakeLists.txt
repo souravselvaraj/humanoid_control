@@ -67,3 +67,10 @@ humanoid_add_test(test_robot_model humanoid_model/test_robot_model.cpp)
 target_link_libraries(test_robot_model PRIVATE humanoid_model)
 humanoid_add_test(test_centroidal_ocp humanoid_interface/test_centroidal_ocp.cpp)
 target_link_libraries(test_centroidal_ocp PRIVATE humanoid_interface humanoid_optimization humanoid_test_support)
+
+# humanoid_mujoco: Pinocchio vs MuJoCo model agreement (M2).
+if(HC_WITH_MUJOCO)
+  humanoid_add_test(test_model_agreement humanoid_mujoco/test_model_agreement.cpp)
+  target_link_libraries(test_model_agreement PRIVATE humanoid_mujoco humanoid_model)
+  target_compile_definitions(test_model_agreement PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
+endif()

@@ -386,3 +386,26 @@ Every block is checked against central finite differences on the manifold.
   - the gradient is checked by central finite differences on a swing stage.
 
   Without it, nothing holds the swing sole except its vertical velocity row. In the step-in-place trace it wandered 126 mm laterally and rolled 0.30 rad. It landed 43 mm and 125 mrad off the anchor, and the stabilized stance rows then dragged the loaded foot back at K_c e ≈ 0.43 m/s (DECISIONS D-020, amendment).
+
+## 10. Pinocchio ↔ MuJoCo state and dynamics conventions (`sim::StateMap`)
+**Coordinates.**
+
+| | configuration | velocity |
+|---|---|---|
+| Pinocchio | q = [p; quat (x, y, z, w); q_j] | v = [v_B; ω_B; q̇_j], base LOCAL: v_B = Rᵀ ṗ |
+| MuJoCo (free root) | qpos = [p; quat (w, x, y, z); joints] | qvel = [v_W; ω_B; joints]: world linear velocity of the body origin, body-frame angular velocity |
+
+Joints are matched by name. The order happens to be identical for the G1 (the test asserts the mapping, not the order).
+
+**Velocity map.** qvel = T(q) v, with T = blkdiag(R, I₃, P), where R is the base rotation and P the joint permutation. T is orthogonal.
+
+**Consequences**, used in the agreement test and needed again in the simulation runtime:
+- **Generalized forces.** The power is the same in both coordinates (τ_mjᵀ qvel = τ_pinᵀ v), so τ_pin = Tᵀ τ_mj.
+- **Mass matrix.** Kinetic energy ½ qvelᵀ M_mj qvel = ½ vᵀ M_pin v gives M_pin = Tᵀ M_mj T.
+- **Bias forces.**
+  - Differentiating qvel = T v gives q̈vel = T v̇ + Ṫ v, with Ṫ v = [Ṙ v_B; 0; 0] = [R (ω_B × v_B); 0; 0].
+  - Substituting into M_mj q̈vel + c_mj = τ_mj and projecting with Tᵀ gives b_pin = Tᵀ (c_mj + M_mj Ṫ v).
+  - Without the Ṫ term the bias forces disagree by 64 % (relative) at nonzero base velocity, as a negative control in the test showed.
+- **Forward dynamics.** v̇ = Tᵀ (q̈vel − Ṫ v).
+
+**Centroidal momentum.** MuJoCo's `subtree_linvel` and `subtree_angmom` of the root body, filled only by `mj_subtreeVel`, give m v_G and L_G in world axes. They compare directly with Pinocchio's h_G = [m v_G; L_G].

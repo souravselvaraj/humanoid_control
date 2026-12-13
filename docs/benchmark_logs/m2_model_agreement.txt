@@ -1,0 +1,25 @@
+# test_model_agreement (dev preset), printed report; code state: the commit that adds this file
+  [mapping] MuJoCo joint/actuator order equals the Pinocchio order: yes
+  [limits] max |range_MJCF - limit_URDF| 2.05e-06 rad, max |actfrcrange - effort| 0.00e+00 N m; MJCF has no joint velocity limits (URDF velocity limits are the only source)
+  [converters] round trip 1.22e-15; integration mismatch 2.11e-06 (rate units, O(dt) expected)
+  [inertia] body pelvis                       mass Pinocchio 3.814000 MuJoCo 3.813000 (diff +1.00e-03 kg), CoM diff 1.99e-05 m, inertia rel diff 5.15e-04
+  [inertia] body torso_link                   mass Pinocchio 7.817000 MuJoCo 7.818000 (diff -1.00e-03 kg), CoM diff 2.91e-05 m, inertia rel diff 4.44e-04
+  [inertia] total mass |dm| 7.20e-07 kg; per body: mass abs 1.00e-03 kg rel 2.62e-04, CoM 2.91e-05 m, inertia rel 5.15e-04
+  [kinematics] body origins 4.53e-07 m, body rotations 2.06e-06, joint axes 1.46e-06; whole-body CoM 2.56e-07 m
+  [dynamics] M: abs 7.95e-06 rel 2.47e-07 | bias b: abs 1.65e-04 N(m) rel 6.67e-07 | gravity: abs 7.56e-05 rel 3.01e-07
+  [momentum] linear abs 2.99e-05 kg m/s rel 1.20e-05 | angular abs 6.42e-06 kg m^2/s rel 3.37e-06
+  [torques] actuator -> generalized force: max error 0.00e+00 N m (rel 0.00e+00)
+  [forward dynamics] vdot: abs 2.76e-01 (m/s^2, rad/s^2) rel 1.98e-06
+  [imu] MJCF sites vs URDF links imu_in_pelvis / imu_in_torso: position 2.22e-16 m, rotation 1.73e-15
+  [plant] timestep 0.0020 s, integrator 0 (0 Euler, 1 RK4, 2 implicit, 3 implicitfast), cone 0 (0 pyramidal, 1 elliptic), gravity (0.000, 0.000, -9.810)
+  [contact] left sphere at (-0.050, 0.025, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] left sphere at (-0.050, -0.025, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] left sphere at (0.120, 0.030, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] left sphere at (0.120, -0.030, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] left support rectangle x in [-0.050, 0.120] (half length 0.0850), heel/toe half widths from the spheres; MPC uses X = 0.0723, Y = 0.0213 (0.85 margin, D-019)
+  [contact] right sphere at (-0.050, 0.025, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] right sphere at (-0.050, -0.025, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] right sphere at (0.120, 0.030, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] right sphere at (0.120, -0.030, -0.030) r 0.005, condim 3, friction (1, 0.005, 0.0001)
+  [contact] right support rectangle x in [-0.050, 0.120] (half length 0.0850), heel/toe half widths from the spheres; MPC uses X = 0.0723, Y = 0.0213 (0.85 margin, D-019)
+  [contact] floor friction (1, 0.005, 0.0001); MuJoCo uses the max over the pair -> plant sliding mu = 1 (MPC assumes 0.6, D-019)

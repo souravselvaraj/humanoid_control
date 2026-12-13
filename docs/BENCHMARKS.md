@@ -641,3 +641,46 @@ O2's structure is therefore the better GPU or many-core target. Its algorithmic 
 - **No MuJoCo agreement** test or WBC yet, so recovery numbers are model-based only.
 - **The μ = 0.4 sensitivity check listed in D-019 was not run.**
 - **The Jetson is unmeasured.**
+
+## M2 — Pinocchio vs MuJoCo model agreement (2026-12-13, laptop)
+**Setup**
+- **Models:** the G1 rev_1_0 URDF (Pinocchio) and MJCF (MuJoCo 3.17.0), both byte-identical to upstream.
+- **Test:** `tests/humanoid_mujoco/test_model_agreement.cpp`, at 1000 seeded random states: base pose uniform on SE(3) within a box, joints uniform within the URDF limits, base 0.5 m/s and 1 rad/s, joints 2 rad/s.
+- **Method:** joints and bodies matched by name. Conventions as in MATHEMATICS §10.
+- **Log:** `benchmark_logs/m2_model_agreement.txt`.
+
+**Tolerances** are about 5–10× the measured floor. The floor is set by the MJCF's printed precision: body quaternions to 6 significant digits, positions to 1e-6 m, ranges to 4–5 decimals. For the inertia-dependent quantities it is set by the 1 g mass assignment below.
+
+| quantity | worst over 1000 states | tolerance |
+|---|---|---|
+| joint/actuator mapping by name | one-to-one; MJCF order equals Pinocchio order; unit gears | exact |
+| joint limits (MJCF range vs URDF) | 2.05e-6 rad (0.5236 vs π/6 rounding) | 1e-5 rad |
+| effort limits (actfrcrange vs URDF effort) | 0 | 1e-12 |
+| velocity limits | **MJCF has none**; the URDF is the only source | — |
+| converter round trip | 1.2e-15 | 1e-14 |
+| velocity convention (mj_integratePos vs pinocchio::integrate, dt 1e-6 s) | 2.1e-6 (rate units; O(dt)) | 1e-5 |
+| total mass | 7.2e-7 kg | 2e-6 kg |
+| per-body mass, CoM, inertia (body frame) | all bodies except pelvis and torso: ≤ 1e-6 kg, ≤ 1e-6 m, ≤ 1e-5 relative | 2e-6 kg, 2e-6 m, 2e-5 |
+| pelvis / torso mass | +1.000e-3 / −1.000e-3 kg (explained below) | pinned to ±1e-3 ± 2e-6 |
+| body origins / rotations / joint axes (world) | 4.5e-7 m / 2.1e-6 / 1.5e-6 | 2e-6 m / 1e-5 / 1e-5 |
+| whole-body CoM | 2.6e-7 m | 2e-6 m |
+| mass matrix M (relative to max entry) | 2.5e-7 | 2e-6 |
+| bias b(q, v) (relative to max entry) | 6.7e-7 | 5e-6 |
+| generalized gravity | 3.0e-7 | 2e-6 |
+| centroidal momentum: linear / angular (relative) | 1.2e-5 (3e-5 kg m/s) / 3.4e-6 | 5e-5 / 2e-5 |
+| actuator → generalized force (sign, DoF) | 0 | 1e-12 |
+| forward dynamics v̇ (no contact or limits; random torques ≤ 0.9 effort) | 2.0e-6 relative | 1e-5 |
+| IMU sites vs URDF IMU links (pelvis, torso) | 2.2e-16 m, 1.7e-15 | 2e-6 m, 1e-5 |
+| sole frame vs foot spheres | x centre, sole plane z = sphere bottom: exact | 1e-12 |
+
+**Explained discrepancies**
+- **1 g mass assignment.** The URDF fixes `pelvis_contour_link` (0.001 kg) to the pelvis, so Pinocchio's merged pelvis is 3.814 kg. The upstream MJCF has pelvis 3.813 kg and torso 7.818 kg, whereas Pinocchio's torso is 6.78 + head 1.036 + logo 0.001 = 7.817 kg. The gram has therefore moved from pelvis to torso, and the totals agree.
+  - Effects: per-body CoM 2–3e-5 m and inertia 5e-4 relative on those two bodies; whole-body CoM 2.6e-7 m.
+  - Physically negligible. The test pins it, so any other change fails.
+- **Joint ranges** in the MJCF are rounded to 4–5 decimals.
+
+**Plant facts recorded for M3** (MJCF defaults; nothing is overridden yet)
+- timestep 0.002 s, Euler integrator, pyramidal friction cone, condim 3;
+- foot and floor friction (1, 0.005, 1e-4), so the plant's sliding μ is **1.0**, above the MPC's assumed 0.6 (D-019);
+- 4 spheres (r = 5 mm) per foot at x ∈ {−0.05, 0.12}, y = ±0.025 (heel) and ±0.03 (toe), z = −0.03;
+- no armature, no joint damping.

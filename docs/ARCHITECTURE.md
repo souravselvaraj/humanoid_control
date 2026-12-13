@@ -34,12 +34,14 @@ humanoid_model/                     robot_model (Pinocchio: G1 rev_1_0, dimensio
 humanoid_contact/                   wrench_cone: 16-row rectangular-sole cone (friction pyramid, CoP, torsion)
 humanoid_interface/                 centroidal_ocp: CentroidalOcp : NonlinearOcp, the kinematic-centroidal G1 problem
                                     (one pinocchio::Data per stage; MATHEMATICS §9)
+humanoid_mujoco/                    SIMULATION ONLY (links MuJoCo): mujoco_model (load the MJCF with the fetched meshes),
+                                    state_map (Pinocchio <-> MuJoCo coordinates by joint name; T(q); MATHEMATICS §10)
 humanoid_examples/humanoid_g1/
   description/                      rev_1_0 URDF + MJCF (byte-identical to upstream), SOURCE.md provenance, license
 
 tests/                              one GoogleTest executable per file, by module:
   smoke/                            dependency smoke tests (Pinocchio, HPIPM vs ProxQP + KKT certificate, MuJoCo)
-  humanoid_optimization/, humanoid_model/, humanoid_contact/, humanoid_interface/
+  humanoid_optimization/, humanoid_model/, humanoid_contact/, humanoid_interface/, humanoid_mujoco/ (M2 agreement)
   support/                          humanoid_test_support: test problems (QP-as-NLP, pendulum, SO(3), relaxed
                                     barrier O3), random structured QPs, dense reformulation, FD checks, malloc counter
 bench/                              M0 micro-benchmarks, M1 solver studies, G1 standing comparison
@@ -52,6 +54,7 @@ humanoid_optimization_nlp_ipm    -> humanoid_optimization          (experimental
 humanoid_model                   PUBLIC Pinocchio, Eigen
 humanoid_contact                 PUBLIC Eigen
 humanoid_interface               -> humanoid_model, humanoid_contact, humanoid_optimization
+humanoid_mujoco                  PUBLIC MuJoCo, Pinocchio, Eigen      (HC_WITH_MUJOCO; never linked by control libraries)
 humanoid_warnings                INTERFACE: warning flags for our own targets only
 humanoid_test_support            (tests and benchmarks only) -> humanoid_optimization
 ```

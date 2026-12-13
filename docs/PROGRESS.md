@@ -182,3 +182,29 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
   - `humanoid_interface`: CentroidalOcp;
   - `humanoid_examples/humanoid_g1/description`.
 - **Structural only.** The same 80 tests pass; both presets and all benchmarks build.
+
+## M2 — Robot model validation (2026-12-13; model side complete)
+**Done.** `humanoid_mujoco` (MuJoCo model loading, Pinocchio ↔ MuJoCo `StateMap`) and `test_model_agreement` (7 tests). They cover:
+- joint, actuator and body mapping by name;
+- limits;
+- converter round trips and the free-joint velocity convention;
+- per-body inertial parameters;
+- FK;
+- CoM;
+- M, b and gravity;
+- centroidal momentum;
+- actuator torque signs;
+- forward dynamics;
+- IMU frames;
+- sole frame against the foot spheres.
+
+**Results:** all within tolerances set from the MJCF's printed precision (BENCHMARKS "M2", D-024). One explained discrepancy: 1 g moved from pelvis to torso in the MJCF. 87 tests pass.
+
+**Hardware side, not done:**
+- slot map against the SDK enum;
+- real joint directions and offsets, torque signs and IMU axes;
+- mode_machine.
+
+These are M11/M12 by design.
+
+**Next:** M3, the MuJoCo runtime.

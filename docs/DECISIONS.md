@@ -284,7 +284,7 @@ The reruns corrected these. **Read literally, D-017 gives no clear winner.** No 
 **Deviations from PLAN.md**, temporary and for this comparison only:
 1. **Joint position limits are hard** for all options. PLAN §6.4 specifies exact-ℓ1 softening, but O2 has no soft rows. In standing the limits are far from active; the benchmark reports their distance.
 2. **The closed-loop "plant" is the centroidal model itself** (Euler, 10 substeps per MPC step) with injected disturbances. MuJoCo needs the WBC to apply centroidal plans (M4/M5). Disturbance-recovery and contact-transition results are therefore model-based only.
-3. **No Pinocchio–MuJoCo agreement test yet** (M2 acceptance). Pending.
+3. **No Pinocchio–MuJoCo agreement test yet** (M2 acceptance). *Resolved 2026-12-13: D-024 and BENCHMARKS "M2".*
 
 ## D-020 G1 standing comparison: protocol, fixed before the runs (2026-12-12)
 **Additional choices (D-019).** dt = 0.02 s, N = 25 (0.5 s), and terminal-cost factor 10 are choices, not requirements.
@@ -508,3 +508,21 @@ The solver-selection experiment is complete; there are no further synthetic solv
 | `HC_ROBOTS_DIR` + `/g1_23dof/` | `HC_G1_DESCRIPTION_DIR` |
 
 **Consequence.** `humanoid_interface` now links HPIPM transitively, through `humanoid_optimization`. Before, `hc_mpc` linked only the HPIPM-free `hc_ocp`. Its sources still include only `ocp/nonlinear_ocp.hpp` from the solver module.
+
+## D-024 M2 model agreement: accepted discrepancies and plant facts (2026-12-13)
+**Evidence.** `tests/humanoid_mujoco/test_model_agreement.cpp`; BENCHMARKS.md "M2"; `benchmark_logs/m2_model_agreement.txt`.
+
+The URDF (Pinocchio, authoritative) and the MJCF (MuJoCo plant) agree within tolerances set from the MJCF's printed precision. Agreement covers mapping, FK, inertia, CoM, M, b, gravity, momentum, torques, forward dynamics and IMU and contact frames.
+
+**Accepted, explained discrepancies**
+1. **1 g mass assignment.** The MJCF puts the 1 g `pelvis_contour_link` on `torso_link`; Pinocchio keeps it on the pelvis.
+   - The effect is below every physical tolerance we use: whole-body CoM 2.6e-7 m.
+   - The test pins it.
+   - **Not corrected:** both files stay byte-identical to upstream.
+2. **Joint ranges** in the MJCF are rounded to 4–5 decimals (≤ 2.1e-6 rad).
+3. **The MJCF has no joint velocity limits.** The URDF limits are used by the controllers. The plant does not enforce them, as on the real robot, where they are a controller responsibility.
+
+**Plant facts** (MJCF defaults, not overridden yet; M3 sets plant options explicitly through `mjSpec` and logs them):
+- 2 ms Euler step, pyramidal cone, condim 3.
+- Sliding friction **μ = 1.0** on feet and floor. The MPC assumes 0.6 and the WBC will assume ≤ 0.6, which is conservative relative to the plant. A sensitivity run with plant μ = 0.4 belongs to the D-022 validation.
+- No armature, no damping.
