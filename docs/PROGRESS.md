@@ -277,3 +277,16 @@ These are M11/M12 by design.
 - **One-tick plant consistency test.**
 - **Contact-consistency demotion retry** (MATHEMATICS §11).
 - **Ground-truth state only** (M5).
+
+## M6/M7 — planning, MPC runner, MPC + WBC (2026-12-13; in progress)
+**Done**
+- `humanoid_planning` GaitPlanner, with tests.
+- `humanoid_mpc`: CentroidalMpc (O1 full-step RTI-1), the one publication gate, and the time-indexed policy with an allocation-free sampler. Tests include the MPC/WBC convention check against Pinocchio's dynamics.
+- `CentroidalOcp`: per-stage footholds and 3D swing targets.
+- `MpcWbcController` (lockstep) and `apps/g1_mpc_sim`.
+- **Shadow mode is consistent.** Closed-loop standing on MPC plans is stable at policy delays of 6–20 ms (`test_wbc_closed_loop` covers 20 ms).
+
+**Open**
+- **Small-delay instability:** delays of 0–2 ms diverge in standing; cause unknown.
+- **MPC stepping fails** (D-032), so MPC walking is blocked behind it.
+- **WBC-only stepping works** (M4 demos).

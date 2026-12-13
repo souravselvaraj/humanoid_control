@@ -658,3 +658,38 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 - Level-2 weights do not act monotonically: orientation weight 10 gives 0.145 rad, 100 falls, and 100 with CoM and swing at 100 gives 0.050 rad.
 - Hierarchical also falls after a 10 N·s backward push with 0 solver failures, so that is a control weakness, not a solver one.
 - **Not tuned further.** Weighted stays the operational baseline (D-030), and the hierarchy is preserved. Its stepping defect is recorded for later.
+
+## D-032 MPC–WBC integration: interfaces, lockstep timing, first results (M7, 2026-12-13)
+**Interfaces** (`humanoid_planning`, `humanoid_mpc`, `humanoid_controllers/MpcWbcController`)
+- **The gait planner owns the contact schedule and the footholds.** Touchdown is an event from kinematic detection, because the G1 has no force sensors.
+- **The WBC contact set is the authority.**
+  - A lift-off deactivates the foot's contact.
+  - An accepted touchdown activates it at the measured foothold, which the next MPC tick also uses.
+  - A late touchdown holds the gait clock.
+  - Contact-mode mismatches between the policy and the WBC are counted.
+- **The policy is indexed by absolute time** (t0, valid_until = t0 + 0.1 s) and sampled without allocation. Sampling outside validity is refused, never extrapolated; the WBC keeps its previous references and counts a stale tick.
+  - **q:** manifold interpolation.
+  - **Wrenches:** zero-order hold.
+  - **CoM acceleration feed-forward:** g + Σf/m, from the planned wrenches.
+  - **Angular momentum rate:** Σ (p_i − c) × f_i + τ_i.
+- **One publication gate** (`humanoid_mpc/plan_gate`), shared with the solver benchmark. Bench parts C and T reproduce the archived results through it.
+- **Conventions checked against Pinocchio's dynamics** (`test_mpc`). MPC wrenches (world axes, about the sole points) and WBC λ (LOCAL_WORLD_ALIGNED sole Jacobians) give the same centroidal momentum rate to 1e-9 relative. h_WBC = m h̄_MPC.
+
+**Lockstep timing.** The MPC is solved inside the 500 Hz loop every dt = 20 ms, from that tick's ground-truth state. Its policy becomes active `mpc.policy_delay` later. Simulated time does not advance during the solve (M8 replaces this with threads).
+
+**Results** (BENCHMARKS "M7")
+- **Shadow mode:** 250/250 plans published. Planned Σf_z is within 1.5 % of m·g, and the MPC's left-foot force agrees with the independently solved WBC λ to 2.3 N.
+- **Closed-loop standing, weighted WBC:**
+  - stable for policy delays of 6, 10, 14 and 20 ms: every plan published, CoM tracking error 0.5 mm, 15 s;
+  - **diverges for delays of 0 and 2 ms:** a slowly growing CoM oscillation with a period of about 3 s, then a fall at 8–10 s.
+- **Cause of the small-delay instability: not identified.**
+  - With delay ≈ 0, every activation re-anchors the WBC references at the measured state, so the WBC's own position feedback on plan-versus-actual errors vanishes.
+  - Stronger MPC posture or momentum costs made it worse (σ_joint 0.05 and 0.02, σ_hlin 0.01: falls at 5–10 s).
+  - The asynchronous architecture has a delay of at least the solve time (6–9 ms on the laptop), so the operating range is stable. M8 must still keep the delay ≥ 6 ms or explain the mode.
+- **Stepping in place with MPC + WBC fails (open).**
+  - N = 25, dt = 0.02: falls after the first step.
+    - The 0.5 s horizon ends at touchdown when the foot lifts off.
+    - The plan let the CoM accelerate toward the swing side, reaching 0.35 m/s at touchdown. The capture point was 0.14 m, outside the landing foot's 0.12 ± 0.02 m.
+    - Then came gate rejections (`stance_residual`, `solver`), stale policies, and the fall.
+  - N = 50: survives 12 s and 9 steps, but with 105 rejections, 0.2 m CoM error and arm–torso contacts.
+  - dt = 0.03: falls.

@@ -1,0 +1,199 @@
+// G1 in MuJoCo with the centroidal MPC + WBC (lockstep). The controller uses GROUND-TRUTH state (M5 adds
+// the estimator); the MPC solve does not advance simulated time, and its policy reaches the WBC
+// mpc.policy_delay after the state it was computed from.
+// Usage: g1_mpc_sim [--config simulation.conf] [--wbc-config wbc_weighted.conf] [--mpc-config mpc.conf]
+//                   [--gait stand|step|walk] [--vx V] [--vy V] [--wz W] [--shadow] [--duration S]
+//                   [--push T0 DURATION FX FY FZ] [--csv FILE] [--log FILE] [--log-every N] [--set key=value ...]
+#include "humanoid_common/config.hpp"
+#include "humanoid_controllers/mpc_wbc_controller.hpp"
+#include "humanoid_model/robot_model.hpp"
+#include "humanoid_mujoco/simulator.hpp"
+#include "sim_config.hpp"
+
+#include <Eigen/Geometry>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace hc;
+
+namespace {
+struct Stats {
+  std::vector<double> v;
+  void add(double x) { v.push_back(x); }
+  double pct(double p) {
+    if (v.empty()) return std::nan("");
+    std::sort(v.begin(), v.end());
+    return v[std::min(v.size() - 1, static_cast<std::size_t>(p * static_cast<double>(v.size())))];
+  }
+  double max() { return v.empty() ? std::nan("") : *std::max_element(v.begin(), v.end()); }
+};
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf";
+  std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf";
+  std::string mpc_config = std::string(HC_G1_CONFIG_DIR) + "/mpc.conf";
+  std::string gait = "stand", csv_path, log_path;
+  double duration = 5.0, vx = 0.0, vy = 0.0, wz = 0.0;
+  double push[5] = {-1, 0, 0, 0, 0};
+  int log_every = 10;
+  bool shadow = false;
+  std::vector<std::string> overrides;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    auto next = [&]() -> std::string {
+      if (i + 1 >= argc) throw std::runtime_error("missing value after " + a);
+      return argv[++i];
+    };
+    if (a == "--config") config_path = next();
+    else if (a == "--wbc-config") wbc_config = next();
+    else if (a == "--mpc-config") mpc_config = next();
+    else if (a == "--gait") gait = next();
+    else if (a == "--vx") vx = std::stod(next());
+    else if (a == "--vy") vy = std::stod(next());
+    else if (a == "--wz") wz = std::stod(next());
+    else if (a == "--shadow") shadow = true;
+    else if (a == "--duration") duration = std::stod(next());
+    else if (a == "--push") for (double& p : push) p = std::stod(next());
+    else if (a == "--csv") csv_path = next();
+    else if (a == "--log") log_path = next();
+    else if (a == "--log-every") log_every = std::stoi(next());
+    else if (a == "--set") overrides.push_back(next());
+    else {
+      std::fprintf(stderr, "usage: g1_mpc_sim [--config F] [--wbc-config F] [--mpc-config F] [--gait stand|step|walk] [--vx V] [--vy V] "
+                           "[--wz W] [--shadow] [--duration S] [--push T0 DUR FX FY FZ] [--csv F] [--log F] [--log-every N] [--set k=v]\n");
+      return 2;
+    }
+  }
+  const common::Config cfg = common::Config::fromFile(config_path);
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/" + cfg.getString("robot.urdf"), cfg.getDouble("robot.armature"));
+  sim::Simulator simulator(desc + "/" + cfg.getString("robot.mjcf"), HC_G1_MESH_DIR, robot.model(), robot.limits().effort,
+                           simulatorOptions(cfg));
+  Eigen::VectorXd q0 = robot.standingConfiguration(cfg.getDouble("standing.hip_pitch"), cfg.getDouble("standing.knee"),
+                                                    cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += cfg.getDouble("standing.clearance");
+  simulator.reset(q0, Eigen::VectorXd::Zero(robot.model().nv));
+  if (!log_path.empty()) simulator.openLog(log_path, log_every);
+
+  common::Config ccfg = common::Config::fromFile(wbc_config);
+  ccfg.merge(common::Config::fromFile(mpc_config));
+  for (const auto& o : overrides) {
+    const auto eq = o.find('=');
+    if (eq == std::string::npos) throw std::runtime_error("--set expects section.key=value, got " + o);
+    ccfg.set(o.substr(0, eq), o.substr(eq + 1));
+    std::printf("# override: %s\n", o.c_str());
+  }
+  controllers::MpcWbcController ctl(robot, ccfg, q_nominal);
+  ctl.shadow = shadow;
+  if (gait == "stand") ctl.setGait(planning::GaitMode::Stand);
+  else if (gait == "step") ctl.setGait(planning::GaitMode::StepInPlace);
+  else if (gait == "walk") ctl.setGait(planning::GaitMode::Walk, vx, vy, wz);
+  else throw std::runtime_error("unknown gait " + gait + " (stand | step | walk)");
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  {
+    const auto g0 = simulator.groundTruth();
+    st.q = g0.q;
+    st.v = g0.v;
+    ctl.initialize(st);
+  }
+  std::printf("# g1_mpc_sim: gait %s (vx %.2f vy %.2f wz %.2f)%s, duration %.1f s, WBC mode %s, MPC N %s dt %s, policy delay %s s, "
+              "state: GROUND TRUTH\n# plant: %s\n",
+              gait.c_str(), vx, vy, wz, shadow ? ", SHADOW (MPC not applied)" : "", duration, ccfg.getString("wbc.mode").c_str(),
+              ccfg.getString("mpc.horizon").c_str(), ccfg.getString("mpc.dt").c_str(), ccfg.getString("mpc.policy_delay").c_str(),
+              simulator.describe().c_str());
+  std::FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
+  if (csv)
+    std::fprintf(csv, "t,phase,ok,fallback,policy_ok,policy_age,stance_pl_l,stance_pl_r,contact_l,contact_r,com_ref_x,com_ref_y,com_ref_z,"
+                      "com_x,com_y,com_z,ori_err,mpc_fz_l,mpc_fz_r,wbc_fz_l,wbc_fz_r,gt_fz_l,gt_fz_r,swing_ref_l_z,swing_ref_r_z,sole_l_z,"
+                      "sole_r_z,mpc_ticked,mpc_published,mpc_reason,mpc_us,wbc_us,tau_ratio,other_contacts,steps\n");
+
+  const double dt = 0.002;
+  const double mg = robot.mass() * 9.81;
+  bool fell = false;
+  Stats mpc_us, wbc_us, mpc_cold;
+  std::map<std::string, int> reject;
+  std::map<std::string, int> other_pairs;
+  double worst_com = 0.0, worst_ori = 0.0, worst_tau = 0.0, worst_fz_sum = 0.0, worst_split = 0.0, worst_stance_res = 0.0;
+  long non_foot = 0;
+  const auto wall0 = std::chrono::steady_clock::now();
+  for (double t = 0.0; t < duration - 1e-9; t += dt) {
+    Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
+    if (push[0] >= 0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
+    simulator.setExternalWrench("pelvis", w);
+    const auto gt = simulator.groundTruth();
+    st.q = gt.q;
+    st.v = gt.v;
+    st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
+    common::MotorCommand cmd;
+    cmd.resize(robot.kNj);
+    const auto& out = ctl.update(t, st, cmd);
+    const auto& s = ctl.status();
+    wbc_us.add(out.total_us);
+    if (s.mpc_ticked) {
+      (s.mpc_ticks == 1 ? mpc_cold : mpc_us).add(s.mpc_info.total_us);
+      if (!s.mpc_info.published) ++reject[s.mpc_info.reason];
+      if (s.mpc_info.published) worst_stance_res = std::max(worst_stance_res, s.mpc_info.gate.stance_res_lin);
+    }
+    if (s.policy_ok) {
+      const double fz = s.sample.wrench[0](2) + s.sample.wrench[1](2);
+      worst_fz_sum = std::max(worst_fz_sum, std::abs(fz - mg) / mg);
+      if (out.ok && s.contact[0] && s.contact[1])  // MPC vs WBC normal-force split (double support)
+        worst_split = std::max(worst_split, std::abs(s.sample.wrench[0](2) - out.wrench[0](2)));
+    }
+    if (std::string(s.phase) != "settle") {
+      worst_com = std::max(worst_com, (s.com - s.com_ref).norm());
+      worst_ori = std::max(worst_ori, s.orientation_error);
+    }
+    const double tr = out.ok ? (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff() : 0.0;
+    worst_tau = std::max(worst_tau, tr);
+    if (csv)
+      std::fprintf(csv, "%.4f,%s,%d,%d,%d,%.4f,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%d,%d,%s,%.0f,%.0f,%.3f,%d,%d\n",
+                   t, s.phase, out.ok, s.fallback, s.policy_ok, s.policy_age, s.sample.stance[0], s.sample.stance[1], s.contact[0], s.contact[1],
+                   s.com_ref.x(), s.com_ref.y(), s.com_ref.z(), s.com.x(), s.com.y(), s.com.z(), s.orientation_error, s.sample.wrench[0](2),
+                   s.sample.wrench[1](2), out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), s.swing_ref[0].z(),
+                   s.swing_ref[1].z(), s.sole[0].z(), s.sole[1].z(), s.mpc_ticked, s.mpc_ticked && s.mpc_info.published,
+                   s.mpc_ticked ? (s.mpc_info.published ? "-" : s.mpc_info.reason) : "", s.mpc_ticked ? s.mpc_info.total_us : 0.0, out.total_us, tr,
+                   gt.other_contacts, s.steps);
+    simulator.setCommand(cmd);
+    simulator.advance(dt);
+    const auto g = simulator.groundTruth();
+    if (g.other_contacts > 0) {
+      ++non_foot;
+      for (const auto& pair : simulator.otherContactPairs()) ++other_pairs[pair];
+    }
+    if (g.q(2) < 0.4) {
+      fell = true;
+      std::printf("FALL detected at t = %.3f s (base height %.3f m)\n", g.t, g.q(2));
+      break;
+    }
+  }
+  if (csv) std::fclose(csv);
+  const auto& s = ctl.status();
+  std::printf("mpc: ticks %ld, published %ld, rejected %ld", s.mpc_ticks, s.mpc_published, s.mpc_ticks - s.mpc_published);
+  for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);
+  std::printf(" | cold start %.1f ms | per tick median %.2f ms, P99 %.2f, max %.2f (lockstep: not fed back to time)\n",
+              mpc_cold.max() * 1e-3, mpc_us.pct(0.5) * 1e-3, mpc_us.pct(0.99) * 1e-3, mpc_us.max() * 1e-3);
+  std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
+              "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
+              s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);
+  std::printf("wbc: failures %ld, fallback ticks %ld | latency median %.0f us, P99 %.0f, max %.0f | max |tau|/effort %.2f\n", s.wbc_failures,
+              s.fallback_ticks, wbc_us.pct(0.5), wbc_us.pct(0.99), wbc_us.max(), worst_tau);
+  std::printf("tracking (after settle): max CoM error %.4f m, max pelvis orientation error %.3f rad | steps %d%s | non-foot contact ticks %ld",
+              worst_com, worst_ori, s.steps, s.late_touchdown_timeout ? " (late touchdown timeout)" : "", non_foot);
+  for (const auto& [p, n] : other_pairs) std::printf(" [%s: %d]", p.c_str(), n);
+  const auto g = simulator.groundTruth();
+  std::printf("\nt %.3f s | base (%.4f, %.4f, %.4f) | %s | wall %.1f s\n", g.t, g.q(0), g.q(1), g.q(2), fell ? "FELL" : "standing",
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count());
+  simulator.closeLog();
+  return fell ? 1 : 0;
+}

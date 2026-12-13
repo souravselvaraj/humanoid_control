@@ -10,6 +10,7 @@
 #include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
+#include "sim_config.hpp"
 
 #include <Eigen/Geometry>
 
@@ -22,30 +23,6 @@
 #include <vector>
 
 using namespace hc;
-
-namespace {
-
-sim::SimulatorOptions simulatorOptions(const common::Config& c) {
-  sim::SimulatorOptions o;
-  o.timestep = c.getDouble("simulation.timestep");
-  const std::string integ = c.getString("simulation.integrator");
-  o.integrator = integ == "euler" ? mjINT_EULER : integ == "implicitfast" ? mjINT_IMPLICITFAST : integ == "implicit" ? mjINT_IMPLICIT : -1;
-  if (o.integrator < 0) throw std::runtime_error("simulation.integrator must be euler, implicitfast or implicit");
-  o.friction = c.getDouble("simulation.friction");
-  o.joint_damping = c.getDouble("simulation.joint_damping");
-  o.armature = c.getDouble("simulation.plant_armature");
-  o.command_delay = c.getDouble("simulation.command_delay");
-  o.observation_delay = c.getDouble("simulation.observation_delay");
-  o.noise_q = c.getDouble("simulation.noise_q");
-  o.noise_dq = c.getDouble("simulation.noise_dq");
-  o.noise_gyro = c.getDouble("simulation.noise_gyro");
-  o.noise_accel = c.getDouble("simulation.noise_accel");
-  o.noise_orientation = c.getDouble("simulation.noise_orientation");
-  o.seed = static_cast<uint64_t>(c.getDouble("simulation.seed"));
-  return o;
-}
-
-}  // namespace
 
 int main(int argc, char** argv) {
   std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", controller = "pd", log_path, csv_path, demo = "stand";

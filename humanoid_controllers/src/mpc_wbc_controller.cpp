@@ -1,0 +1,368 @@
+#include "humanoid_controllers/mpc_wbc_controller.hpp"
+
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+
+#include <Eigen/Geometry>
+
+#include <numeric>
+#include <stdexcept>
+#include <utility>
+
+namespace hc::controllers {
+
+namespace {
+
+mpc::MpcSettings mpcSettings(const common::Config& c) {
+  mpc::MpcSettings s;
+  s.ocp.N = c.getInt("mpc.horizon");
+  s.ocp.dt = c.getDouble("mpc.dt");
+  s.ocp.mu = c.getDouble("mpc.mu");
+  s.iterations = c.getInt("mpc.iterations");
+  s.cold_start_iterations = c.getInt("mpc.cold_start_iterations");
+  s.policy_validity = c.getDouble("mpc.policy_validity");
+  // Cost tolerances (weight 1/sigma^2, physical units; defaults: CentroidalSettings).
+  s.ocp.sigma_hlin = c.getDouble("mpc.sigma_hlin", s.ocp.sigma_hlin);
+  s.ocp.sigma_hang = c.getDouble("mpc.sigma_hang", s.ocp.sigma_hang);
+  s.ocp.sigma_pos = c.getDouble("mpc.sigma_pos", s.ocp.sigma_pos);
+  s.ocp.sigma_ori = c.getDouble("mpc.sigma_ori", s.ocp.sigma_ori);
+  s.ocp.sigma_joint = c.getDouble("mpc.sigma_joint", s.ocp.sigma_joint);
+  s.ocp.sigma_force = c.getDouble("mpc.sigma_force", s.ocp.sigma_force);
+  s.ocp.sigma_torque = c.getDouble("mpc.sigma_torque", s.ocp.sigma_torque);
+  s.ocp.sigma_jvel = c.getDouble("mpc.sigma_jvel", s.ocp.sigma_jvel);
+  s.ocp.terminal_factor = c.getDouble("mpc.terminal_factor", s.ocp.terminal_factor);
+  return s;
+}
+
+planning::GaitSettings gaitSettings(const common::Config& c) {
+  planning::GaitSettings g;
+  g.t_start = c.getDouble("gait.t_start");
+  g.t_swing = c.getDouble("gait.t_swing");
+  g.t_double = c.getDouble("gait.t_double");
+  g.step_height = c.getDouble("gait.step_height");
+  g.touchdown_depth = c.getDouble("gait.touchdown_depth");
+  g.touchdown_window = c.getDouble("gait.touchdown_window");
+  g.max_late = c.getDouble("gait.max_late");
+  g.max_step = c.getDouble("gait.max_step");
+  g.com_sway = c.getDouble("gait.com_sway");
+  return g;
+}
+
+}  // namespace
+
+MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common::Config& c, const Eigen::VectorXd& q_nominal)
+    : robot_(robot), fk_(robot.model()), planner_(gaitSettings(c)), sampler_(robot) {
+  // ---- WBC (same construction and keys as the WBC demonstrations) --------------------------------------
+  wbc::WbcSettings s;
+  const std::string mode = c.getString("wbc.mode");
+  if (mode != "hierarchical" && mode != "weighted") throw std::invalid_argument("wbc.mode must be hierarchical or weighted");
+  s.mode = mode == "weighted" ? wbc::WbcMode::Weighted : wbc::WbcMode::Hierarchical;
+  s.backend = c.getString("wbc.backend");
+  s.contact_kp = c.getDouble("wbc.contact_kp");
+  s.contact_kd = c.getDouble("wbc.contact_kd");
+  s.viability_horizon = c.getDouble("wbc.viability_horizon");
+  s.max_joint_acceleration = c.getDouble("wbc.max_joint_acceleration");
+  s.lex.epsilon = c.getDouble("wbc.epsilon", s.lex.epsilon);
+  s.qp.tol = c.getDouble("wbc.qp_tol", s.qp.tol);
+  s.qp.max_iter = c.getInt("wbc.qp_max_iter", s.qp.max_iter);
+  s.qp.hpipm_mode = c.getInt("wbc.hpipm_mode", s.qp.hpipm_mode);
+  wbc_ = std::make_unique<wbc::WholeBodyController>(robot_, s);
+  const auto& m = robot_.model();
+  const char* sides[2] = {"left", "right"};
+  for (int i = 0; i < 2; ++i) {
+    wbc::ContactSpec cs;
+    cs.name = std::string(sides[i]) + "_foot";
+    cs.frame = std::string(sides[i]) + "_sole";  // = RobotModel::soleFrame, the MPC's wrench points (test_mpc)
+    cs.mu = c.getDouble("wbc.mu");
+    wbc_->setContactActive(wbc_->addContact(cs), true);
+  }
+  auto setup = [&](wbc::Task& t, const std::string& key) {
+    t.level = c.getInt("task." + key + ".level");
+    t.weight.setConstant(c.getDouble("task." + key + ".weight"));
+  };
+  auto com = std::make_unique<wbc::ComTask>("com", c.getDouble("task.com.kp"), c.getDouble("task.com.kd"));
+  setup(*com, "com");
+  com_ = &dynamic_cast<wbc::ComTask&>(wbc_->addTask(std::move(com)));
+  auto base = std::make_unique<wbc::FrameOrientationTask>("base_orientation", m, "pelvis", c.getDouble("task.base_orientation.kp"),
+                                                          c.getDouble("task.base_orientation.kd"));
+  setup(*base, "base_orientation");
+  base_ = &dynamic_cast<wbc::FrameOrientationTask&>(wbc_->addTask(std::move(base)));
+  auto am = std::make_unique<wbc::MomentumTask>("angular_momentum");
+  setup(*am, "angular_momentum");
+  am->weight.head<3>().setZero();  // linear momentum: the CoM task
+  am->gain.tail<3>().setConstant(c.getDouble("task.angular_momentum.gain"));
+  am_ = &dynamic_cast<wbc::MomentumTask&>(wbc_->addTask(std::move(am)));
+  for (int i = 0; i < 2; ++i) {
+    const std::string sole = std::string(sides[i]) + "_sole";
+    auto p = std::make_unique<wbc::FramePositionTask>(sole + "_position", m, sole, c.getDouble("task.swing_foot.kp"),
+                                                      c.getDouble("task.swing_foot.kd"));
+    setup(*p, "swing_foot");
+    p->active = false;
+    swing_pos_[static_cast<std::size_t>(i)] = &dynamic_cast<wbc::FramePositionTask&>(wbc_->addTask(std::move(p)));
+    auto o = std::make_unique<wbc::FrameOrientationTask>(sole + "_orientation", m, sole, c.getDouble("task.swing_foot.kp"),
+                                                         c.getDouble("task.swing_foot.kd"));
+    setup(*o, "swing_foot");
+    o->active = false;
+    swing_ori_[static_cast<std::size_t>(i)] = &dynamic_cast<wbc::FrameOrientationTask&>(wbc_->addTask(std::move(o)));
+    auto w = std::make_unique<wbc::WrenchTask>(std::string(sides[i]) + "_wrench", i, 6);
+    setup(*w, "wrench");
+    w->active = false;
+    wrench_[static_cast<std::size_t>(i)] = &dynamic_cast<wbc::WrenchTask&>(wbc_->addTask(std::move(w)));
+    auto u = std::make_unique<wbc::WrenchTask>(std::string(sides[i]) + "_unload", i, 6);
+    setup(*u, "unload");
+    u->active = false;
+    unload_[static_cast<std::size_t>(i)] = &dynamic_cast<wbc::WrenchTask&>(wbc_->addTask(std::move(u)));
+  }
+  for (int j = 0; j < model::RobotModel::kNj; ++j) {
+    const std::string& n = robot_.jointNames()[static_cast<std::size_t>(j)];
+    if (n.find("shoulder") != std::string::npos || n.find("elbow") != std::string::npos || n.find("wrist") != std::string::npos)
+      arm_joints_.push_back(j);
+  }
+  auto arms = std::make_unique<wbc::PostureTask>("arms", arm_joints_, c.getDouble("task.arms.kp"), c.getDouble("task.arms.kd"));
+  setup(*arms, "arms");
+  arms_ = &dynamic_cast<wbc::PostureTask&>(wbc_->addTask(std::move(arms)));
+  std::vector<int> all(model::RobotModel::kNj);
+  std::iota(all.begin(), all.end(), 0);
+  auto post = std::make_unique<wbc::PostureTask>("posture", all, c.getDouble("task.posture.kp"), c.getDouble("task.posture.kd"));
+  setup(*post, "posture");
+  posture_ = &dynamic_cast<wbc::PostureTask&>(wbc_->addTask(std::move(post)));
+  auto tq = std::make_unique<wbc::TorqueTask>("torque", model::RobotModel::kNj);
+  tq->level = c.getInt("task.torque.level");
+  tq->weight.setConstant(c.getDouble("task.torque.weight"));
+  wbc_->addTask(std::move(tq));
+
+  // ---- MPC ---------------------------------------------------------------------------------------------
+  mpc_ = std::make_unique<mpc::CentroidalMpc>(robot_, q_nominal, mpcSettings(c));
+  active_ = mpc_->makePolicy();
+  pending_ = mpc_->makePolicy();
+  sampler_.allocate(st_.sample);
+  mpc_start_ = c.getDouble("mpc.start_time");
+  mpc_period_ = c.getDouble("mpc.dt");
+  policy_delay_ = c.getDouble("mpc.policy_delay");
+  unload_time_ = c.getDouble("gait.unload_time");
+  if (policy_delay_ < 0.0 || policy_delay_ > mpc_period_ + 1e-12)
+    throw std::invalid_argument("mpc.policy_delay must be in [0, mpc.dt] (one pending policy)");
+  if (mpc_start_ < settle_time) throw std::invalid_argument("mpc.start_time must be after the anchor settling (0.5 s)");
+}
+
+MpcWbcController::~MpcWbcController() = default;
+
+void MpcWbcController::setGait(planning::GaitMode mode, double vx, double vy, double wz) {
+  gait_mode_ = mode;
+  gait_cmd_ << vx, vy, wz;
+  planner_.setMode(mode);
+  planner_.setVelocity(vx, vy, wz);
+}
+
+void MpcWbcController::initialize(const common::RobotState& state) {
+  const auto& m = robot_.model();
+  pinocchio::framesForwardKinematics(m, fk_, state.q);
+  com0_ = pinocchio::centerOfMass(m, fk_, state.q);
+  base_R0_ = fk_.oMf[m.getFrameId("pelvis")].rotation();
+  q0_ = state.q.tail(model::RobotModel::kNj);
+  arm_q0_.resize(static_cast<Eigen::Index>(arm_joints_.size()));
+  for (std::size_t k = 0; k < arm_joints_.size(); ++k) arm_q0_(static_cast<Eigen::Index>(k)) = q0_(arm_joints_[k]);
+  com_->c_ref = com0_;
+  com_->dc_ref.setZero();
+  com_->ddc_ref.setZero();
+  base_->R_ref = base_R0_;
+  posture_->q_ref = q0_;
+  posture_->dq_ref.setZero(q0_.size());
+  arms_->q_ref = arm_q0_;
+  arms_->dq_ref.setZero(arm_q0_.size());
+  last_tau_.setZero(model::RobotModel::kNj);
+  // The planner starts at standing on the initial feet; it is re-started on the settled anchors at the MPC start.
+  planner_.reset(0.0, fk_.oMf[robot_.soleFrame(model::Side::Left)], fk_.oMf[robot_.soleFrame(model::Side::Right)], com0_);
+}
+
+void MpcWbcController::detectTouchdown(const common::RobotState& state, std::array<bool, 2>& touch,
+                                       std::array<pinocchio::SE3, 2>& soles) {
+  pinocchio::framesForwardKinematics(robot_.model(), fk_, state.q);
+  for (int i = 0; i < 2; ++i) {
+    soles[static_cast<std::size_t>(i)] = fk_.oMf[robot_.soleFrame(static_cast<model::Side>(i))];
+    st_.sole[static_cast<std::size_t>(i)] = soles[static_cast<std::size_t>(i)].translation();
+  }
+  for (int i = 0; i < 2; ++i) {
+    touch[static_cast<std::size_t>(i)] = false;
+    if (wbc_->contactActive(i)) {
+      touch_ticks_[static_cast<std::size_t>(i)] = 0;
+      continue;
+    }
+    // Touchdown from kinematics only (D-030): the swing sole within 1.5 mm of the ground height (the other
+    // foot's foothold, flat ground) for two consecutive ticks.
+    const double ground = planner_.foothold(1 - i).translation().z();
+    const double h = soles[static_cast<std::size_t>(i)].translation().z() - ground;
+    touch_ticks_[static_cast<std::size_t>(i)] = h <= 0.0015 ? touch_ticks_[static_cast<std::size_t>(i)] + 1 : 0;
+    touch[static_cast<std::size_t>(i)] = touch_ticks_[static_cast<std::size_t>(i)] >= 2;
+  }
+}
+
+void MpcWbcController::applyGaitEvents(const planning::GaitEvents& ev) {
+  for (int i = 0; i < 2; ++i) {
+    if (ev.liftoff[i]) wbc_->setContactActive(i, false);
+    if (ev.touchdown[i]) {
+      wbc_->setContactActive(i, true, planner_.foothold(i));  // the measured foothold (flat, ground height)
+      ++st_.steps;
+    }
+    const bool c = wbc_->contactActive(i);
+    st_.contact[static_cast<std::size_t>(i)] = c;
+    swing_pos_[static_cast<std::size_t>(i)]->active = !c;
+    swing_ori_[static_cast<std::size_t>(i)]->active = !c;
+  }
+  if (ev.late_touchdown_timeout) st_.late_touchdown_timeout = true;
+}
+
+void MpcWbcController::setSwingReferences(double t) {
+  const planning::PlanSample ps = planner_.sample(t);
+  for (int i = 0; i < 2; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    if (wbc_->contactActive(i)) continue;
+    const planning::FootPlan& f = ps.foot[ii];
+    swing_pos_[ii]->p_ref = f.pose.translation();
+    swing_pos_[ii]->v_ref = f.stance ? Eigen::Vector3d::Zero() : f.vel;  // planned stance, not yet touched down: hold
+    swing_pos_[ii]->a_ref = f.stance ? Eigen::Vector3d::Zero() : f.acc;
+    if (f.stance) swing_pos_[ii]->p_ref.z() -= planner_.settings().touchdown_depth;  // keep descending
+    swing_ori_[ii]->R_ref = f.pose.rotation();
+    st_.swing_ref[ii] = swing_pos_[ii]->p_ref;
+  }
+  // Unload a stance foot before its planned lift-off; otherwise track the MPC wrench.
+  for (int i = 0; i < 2; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    const bool c = wbc_->contactActive(i);
+    const bool unloading = c && ps.time_to_liftoff[ii] < unload_time_;
+    unload_[ii]->active = unloading;
+    unload_[ii]->lambda_ref.setZero();
+    wrench_[ii]->active = c && !unloading && st_.policy_ok && !shadow;
+  }
+}
+
+void MpcWbcController::setPolicyReferences(double t) {
+  st_.policy_ok = sampler_.sample(active_, t, st_.sample);
+  if (!st_.policy_ok) {
+    // Keep the previous references (never extrapolate a policy). Before the first policy arrives (one
+    // policy delay after the MPC start) the WBC holds the standing references: counted separately.
+    if (active_.seq > 0) ++st_.stale_ticks;
+    else ++st_.waiting_ticks;
+    return;
+  }
+  const mpc::PolicySample& s = st_.sample;
+  st_.policy_age = t - active_.t0;
+  for (int i = 0; i < 2; ++i)
+    if (s.stance[static_cast<std::size_t>(i)] != wbc_->contactActive(i)) {
+      ++st_.mismatch_ticks;
+      break;
+    }
+  if (shadow) return;
+  com_->c_ref = s.com;
+  com_->dc_ref = s.com_vel;
+  com_->ddc_ref = s.com_acc;
+  const Eigen::Quaterniond qb(s.q(6), s.q(3), s.q(4), s.q(5));  // Pinocchio stores (x, y, z, w)
+  base_->R_ref = qb.toRotationMatrix();
+  base_->w_ref = base_->R_ref * s.v.segment<3>(3);  // LOCAL -> world
+  base_->dw_ref.setZero();
+  am_->h_ref.tail<3>() = robot_.mass() * s.hbar.tail<3>();
+  am_->hdot_ref.tail<3>() = s.ang_momentum_rate;
+  posture_->q_ref = s.q.tail(model::RobotModel::kNj);
+  posture_->dq_ref = s.v.tail(model::RobotModel::kNj);
+  for (std::size_t k = 0; k < arm_joints_.size(); ++k) {
+    arms_->q_ref(static_cast<Eigen::Index>(k)) = s.q(7 + arm_joints_[k]);
+    arms_->dq_ref(static_cast<Eigen::Index>(k)) = s.v(6 + arm_joints_[k]);
+  }
+  for (int i = 0; i < 2; ++i) wrench_[static_cast<std::size_t>(i)]->lambda_ref = s.wrench[static_cast<std::size_t>(i)];
+}
+
+const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotState& state, common::MotorCommand& cmd) {
+  st_.mpc_ticked = false;
+  // Settle: re-anchor the stance feet on their settled, loaded poses (D-030).
+  if (!anchors_settled_ && t >= settle_time) {
+    pinocchio::framesForwardKinematics(robot_.model(), fk_, state.q);
+    for (int i = 0; i < 2; ++i) wbc_->setContactActive(i, true, fk_.oMf[robot_.soleFrame(static_cast<model::Side>(i))]);
+    anchors_settled_ = true;
+  }
+  if (!mpc_started_ && t >= mpc_start_) {
+    // Start: planner on the settled anchors and the current CoM; cold-start MPC solve (not real time).
+    pinocchio::framesForwardKinematics(robot_.model(), fk_, state.q);
+    const Eigen::Vector3d c = pinocchio::centerOfMass(robot_.model(), fk_, state.q);
+    planner_.reset(t, wbc_->contactAnchor(0), wbc_->contactAnchor(1), c);
+    planner_.setMode(shadow ? planning::GaitMode::Stand : gait_mode_);
+    planner_.setVelocity(gait_cmd_(0), gait_cmd_(1), gait_cmd_(2));
+    planner_.update(t, {false, false}, {wbc_->contactAnchor(0), wbc_->contactAnchor(1)});
+    st_.mpc_info = mpc_->initialize(t, state.q, state.v, planner_, pending_);
+    st_.mpc_ticked = true;
+    ++st_.mpc_ticks;
+    if (st_.mpc_info.published) {
+      ++st_.mpc_published;
+      has_pending_ = true;
+      pending_at_ = t + policy_delay_;
+    }
+    next_mpc_ = t + mpc_period_;
+    mpc_started_ = true;
+  } else if (mpc_started_) {
+    std::array<bool, 2> touch{};
+    std::array<pinocchio::SE3, 2> soles;
+    detectTouchdown(state, touch, soles);
+    applyGaitEvents(planner_.update(t, touch, soles));
+    auto activate = [&] {
+      if (has_pending_ && t >= pending_at_ - 1e-9) {
+        std::swap(active_, pending_);  // vectors swap buffers: no allocation
+        has_pending_ = false;
+      }
+    };
+    activate();  // a policy computed one period ago becomes available now (before this tick's solve)
+    if (t >= next_mpc_ - 1e-9) {
+      st_.mpc_info = mpc_->update(t, state.q, state.v, planner_, pending_);
+      st_.mpc_ticked = true;
+      ++st_.mpc_ticks;
+      if (st_.mpc_info.published) {
+        ++st_.mpc_published;
+        has_pending_ = true;
+        pending_at_ = t + policy_delay_;
+      }
+      next_mpc_ += mpc_period_;
+    }
+    activate();  // zero delay: this tick's policy
+  }
+  if (mpc_started_) {
+    st_.phase = shadow ? "shadow" : "mpc";
+    setPolicyReferences(t);
+    setSwingReferences(t);
+  }
+
+  const wbc::WbcOutput& out = wbc_->solve(state.q, state.v, t);
+  const int nj = model::RobotModel::kNj;
+  if (cmd.tau_ff.size() != nj) cmd.resize(nj);
+  st_.wbc_ok = out.ok;
+  st_.fallback = false;
+  if (out.ok) {
+    cmd.tau_ff = out.tau;
+    cmd.kp.setZero();
+    cmd.kd.setZero();
+    last_tau_ = out.tau;
+    have_last_ = true;
+    st_.reused = 0;
+  } else {
+    ++st_.wbc_failures;
+    if (have_last_ && st_.reused < max_reuse) {  // bounded reuse of the last valid torque
+      cmd.tau_ff = last_tau_;
+      ++st_.reused;
+    } else {  // joint PD hold of the initial posture
+      cmd.tau_ff.setZero();
+      cmd.q_des = q0_;
+      cmd.dq_des.setZero();
+      cmd.kp.setConstant(kp_hold_);
+      cmd.kd.setConstant(kd_hold_);
+      st_.fallback = true;
+      ++st_.fallback_ticks;
+    }
+  }
+  if (!st_.fallback) {
+    cmd.q_des = state.q.tail(nj);
+    cmd.dq_des.setZero();
+  }
+  st_.com_ref = com_->c_ref;
+  st_.com = wbc_->state().data->com[0];
+  st_.orientation_error = base_->error.norm();
+  return out;
+}
+
+}  // namespace hc::controllers

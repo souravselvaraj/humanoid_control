@@ -61,6 +61,10 @@ class Config {
 
   bool has(const std::string& key) const { return values_.count(key) > 0; }
   void set(const std::string& key, const std::string& value) { values_[key] = value; }
+  // Overlay another configuration: its keys are added or replace ours (e.g. mpc.conf over wbc_weighted.conf).
+  void merge(const Config& other) {
+    for (const auto& [k, v] : other.values_) values_[k] = v;
+  }
 
   std::string getString(const std::string& key) const { return raw(key); }
   std::string getString(const std::string& key, const std::string& def) const { return has(key) ? raw(key) : def; }

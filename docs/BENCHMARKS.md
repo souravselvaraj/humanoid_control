@@ -872,3 +872,21 @@ The lateral pushes still show 12–62 ticks of non-foot contact in both modes. T
 - **The weighted mode passes everything:** 0 solver failures, no non-foot contacts, P99 ≤ 289 µs, every tested push recovered.
 - **Every earlier reused-torque tick in the weighted pushes was a numerical BALANCE stall.**
 - **Hierarchical stepping and the backward push remain open** (D-031).
+
+## M7 — centroidal MPC + weighted WBC in MuJoCo, lockstep, ground truth (2026-12-13; D-032)
+**Setup**
+- `apps/g1_mpc_sim`, run with `wbc_weighted.conf` and `mpc.conf`: N = 25, dt = 0.02 s, O1 full-step RTI-1, μ = 0.6.
+- The WBC alone stands until 1.0 s; the anchors settle at 0.5 s.
+- The MPC latency is a lockstep wall time. It is not fed back to simulated time and was measured on the unpinned laptop.
+- Log: `benchmark_logs/m7_mpc_wbc_lockstep.txt`.
+
+| run | MPC published | MPC per tick median / P99 | WBC failures | max CoM error | result |
+|---|---|---|---|---|---|
+| shadow, 6 s | 250 / 250 | 7.4 / 8.6 ms | 0 | 0.5 mm | stands. Σf_z within 1.5 % of m·g; MPC vs WBC left f_z within 2.3 N |
+| stand, policy delay 20 ms, 15 s | 700 / 700 | 6.9 / 8.1 ms | 0 | 0.5 mm | stands |
+| stand, delay 6 / 10 / 14 ms | 700 / 700 each | 7.1–7.5 / 8.4–8.7 ms | 0 | 0.5 mm | stands |
+| stand, delay 0 / 2 ms | 303 / 355 and 392 / 440 | — | yes | — | **falls** at 8.1 / 9.8 s: a slowly growing oscillation (open) |
+| step in place, N = 25 | 76 / 141 | — | 174 | — | **falls** after the first step: horizon too short (D-032) |
+| step in place, N = 50 | 445 / 550 | 21.6 / 132 ms | 48 | 0.21 m | 9 steps in 12 s, poor: arm–torso contacts |
+
+**Cold start:** 21–27 ms (50 SQP iterations).

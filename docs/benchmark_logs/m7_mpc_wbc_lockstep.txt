@@ -1,0 +1,55 @@
+# M7 MPC + WBC (lockstep, ground truth), 7429544+working tree; laptop Release; g1_mpc_sim
+## shadow (MPC not applied), 6 s
+mpc: ticks 250, published 250, rejected 0 | cold start 25.2 ms | per tick median 7.40 ms, P99 8.58, max 9.01 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 1.46 % | MPC vs WBC left f_z (double support) max 2.3 N | published stage-0 stance residual max 1.37e-06 m/s
+wbc: failures 0, fallback ticks 0 | latency median 166 us, P99 281, max 511 | max |tau|/effort 0.08
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+t 6.000 s | base (0.0004, -0.0000, 0.7729) | standing | wall 2.7 s
+## stand closed loop, policy delay 0.0 s, 15 s
+mpc: ticks 355, published 303, rejected 52 [joint_limit: 2] [solver: 18] [stance_residual: 32] | cold start 27.1 ms | per tick median 8.14 ms, P99 49.97, max 62.18 (lockstep: not fed back to time)
+policy: stale ticks 339 (waiting for the first 1), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 60.17 % | MPC vs WBC left f_z (double support) max 270.7 N | published stage-0 stance residual max 9.97e-03 m/s
+wbc: failures 61, fallback ticks 48 | latency median 189 us, P99 1740, max 3582 | max |tau|/effort 0.75
+tracking (after settle): max CoM error 0.4983 m, max pelvis orientation error 0.673 rad | steps 0 | non-foot contact ticks 132 [right_shoulder_roll_link <-> torso_link: 117] [torso_link <-> right_shoulder_yaw_link: 60]
+t 8.084 s | base (0.7190, -0.0194, 0.3983) | FELL | wall 5.3 s
+## stand closed loop, policy delay 0.002 s, 15 s
+mpc: ticks 440, published 392, rejected 48 [solver: 10] [stance_residual: 38] | cold start 24.2 ms | per tick median 8.07 ms, P99 41.58, max 46.50 (lockstep: not fed back to time)
+policy: stale ticks 392 (waiting for the first 1), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 61.69 % | MPC vs WBC left f_z (double support) max 182.5 N | published stage-0 stance residual max 9.24e-03 m/s
+wbc: failures 53, fallback ticks 41 | latency median 192 us, P99 1515, max 3658 | max |tau|/effort 0.81
+tracking (after settle): max CoM error 0.5145 m, max pelvis orientation error 1.992 rad | steps 0 | non-foot contact ticks 0
+t 9.786 s | base (-0.5933, -0.0919, 0.3994) | FELL | wall 5.9 s
+## stand closed loop, policy delay 0.006 s, 15 s
+mpc: ticks 700, published 700, rejected 0 | cold start 23.5 ms | per tick median 7.51 ms, P99 8.74, max 17.19 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 3), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 1.47 % | MPC vs WBC left f_z (double support) max 0.9 N | published stage-0 stance residual max 2.87e-07 m/s
+wbc: failures 0, fallback ticks 0 | latency median 176 us, P99 295, max 513 | max |tau|/effort 0.08
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+t 15.000 s | base (0.0006, 0.0000, 0.7719) | standing | wall 7.6 s
+## stand closed loop, policy delay 0.010 s, 15 s
+mpc: ticks 700, published 700, rejected 0 | cold start 24.9 ms | per tick median 7.34 ms, P99 8.60, max 8.77 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 5), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 1.47 % | MPC vs WBC left f_z (double support) max 0.8 N | published stage-0 stance residual max 5.65e-07 m/s
+wbc: failures 0, fallback ticks 0 | latency median 172 us, P99 294, max 496 | max |tau|/effort 0.08
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+t 15.000 s | base (0.0004, 0.0000, 0.7719) | standing | wall 7.4 s
+## stand closed loop, policy delay 0.014 s, 15 s
+mpc: ticks 700, published 700, rejected 0 | cold start 24.7 ms | per tick median 7.08 ms, P99 8.41, max 8.69 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 7), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 1.47 % | MPC vs WBC left f_z (double support) max 0.8 N | published stage-0 stance residual max 9.16e-07 m/s
+wbc: failures 0, fallback ticks 0 | latency median 167 us, P99 289, max 488 | max |tau|/effort 0.08
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+t 15.000 s | base (0.0003, -0.0000, 0.7719) | standing | wall 7.2 s
+## stand closed loop, policy delay 0.02 s, 15 s
+mpc: ticks 700, published 700, rejected 0 | cold start 23.3 ms | per tick median 6.88 ms, P99 8.12, max 9.04 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 0.21 % | MPC vs WBC left f_z (double support) max 0.6 N | published stage-0 stance residual max 1.37e-06 m/s
+wbc: failures 0, fallback ticks 0 | latency median 169 us, P99 290, max 533 | max |tau|/effort 0.08
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+t 15.000 s | base (0.0002, -0.0000, 0.7719) | standing | wall 7.0 s
+## step in place, N 25 dt 0.02 (fails)
+mpc: ticks 141, published 76, rejected 65 [solver: 34] [stance_residual: 31] | cold start 21.5 ms | per tick median 10.55 ms, P99 93.78, max 108.27 (lockstep: not fed back to time)
+policy: stale ticks 561 (waiting for the first 10), contact-mode mismatch ticks 18 | MPC sum f_z vs m g max 267.05 % | MPC vs WBC left f_z (double support) max 385.7 N | published stage-0 stance residual max 9.64e-03 m/s
+wbc: failures 174, fallback ticks 62 | latency median 203 us, P99 3147, max 3303 | max |tau|/effort 1.00
+tracking (after settle): max CoM error 0.4160 m, max pelvis orientation error 2.342 rad | steps 1 | non-foot contact ticks 398 [left_hip_pitch_link <-> right_wrist_roll_rubber_hand: 49] [left_shoulder_roll_link <-> torso_link: 9] [left_wrist_roll_rubber_hand <-> right_wrist_roll_rubber_hand: 4] [pelvis <-> left_wrist_roll_rubber_hand: 19] [pelvis <-> right_hip_roll_link: 79] [pelvis <-> right_wrist_roll_rubber_hand: 114] [right_ankle_roll_link <-> left_knee_link: 5] [right_hip_pitch_link <-> left_wrist_roll_rubber_hand: 34] [right_hip_roll_link <-> left_wrist_roll_rubber_hand: 23] [right_shoulder_roll_link <-> torso_link: 111] [torso_link <-> left_shoulder_yaw_link: 74] [torso_link <-> right_elbow_link: 3] [torso_link <-> right_shoulder_yaw_link: 285] [torso_link <-> right_wrist_roll_rubber_hand: 630] [world <-> left_elbow_link: 9] [world <-> left_wrist_roll_rubber_hand: 24] [world <-> right_wrist_roll_rubber_hand: 192] [world <-> torso_link: 81]
+t 3.806 s | base (-0.0633, 0.4990, 0.4000) | FELL | wall 3.7 s
+## step in place, N 50 dt 0.02
+mpc: ticks 550, published 445, rejected 105 [solver: 20] [stance_residual: 85] | cold start 49.3 ms | per tick median 21.58 ms, P99 132.43, max 184.67 (lockstep: not fed back to time)
+policy: stale ticks 732 (waiting for the first 10), contact-mode mismatch ticks 155 | MPC sum f_z vs m g max 234.22 % | MPC vs WBC left f_z (double support) max 361.1 N | published stage-0 stance residual max 9.54e-03 m/s
+wbc: failures 48, fallback ticks 15 | latency median 221 us, P99 614, max 3682 | max |tau|/effort 1.00
+tracking (after settle): max CoM error 0.2066 m, max pelvis orientation error 0.467 rad | steps 9 | non-foot contact ticks 992 [torso_link <-> left_shoulder_yaw_link: 655] [torso_link <-> right_shoulder_yaw_link: 2175]
+t 12.000 s | base (0.0238, 0.2525, 0.7749) | standing | wall 16.8 s

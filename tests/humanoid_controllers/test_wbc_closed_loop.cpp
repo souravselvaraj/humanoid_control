@@ -1,6 +1,7 @@
 // Closed-loop regression on the MuJoCo plant (ground-truth state): the WBC demos must keep working while
 // the MPC integration changes the controller code. Weighted stand and one step; hierarchical stand.
 #include "humanoid_common/config.hpp"
+#include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
@@ -90,4 +91,55 @@ TEST(WbcClosedLoop, HierarchicalStandsInMujoco) {
   EXPECT_EQ(s.failures, 0);
   EXPECT_LE(s.max_com_error, 0.002);
   EXPECT_EQ(s.non_foot_contact_ticks, 0);
+}
+
+// Centroidal MPC + weighted WBC, lockstep, policy delay one MPC period (the operating condition; D-032):
+// standing on the MPC's plans after the settle phase.
+TEST(MpcWbcClosedLoop, StandsOnMpcPlansWithOnePeriodPolicyDelay) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  cfg.set("mpc.policy_delay", "0.02");
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  double max_com_err = 0.0;
+  bool fell = false;
+  for (double t = 0.0; t < 3.0; t += 0.002) {
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    ctl.update(t, st, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    if (t > 1.1) max_com_err = std::max(max_com_err, (ctl.status().com - ctl.status().com_ref).norm());
+    if (sim.groundTruth().q(2) < 0.5) {
+      fell = true;
+      break;
+    }
+  }
+  const auto& s = ctl.status();
+  std::printf("  [mpc stand] fell %d, MPC ticks %ld published %ld, stale %ld, WBC failures %ld, max CoM error %.4f m\n", fell, s.mpc_ticks,
+              s.mpc_published, s.stale_ticks, s.wbc_failures, max_com_err);
+  EXPECT_FALSE(fell);
+  EXPECT_EQ(s.mpc_published, s.mpc_ticks);
+  EXPECT_GE(s.mpc_ticks, 100);
+  EXPECT_EQ(s.stale_ticks, 0);
+  EXPECT_EQ(s.wbc_failures, 0);
+  EXPECT_LE(max_com_err, 0.002);
 }
