@@ -101,7 +101,15 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
                                   MpcPolicy& out) {
   measuredState(q, v, x_);
   configure(t, plan);
-  return solveAndPublish(t, s_.iterations, out);
+  const bool reseeded = reseed_;
+  if (reseed_) {  // previous tick rejected: start from this tick's measurement and the references
+    for (int k = 0; k <= s_.ocp.N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
+    for (int k = 0; k < s_.ocp.N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
+    reseed_ = false;
+  }
+  MpcTickInfo info = solveAndPublish(t, reseeded ? s_.iterations_after_reject : s_.iterations, out);
+  info.reseeded = reseeded;
+  return info;
 }
 
 MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& out) {
@@ -137,9 +145,8 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
     ++out.seq;
     ocp::shiftTrajectory(xs_, us_);
     for (int k = 0; k < N; ++k) guess_stance_[static_cast<std::size_t>(k)] = guess_stance_[static_cast<std::size_t>(k + 1)];
-  } else {  // re-seed at the measured state with the references
-    for (int k = 0; k <= N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
-    for (int k = 0; k < N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
+  } else {
+    reseed_ = true;  // re-seeded at the next tick's measurement (update())
   }
   info.total_us = usSince(t0);
   return info;

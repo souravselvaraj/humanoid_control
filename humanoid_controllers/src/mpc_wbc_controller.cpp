@@ -31,6 +31,7 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.ocp.sigma_torque = c.getDouble("mpc.sigma_torque", s.ocp.sigma_torque);
   s.ocp.sigma_jvel = c.getDouble("mpc.sigma_jvel", s.ocp.sigma_jvel);
   s.ocp.terminal_factor = c.getDouble("mpc.terminal_factor", s.ocp.terminal_factor);
+  s.iterations_after_reject = c.getInt("mpc.iterations_after_reject", s.iterations);
   return s;
 }
 
@@ -132,7 +133,12 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   wbc_->addTask(std::move(tq));
 
   // ---- MPC ---------------------------------------------------------------------------------------------
-  mpc_ = std::make_unique<mpc::CentroidalMpc>(robot_, q_nominal, mpcSettings(c));
+  mpc::MpcSettings ms = mpcSettings(c);
+  if (c.has("mpc.sigma_arm_joint")) {  // the arms are held near nominal by the WBC: plan them so (D-032)
+    ms.ocp.sigma_joint_each = Eigen::VectorXd::Constant(model::RobotModel::kNj, ms.ocp.sigma_joint);
+    for (int j : arm_joints_) ms.ocp.sigma_joint_each(j) = c.getDouble("mpc.sigma_arm_joint");
+  }
+  mpc_ = std::make_unique<mpc::CentroidalMpc>(robot_, q_nominal, ms);
   active_ = mpc_->makePolicy();
   pending_ = mpc_->makePolicy();
   sampler_.allocate(st_.sample);
@@ -239,10 +245,19 @@ void MpcWbcController::setSwingReferences(double t) {
 void MpcWbcController::setPolicyReferences(double t) {
   st_.policy_ok = sampler_.sample(active_, t, st_.sample);
   if (!st_.policy_ok) {
-    // Keep the previous references (never extrapolate a policy). Before the first policy arrives (one
-    // policy delay after the MPC start) the WBC holds the standing references: counted separately.
+    // Never extrapolate a policy. Hold the last position references and zero every rate and feed-forward
+    // term (a frozen feed-forward of a stale stage would keep pushing, D-032). Before the first policy
+    // arrives (one policy delay after the MPC start) the WBC holds the standing references: counted separately.
     if (active_.seq > 0) ++st_.stale_ticks;
     else ++st_.waiting_ticks;
+    com_->dc_ref.setZero();
+    com_->ddc_ref.setZero();
+    base_->w_ref.setZero();
+    base_->dw_ref.setZero();
+    am_->h_ref.setZero();
+    am_->hdot_ref.setZero();
+    posture_->dq_ref.setZero();
+    posture_->ddq_ref.setZero();
     return;
   }
   const mpc::PolicySample& s = st_.sample;
@@ -264,10 +279,8 @@ void MpcWbcController::setPolicyReferences(double t) {
   am_->hdot_ref.tail<3>() = s.ang_momentum_rate;
   posture_->q_ref = s.q.tail(model::RobotModel::kNj);
   posture_->dq_ref = s.v.tail(model::RobotModel::kNj);
-  for (std::size_t k = 0; k < arm_joints_.size(); ++k) {
-    arms_->q_ref(static_cast<Eigen::Index>(k)) = s.q(7 + arm_joints_[k]);
-    arms_->dq_ref(static_cast<Eigen::Index>(k)) = s.v(6 + arm_joints_[k]);
-  }
+  // The arm task keeps the nominal arm posture (set in initialize()): arms used as reaction masses struck
+  // the torso (D-031/D-032); the MPC is told so through its arm posture tolerance.
   for (int i = 0; i < 2; ++i) wrench_[static_cast<std::size_t>(i)]->lambda_ref = s.wrench[static_cast<std::size_t>(i)];
 }
 

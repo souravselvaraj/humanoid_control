@@ -886,7 +886,15 @@ The lateral pushes still show 12–62 ticks of non-foot contact in both modes. T
 | stand, policy delay 20 ms, 15 s | 700 / 700 | 6.9 / 8.1 ms | 0 | 0.5 mm | stands |
 | stand, delay 6 / 10 / 14 ms | 700 / 700 each | 7.1–7.5 / 8.4–8.7 ms | 0 | 0.5 mm | stands |
 | stand, delay 0 / 2 ms | 303 / 355 and 392 / 440 | — | yes | — | **falls** at 8.1 / 9.8 s: a slowly growing oscillation (open) |
-| step in place, N = 25 | 76 / 141 | — | 174 | — | **falls** after the first step: horizon too short (D-032) |
+| step in place, N = 25, `com_sway` 0 | 76 / 141 | — | 174 | — | **falls** after the first step. Reference infeasible: CoM held at the midpoint in single support (D-032) |
 | step in place, N = 50 | 445 / 550 | 21.6 / 132 ms | 48 | 0.21 m | 9 steps in 12 s, poor: arm–torso contacts |
 
 **Cold start:** 21–27 ms (50 SQP iterations).
+
+
+**After the handling fixes** (D-032 follow-up; log `benchmark_logs/m7_mpc_step_quasistatic.txt`)
+
+| run | MPC published | MPC per tick median / P99 | WBC failures | touchdowns | non-foot | max CoM error | pelvis err | τ/τ_max |
+|---|---|---|---|---|---|---|---|---|
+| quasi-static step in place, 30 s | 1449 / 1450 | 8.3 / 10.6 ms | 0 | 8 | 0 | 1.5 mm | 0.020 rad | 0.47 |
+| stand, 15 s | 700 / 700 | 6.5 / 8.5 ms | 0 | – | 0 | 0.5 mm | 0.000 rad | 0.08 |

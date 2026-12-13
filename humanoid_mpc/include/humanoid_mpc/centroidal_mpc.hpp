@@ -2,7 +2,9 @@
 // (one iteration per tick), the publication gate, receding-horizon warm start, and the rejection policy:
 //   published tick: plan -> policy (t0 = t), then the guess is shifted by one stage;
 //   rejected tick (solver status or gate): nothing is published (the previous policy stays in force until
-//   its validity expires) and the guess is re-seeded at the measured state with the references.
+//   its validity expires); the NEXT tick re-seeds the guess at its own fresh measurement with the
+//   references (re-seeding at the rejected tick's state would linearize one period behind) and may take
+//   iterations_after_reject iterations.
 // Each tick configures every stage from the gait planner sampled at t + k dt: contact mode, footholds,
 // swing targets, state reference (CoM -> base, heading, nominal joints) and the gravity-compensating
 // input reference for the stage's contact mode. MPC period == stage length dt (exact shift).
@@ -26,6 +28,7 @@ namespace hc::mpc {
 struct MpcSettings {
   CentroidalSettings ocp;            // N, dt (= the MPC period), mu, weights
   int iterations = 1;                // SQP iterations per tick (RTI)
+  int iterations_after_reject = 1;   // SQP iterations on the tick after a rejection (fresh re-seed)
   bool line_search = false;          // full step (D-021)
   int cold_start_iterations = 50;    // initialize()
   int qp_iter_max = 100;
@@ -38,6 +41,7 @@ struct MpcTickInfo {
   const char* reason = "";           // rejection reason: "solver" or the gate's criterion
   ocp::SqpStatus status = ocp::SqpStatus::IterationLimit;
   int iterations = 0;
+  bool reseeded = false;             // the guess was re-seeded at this tick's measurement (previous tick rejected)
   double solve_us = 0.0;             // SQP (evaluation, QP) [us]
   double total_us = 0.0;             // configuration + SQP + gate + publication [us]
   double stationarity = 0.0, primal = 0.0;
@@ -76,6 +80,7 @@ class CentroidalMpc {
   Eigen::Vector3d com_minus_base_;   // standing CoM minus base position (base frame = heading frame)
   std::vector<Eigen::VectorXd> xs_, us_;
   std::vector<std::array<bool, 2>> guess_stance_;
+  bool reseed_ = false;              // the previous tick was rejected
 };
 
 }  // namespace hc::mpc

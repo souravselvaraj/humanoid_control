@@ -1,0 +1,10 @@
+mpc: ticks 1450, published 1449, rejected 1 [friction: 1] | cold start 46.3 ms | per tick median 8.25 ms, P99 10.59, max 19.83 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 151 | MPC sum f_z vs m g max 49.56 % | MPC vs WBC left f_z (double support) max 111.8 N | published stage-0 stance residual max 6.45e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 228 us, P99 354, max 1306 | max |tau|/effort 0.47
+tracking (after settle): max CoM error 0.0015 m, max pelvis orientation error 0.020 rad | steps 8 | non-foot contact ticks 0
+t 30.000 s | base (0.0010, -0.1094, 0.7738) | standing | wall 17.1 s
+mpc: ticks 700, published 700, rejected 0 | cold start 21.5 ms | per tick median 6.50 ms, P99 8.45, max 8.54 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 0.20 % | MPC vs WBC left f_z (double support) max 0.7 N | published stage-0 stance residual max 5.37e-07 m/s
+wbc: failures 0, fallback ticks 0 | latency median 168 us, P99 274, max 487 | max |tau|/effort 0.08
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+t 15.000 s | base (0.0002, -0.0000, 0.7719) | standing | wall 6.9 s

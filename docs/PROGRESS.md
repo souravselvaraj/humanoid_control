@@ -288,5 +288,5 @@ These are M11/M12 by design.
 
 **Open**
 - **Small-delay instability:** delays of 0–2 ms diverge in standing; cause unknown.
-- **MPC stepping fails** (D-032), so MPC walking is blocked behind it.
+- **MPC stepping:** quasi-static stepping in place now works through the full MPC path (8 touchdowns, D-032 follow-up). Dynamic stepping and walking need a dynamically consistent CoM reference (LIP/DCM) and a lift-off force ramp.
 - **WBC-only stepping works** (M4 demos).

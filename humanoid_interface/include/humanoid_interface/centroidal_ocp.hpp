@@ -34,6 +34,7 @@ struct CentroidalSettings {
   double kz = 10.0;                       // swing height stabilization gain [1/s]
   // Cost tolerances sigma (weight 1/sigma^2), physical units.
   double sigma_hlin = 0.05, sigma_hang = 0.05, sigma_pos = 0.01, sigma_ori = 0.05, sigma_joint = 0.2;
+  Eigen::VectorXd sigma_joint_each;       // optional per-joint posture tolerance (size 23, model order); empty: sigma_joint
   double sigma_force = 50.0, sigma_torque = 5.0, sigma_jvel = 1.0;
   // Swing-foot pose tracking (stages k < N with the foot in swing): position [m], orientation [rad].
   double sigma_swing_pos = 0.005, sigma_swing_ori = 0.02;

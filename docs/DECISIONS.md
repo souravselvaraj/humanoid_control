@@ -688,8 +688,23 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
   - The asynchronous architecture has a delay of at least the solve time (6–9 ms on the laptop), so the operating range is stable. M8 must still keep the delay ≥ 6 ms or explain the mode.
 - **Stepping in place with MPC + WBC fails (open).**
   - N = 25, dt = 0.02: falls after the first step.
-    - The 0.5 s horizon ends at touchdown when the foot lifts off.
+    - **Hypothesis (not isolated):** the 0.5 s horizon ends at touchdown when the foot lifts off. The advisor's reading is that the reference was physically infeasible instead: with `com_sway = 0` it held the CoM at the feet midpoint through single support. See the quasi-static result below.
     - The plan let the CoM accelerate toward the swing side, reaching 0.35 m/s at touchdown. The capture point was 0.14 m, outside the landing foot's 0.12 ± 0.02 m.
     - Then came gate rejections (`stance_residual`, `solver`), stale policies, and the fall.
   - N = 50: survives 12 s and 9 steps, but with 105 rejections, 0.2 m CoM error and arm–torso contacts.
   - dt = 0.03: falls.
+
+
+**Handling fixes and the quasi-static MPC step** (2026-12-13, follow-up)
+- **Stale policy.** The WBC now holds only the position references. CoM velocity and acceleration feed-forward, angular-momentum reference and rate, pelvis angular velocity, joint velocities and wrench tracking are zeroed. Before, a stale 610 N stage's feed-forward kept being applied.
+- **Rejected tick.** The *next* tick re-seeds at its own fresh measurement, with `iterations_after_reject` iterations. Before, it re-seeded at the rejected tick's state, so it linearized one period behind and caused cascades of up to 16 rejections.
+- **Arms.** The WBC arm task keeps the nominal arm posture, and the MPC gets an arm posture tolerance of σ = 0.02 rad (`mpc.sigma_arm_joint`; new per-joint `CentroidalSettings::sigma_joint_each`). Before, the policy swung the arms into the torso.
+- **Discriminating run: a quasi-static step through the MPC path**, with the passing WBC-only timing: `com_sway` 1, double support 2.5 s, swing 0.8 s, unload 0.3 s, N = 25, delay 20 ms, 30 s.
+  - 1449/1450 plans published (one `friction` rejection), 0 stale ticks, 0 WBC failures.
+  - 8 counted touchdowns, 0 non-foot contacts.
+  - Max CoM error 1.5 mm, max pelvis error 0.020 rad, max τ/τ_max 0.47.
+  - **So the MPC + WBC pipeline is sound. The earlier failure was the dynamically infeasible reference plus the handling bugs.**
+- **Remaining:**
+  - 151 contact-mode mismatch ticks at lift-off: stage modes were taken at the node and time was floating-point.
+  - Σf_z transients up to 50 % at the transitions.
+  - The dynamic gait.

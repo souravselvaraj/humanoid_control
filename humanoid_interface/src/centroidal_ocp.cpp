@@ -102,7 +102,8 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
   wx_.segment<3>(3).setConstant(1.0 / s_.sigma_hang);
   wx_.segment<3>(6).setConstant(1.0 / s_.sigma_pos);
   wx_.segment<3>(9).setConstant(1.0 / s_.sigma_ori);
-  wx_.tail(kNj).setConstant(1.0 / s_.sigma_joint);
+  if (s_.sigma_joint_each.size() == kNj) wx_.tail(kNj) = s_.sigma_joint_each.cwiseInverse();
+  else wx_.tail(kNj).setConstant(1.0 / s_.sigma_joint);
   wu_ = VectorXd::Zero(kNu);
   for (int i = 0; i < 2; ++i) {
     wu_.segment<3>(6 * i).setConstant(1.0 / s_.sigma_force);
