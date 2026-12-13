@@ -919,3 +919,44 @@ All stable runs published every plan. The CoM error rises slowly with delay: 1.4
 - **MPC policy arrival age:** median 10–12 ms, P99 12–16 ms, max 30–36 ms.
 - **Deadline misses:** 1–2, including the cold start.
 - **These are finite-run measurements, not real-time guarantees (PLAN §8).** The Jetson is unmeasured.
+
+## D-039 Review of 94a2b95, findings 1 and 7: WBC regularization bias and output certification (2026-12-13)
+An independent review of commit 94a2b95 raised ten findings. This entry covers the two that concern the WBC solver output. Each finding was reproduced before it was fixed.
+
+**Finding 1: regularization bias in the strict hierarchy.**
+- **Verified.** The level QP regularizes the free directions Z = null(X). When an active hard inequality couples range(Xᵀ) and Z, the one-shot level optimum is biased, and the hierarchy then preserves the biased value. The previous claims were wrong on two counts:
+  - "exact lexicographic optimality" (MATHEMATICS §11, the solver comment) held only without such coupling;
+  - "biased by O(ε)" was wrong for the task residual. The cost gap is O(ε), and the residual bias is bounded by √ε‖Zᵀy*‖ (derivation in MATHEMATICS §11, "Regularization bias").
+- **Regression tests** (`test_lexicographic`):
+  - closed-form cases at the operational ε = 1e-7 reproduce biases of 9.1 % and 0.1 % exactly. The level below cannot repair them;
+  - random problems at ε = 1e-7 differ from the independent cascade by 1.1e-4 relative.
+- **Measured on the G1** (`benchmark_logs/r1_wbc_regularization_bias.txt`; refined to convergence gives the bias).
+  - **Weighted WBC (operational): no regularization and no bias.** With posture and torque tasks in its single level, Z is empty: 0 coupled ticks in squat, shift, single-leg and step.
+  - **Hierarchical:**
+    - the first non-empty level is coupled on every tick, but the bias is ≤ 3e-9 in stand, arms and squat;
+    - shift_y: CoM acceleration 1.4e-4 m/s², pelvis 7e-5 rad/s²;
+    - single-leg: CoM 2.3e-3 m/s², pelvis 3.1e-3 rad/s², unload wrench 5.7e-3 N;
+    - stepping: CoM 6.5e-3 m/s², pelvis 1.2e-2 rad/s², unload wrench 0.40 N, arms 7e-4 rad/s².
+- **Correction implemented: proximal-point refinement** (`LexSettings::refine_max_iter`, `refine_tol`).
+  - The level is re-solved with the regularization re-centred at the iterate: the proximal-point method on the level's value function over Z, which converges to an exact optimum.
+  - It stops when the regularization's share of the stationarity is at or below the QP tolerance, or when a step fails to halve it (the QP noise floor of about tol/ε along Z).
+  - Uncoupled levels are never re-solved (test).
+  - Tests: the 9 % bias goes to ≤ 5e-6 in 3–6 steps; random problems to 3.5e-7.
+- **Default: off for the G1 (`wbc.refine_max_iter = 0`).**
+  - *Insignificant for control.* The measured biases are ≤ 0.6 % of typical CoM feedback accelerations (about 1 m/s²) and far below the tracking errors of the same runs (3.3 cm CoM in hierarchical stepping).
+  - *Cost.* A cap of 2 raises WBC P99 from 337 to 594 µs (single-leg) and from 401 to 749 µs (stepping), sequential runs.
+  - *Closed-loop effect at cap 1 or 2.* No fall. Single-leg max CoM error is 8.4 mm at cap 1 and 1.0 mm at cap 2, against 1.0 mm one-shot. Stepping is 3.41 and 3.38 cm, against 3.25 cm.
+  - *Refining to convergence (cap 50):* the hierarchical stepping demo **fell at 27.2 s**, deterministically. This demo is already marginal (pelvis error 0.22 rad in the one-shot baseline, above 0.2 rad from 8.2 s in this run), and the fall was not investigated further.
+  - Recorded as observed, not explained. The refinement remains available for experiments that need exact lexicographic optimality (ORUMAI hierarchies), where its cost must be budgeted.
+
+**Finding 7: certification of the WBC output.**
+- **Reproduced.** A level-QP backend that reports success with a NaN solution was certified `ok = 1` in both modes. In the old checks, `x > tol` is false for NaN, and `max(0, NaN)` is 0. The test fails on the old logic and passes now.
+- **Fixed.** `verify()` now also requires:
+  - finite a, τ and wrenches, plus explicit finiteness of every residual vector (Eigen's max-reductions do not reliably propagate NaN);
+  - joint viability: the acceleration bounds imposed this tick;
+  - every comparison written as "not within tolerance".
+
+  A backend that reports success at an infeasible point is refused too ("cone violation"; test). The level backends can be injected through a factory (`WbcSettings::backend_factory`), for fault injection only.
+- **Viability conflicts.** Outside the viable set, the velocity and capability bounds stay hard, but acceleration toward the violated limit is forbidden; any braking acceleration is allowed (justification: MATHEMATICS §11). Before, the whole velocity interval was kept, so the joint could accelerate toward the limit. An empty velocity interval (|v| > v_max + a_max Δ) brakes at full capability.
+  - Test: a knee 1 mrad from its limit, moving toward it at 2 rad/s, with a 50 rad/s² capability and a posture task pulling it further, gets a ∈ [−50, 0] (−16 and −19 rad/s²), is certified, and is reported.
+- **Reported to the safety supervisor.** `ControllerHealth::viability_conflicts` makes the tick Degraded; more than `max_viability_conflict` = 25 consecutive ticks (the 0.05 s viability horizon) is a hold-type fault (`kViabilityConflict`; test).

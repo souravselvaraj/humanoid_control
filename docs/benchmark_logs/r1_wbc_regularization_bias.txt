@@ -1,0 +1,88 @@
+# Review finding 1: WBC regularization bias on the G1 demos (g1_sim, MuJoCo, ground truth), 94a2b95+working tree, 2026-12-13
+# wbc.refine_max_iter = 0 (one-shot), 1, 2, 50 (to convergence). 'refinement shift per task' = |A (z_one-shot - z_refined)| in physical units = the one-shot bias when refined to convergence.
+# Parallel runs (v2_*): latencies inflated by contention; sequential timing in seq_*.
+== wbc_weighted_squat_r0
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0080 m (t > 0.5 s) | max applied |tau|/effort 0.14 | worst dynamics residual 2.7e-15 | latency median 228 us, P95 234, P99 242, max 728
+wbc regularization: [level 1: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+== wbc_weighted_shift_y_r0
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0044 m (t > 0.5 s) | max applied |tau|/effort 0.18 | worst dynamics residual 2.7e-15 | latency median 420 us, P95 525, P99 557, max 2335
+wbc regularization: [level 1: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+== wbc_weighted_single_leg_r0
+wbc: ticks 7000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0075 m (t > 0.5 s) | max applied |tau|/effort 0.35 | worst dynamics residual 6.1e-15 | latency median 264 us, P95 530, P99 569, max 1127
+wbc regularization: [level 1: coupled 0/7000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+== wbc_weighted_step_r0
+wbc: ticks 15000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0078 m (t > 0.5 s) | max applied |tau|/effort 0.35 | worst dynamics residual 3.7e-15 | latency median 265 us, P95 362, P99 390, max 741
+wbc regularization: [level 1: coupled 0/15000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+== wbc_squat_r50
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0008 m (t > 0.5 s) | max applied |tau|/effort 0.15 | worst dynamics residual 3.4e-15 | latency median 335 us, P95 371, P99 380, max 2951
+wbc regularization: [level 1: coupled 5000/5000 ticks, max |Z^T y| 5.83e-02, max reg. stationarity 9.50e-10, refined 10 ticks, 20 solves, max 4, failed 0] [level 2: coupled 5000/5000 ticks, max |Z^T y| 2.05e-04, max reg. stationarity 2.05e-11, refined 0 ticks, 0 solves, max 0, failed 0] [level 3: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [arms 1.40e-11] [base_orientation 9.05e-11] [com 2.03e-10]
+== wbc_arms_r50
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0008 m (t > 0.5 s) | max applied |tau|/effort 0.13 | worst dynamics residual 3.4e-15 | latency median 366 us, P95 528, P99 540, max 2855
+wbc regularization: [level 1: coupled 5000/5000 ticks, max |Z^T y| 5.83e-02, max reg. stationarity 1.00e-09, refined 3261 ticks, 3271 solves, max 4, failed 0] [level 2: coupled 5000/5000 ticks, max |Z^T y| 2.14e-02, max reg. stationarity 9.99e-10, refined 3756 ticks, 3756 solves, max 1, failed 0] [level 3: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 2.63e-09] [arms 3.41e-11] [base_orientation 1.40e-10] [com 2.50e-10]
+== v2_shift_y_r0
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0042 m (t > 0.5 s) | max applied |tau|/effort 0.20 | worst dynamics residual 3.5e-15 | latency median 367 us, P95 440, P99 484, max 2464
+wbc regularization: [level 1: coupled 5000/5000 ticks, max |Z^T y| 2.67e+01, max reg. stationarity 2.67e-06, refined 0 ticks, 0 solves, max 0, failed 0] [level 2: coupled 5000/5000 ticks, max |Z^T y| 2.39e-02, max reg. stationarity 2.39e-09, refined 0 ticks, 0 solves, max 0, failed 0] [level 3: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+== v2_shift_y_r1
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0042 m (t > 0.5 s) | max applied |tau|/effort 0.20 | worst dynamics residual 3.4e-15 | latency median 617 us, P95 892, P99 1151, max 1504
+wbc regularization: [level 1: coupled 5000/5000 ticks, max |Z^T y| 2.67e+01, max reg. stationarity 1.63e-08, refined 4047 ticks, 4047 solves, max 1, failed 0] [level 2: coupled 5000/5000 ticks, max |Z^T y| 2.54e-02, max reg. stationarity 9.63e-10, refined 25 ticks, 25 solves, max 1, failed 0] [level 3: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 2.25e-09] [arms 3.25e-06] [base_orientation 7.31e-05] [com 1.42e-04]
+== v2_shift_y_r2
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0042 m (t > 0.5 s) | max applied |tau|/effort 0.20 | worst dynamics residual 3.4e-15 | latency median 700 us, P95 1143, P99 1225, max 2051
+wbc regularization: [level 1: coupled 5000/5000 ticks, max |Z^T y| 2.67e+01, max reg. stationarity 8.42e-09, refined 4047 ticks, 5995 solves, max 2, failed 0] [level 2: coupled 5000/5000 ticks, max |Z^T y| 2.54e-02, max reg. stationarity 9.94e-10, refined 24 ticks, 24 solves, max 1, failed 0] [level 3: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 1.71e-09] [arms 3.26e-06] [base_orientation 7.34e-05] [com 1.43e-04]
+== v2_shift_y_r50
+wbc: ticks 5000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0042 m (t > 0.5 s) | max applied |tau|/effort 0.20 | worst dynamics residual 3.4e-15 | latency median 554 us, P95 870, P99 906, max 1438
+wbc regularization: [level 1: coupled 5000/5000 ticks, max |Z^T y| 2.67e+01, max reg. stationarity 8.42e-09, refined 4047 ticks, 6033 solves, max 3, failed 0] [level 2: coupled 5000/5000 ticks, max |Z^T y| 2.54e-02, max reg. stationarity 9.94e-10, refined 24 ticks, 24 solves, max 1, failed 0] [level 3: coupled 0/5000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 1.71e-09] [arms 3.27e-06] [base_orientation 7.35e-05] [com 1.43e-04]
+== v2_single_leg_r0
+wbc: ticks 7000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0010 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 4.9e-14 | latency median 365 us, P95 621, P99 711, max 1083
+wbc regularization: [level 1: coupled 7000/7000 ticks, max |Z^T y| 2.96e+02, max reg. stationarity 2.96e-05, refined 0 ticks, 0 solves, max 0, failed 0] [level 2: coupled 4195/7000 ticks, max |Z^T y| 3.65e-01, max reg. stationarity 3.65e-08, refined 0 ticks, 0 solves, max 0, failed 0] [level 3: coupled 0/7000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+== v2_single_leg_r1
+wbc: ticks 7000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0084 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 1.7e-14 | latency median 355 us, P95 1041, P99 1258, max 1861
+wbc regularization: [level 1: coupled 7000/7000 ticks, max |Z^T y| 2.07e+02, max reg. stationarity 3.44e-06, refined 2973 ticks, 2973 solves, max 1, failed 0] [level 2: coupled 4195/7000 ticks, max |Z^T y| 3.63e-01, max reg. stationarity 5.82e-09, refined 257 ticks, 257 solves, max 1, failed 0] [level 3: coupled 0/7000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 2.05e-08] [arms 2.11e-04] [base_orientation 2.90e-03] [com 2.25e-03] [left_sole_orientation 4.07e-05] [left_sole_position 9.18e-04] [left_unload 5.69e-03]
+== v2_single_leg_r2
+wbc: ticks 7000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0010 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 3.7e-14 | latency median 383 us, P95 759, P99 882, max 1522
+wbc regularization: [level 1: coupled 7000/7000 ticks, max |Z^T y| 1.82e+02, max reg. stationarity 2.27e-06, refined 3623 ticks, 4342 solves, max 2, failed 0] [level 2: coupled 4195/7000 ticks, max |Z^T y| 3.74e-01, max reg. stationarity 3.85e-09, refined 260 ticks, 341 solves, max 2, failed 0] [level 3: coupled 0/7000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 3.81e-08] [arms 2.23e-04] [base_orientation 3.07e-03] [com 2.30e-03] [left_sole_orientation 1.06e-06] [left_sole_position 2.63e-05] [left_unload 5.65e-03]
+== v2_single_leg_r50
+wbc: ticks 7000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0010 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 5.5e-14 | latency median 426 us, P95 1210, P99 1566, max 3319
+wbc regularization: [level 1: coupled 7000/7000 ticks, max |Z^T y| 2.63e+02, max reg. stationarity 3.35e-06, refined 3629 ticks, 4440 solves, max 7, failed 0] [level 2: coupled 4195/7000 ticks, max |Z^T y| 3.57e-01, max reg. stationarity 4.93e-09, refined 269 ticks, 349 solves, max 3, failed 0] [level 3: coupled 0/7000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 6.04e-08] [arms 2.24e-04] [base_orientation 3.08e-03] [com 2.30e-03] [left_sole_orientation 1.42e-06] [left_sole_position 3.13e-05] [left_unload 5.69e-03]
+== v2_step_r0
+wbc: ticks 15000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0325 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 3.6e-14 | latency median 350 us, P95 470, P99 569, max 5046
+wbc regularization: [level 1: coupled 15000/15000 ticks, max |Z^T y| 3.06e+02, max reg. stationarity 3.06e-05, refined 0 ticks, 0 solves, max 0, failed 0] [level 2: coupled 10560/15000 ticks, max |Z^T y| 3.99e-01, max reg. stationarity 3.99e-08, refined 0 ticks, 0 solves, max 0, failed 0] [level 3: coupled 0/15000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units):
+== v2_step_r1
+wbc: ticks 15000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0341 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 3.3e-14 | latency median 455 us, P95 994, P99 1230, max 3878
+wbc regularization: [level 1: coupled 15000/15000 ticks, max |Z^T y| 3.55e+02, max reg. stationarity 6.14e-06, refined 12769 ticks, 12769 solves, max 1, failed 0] [level 2: coupled 10559/15000 ticks, max |Z^T y| 3.97e-01, max reg. stationarity 8.26e-09, refined 855 ticks, 855 solves, max 1, failed 0] [level 3: coupled 0/14999 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 1.79e-07] [arms 4.85e-04] [base_orientation 8.59e-03] [com 4.26e-03] [left_sole_orientation 2.93e-05] [left_sole_position 5.97e-04] [left_unload 4.36e-02] [right_sole_orientation 4.36e-05] [right_sole_position 2.68e-04] [right_unload 8.93e-02]
+== v2_step_r2
+wbc: ticks 15000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0338 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 3.7e-14 | latency median 501 us, P95 824, P99 986, max 1420
+wbc regularization: [level 1: coupled 15000/15000 ticks, max |Z^T y| 3.04e+02, max reg. stationarity 5.44e-06, refined 13067 ticks, 17677 solves, max 2, failed 0] [level 2: coupled 10560/15000 ticks, max |Z^T y| 3.99e-01, max reg. stationarity 5.85e-09, refined 1014 ticks, 1319 solves, max 2, failed 0] [level 3: coupled 0/15000 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 1.51e-06] [arms 7.37e-04] [base_orientation 1.21e-02] [com 6.47e-03] [left_sole_orientation 3.03e-05] [left_sole_position 2.33e-04] [left_unload 4.00e-01] [right_sole_orientation 2.62e-05] [right_sole_position 6.04e-04] [right_unload 3.19e-01]
+== v2_step_r50
+FALL detected at t = 27.246 s (base height 0.399 m)
+wbc: ticks 13623 | failures 152, fallback ticks 0 | max CoM tracking error 0.5887 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 1.3e-13 | latency median 517 us, P95 1218, P99 1704, max 3895
+wbc regularization: [level 1: coupled 13471/13623 ticks, max |Z^T y| 5.35e+02, max reg. stationarity 1.97e-05, refined 11741 ticks, 16393 solves, max 6, failed 3] [level 2: coupled 9586/13471 ticks, max |Z^T y| 3.73e-01, max reg. stationarity 1.12e-08, refined 944 ticks, 1146 solves, max 3, failed 0] [level 3: coupled 0/13470 ticks, max |Z^T y| 0.00e+00, max reg. stationarity 0.00e+00, refined 0 ticks, 0 solves, max 0, failed 0]
+wbc refinement shift per task (max over the run, physical units): [angular_momentum 7.56e-08] [arms 4.47e-04] [base_orientation 7.47e-03] [com 3.92e-03] [left_sole_orientation 2.94e-05] [left_sole_position 3.01e-04] [left_unload 7.06e-02] [right_sole_orientation 2.71e-05] [right_sole_position 4.60e-04] [right_unload 2.33e-01]
+# Sequential timing (one process at a time):
+== seq_single_leg_r0
+wbc: ticks 7000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0010 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 4.9e-14 | latency median 183 us, P95 290, P99 337, max 2663
+== seq_single_leg_r2
+wbc: ticks 7000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0010 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 3.7e-14 | latency median 215 us, P95 503, P99 594, max 907
+== seq_step_r0
+wbc: ticks 15000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0325 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 3.6e-14 | latency median 256 us, P95 340, P99 401, max 687
+== seq_step_r2
+wbc: ticks 15000 | failures 0, fallback ticks 0 | max CoM tracking error 0.0338 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 3.7e-14 | latency median 404 us, P95 616, P99 749, max 1174
+== v3_step_r50 (repeat of v2_step_r50: deterministic)
+FALL detected at t = 27.246 s (base height 0.399 m)
+wbc: ticks 13623 | failures 152, fallback ticks 0 | max CoM tracking error 0.5887 m (t > 0.5 s) | max applied |tau|/effort 1.00 | worst dynamics residual 1.3e-13 | latency median 389 us, P95 685, P99 992, max 4137

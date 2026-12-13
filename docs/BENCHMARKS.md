@@ -1035,3 +1035,36 @@ ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed lo
 - friction 0.4 / 0.6 / 1.0;
 - command delay 2 / 4 ms;
 - KF with noise.
+
+## Review of 94a2b95: findings and fixes (2026-12-13; laptop, MuJoCo, lockstep unless stated)
+**Baseline for every comparison:** `94a2b95` binaries, rerun before any change.
+- `bench_results/baseline_94a2b95/` (not committed);
+- the walk matrix with a CSV per run;
+- the WBC demo matrix.
+
+Lockstep runs are deterministic, so a change that is meant to be outcome-neutral must reproduce these logs exactly, latency excluded.
+
+### Findings 1 and 7: WBC regularization bias and output certification (D-039)
+- **Bias** (`benchmark_logs/r1_wbc_regularization_bias.txt`):
+
+  | Mode | Demos | Bias |
+  |---|---|---|
+  | Weighted | all | none: 0 coupled ticks (no free directions) |
+  | Hierarchical | stand, arms, squat | ≤ 3e-9 |
+  | Hierarchical | shift_y | CoM 1.4e-4 m/s² |
+  | Hierarchical | single-leg | CoM 2.3e-3 m/s², pelvis 3.1e-3 rad/s², unload 5.7e-3 N |
+  | Hierarchical | stepping | CoM 6.5e-3 m/s², pelvis 1.2e-2 rad/s², unload 0.40 N |
+
+  These are one-shot biases, measured as the shift when the refinement runs to convergence.
+- **Refinement cost** (sequential runs, hierarchical; WBC latency median / P99, cap 2 vs off):
+
+  | Demo | Off (µs) | Cap 2 (µs) |
+  |---|---|---|
+  | single-leg | 183 / 337 | 215 / 594 |
+  | stepping | 256 / 401 | 404 / 749 |
+
+  Default off (D-039). Refined to convergence, the hierarchical stepping demo fell at 27.2 s, deterministically.
+- **Certification:** a backend reporting success with NaN was certified `ok` before the fix (reproduced) and is refused now.
+- **Regression:**
+  - WBC demo matrix (both modes, 14 runs): identical to the baseline, latency excluded.
+  - Walk matrix (11 runs): identical to the baseline. No viability conflict occurs in any of them, so the braking rule is exercised only by its unit test.

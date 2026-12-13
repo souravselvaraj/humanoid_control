@@ -10,6 +10,7 @@
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "estimation_eval.hpp"
+#include "wbc_diag.hpp"
 #include "safety_app.hpp"
 #include "sim_config.hpp"
 
@@ -162,6 +163,7 @@ int main(int argc, char** argv) {
   const double mg = robot.mass() * 9.81;
   bool fell = false;
   Stats mpc_us, wbc_us, mpc_cold;
+  RegularizationStats reg_stats;
   std::map<std::string, int> reject;
   std::map<std::string, int> other_pairs;
   double worst_com = 0.0, worst_ori = 0.0, worst_tau = 0.0, worst_fz_sum = 0.0, worst_split = 0.0, worst_stance_res = 0.0, max_tau_rate = 0.0;
@@ -214,6 +216,7 @@ int main(int argc, char** argv) {
     const auto& out = ctl.update(t, st, cmd);
     const auto& s = ctl.status();
     wbc_us.add(out.total_us);
+    reg_stats.add(ctl.wbc(), out);
     if (s.mpc_ticked) {
       if (realtime) arrival_ms.add(1e3 * s.last_arrival_age);
       (s.mpc_ticks == 1 ? mpc_cold : mpc_us).add(s.mpc_info.total_us);
@@ -262,6 +265,7 @@ int main(int argc, char** argv) {
       health.ok = out.ok && !(inject_fail >= 0.0 && t >= inject_fail);
       health.policy_stale = s.stale_ticks > stale_prev;
       health.double_support = s.contact[0] && s.contact[1];
+      health.viability_conflicts = out.viability_conflicts;
       stale_prev = s.stale_ticks;
       supervisor.apply(gt.t, obs, st, health, cmd);
     }
@@ -305,6 +309,7 @@ int main(int argc, char** argv) {
   else std::printf("safety: DISABLED (--no-safety)\n");
   std::printf("wbc: failures %ld, fallback ticks %ld | latency median %.0f us, P99 %.0f, max %.0f | max |tau|/effort %.2f | max feed-forward torque rate %.0f N m/s\n",
               s.wbc_failures, s.fallback_ticks, wbc_us.pct(0.5), wbc_us.pct(0.99), wbc_us.max(), worst_tau, max_tau_rate);
+  reg_stats.print();
   std::printf("tracking (after settle): max CoM error %.4f m, max pelvis orientation error %.3f rad | steps %d%s | non-foot contact ticks %ld",
               worst_com, worst_ori, s.steps, s.late_touchdown_timeout ? " (late touchdown timeout)" : "", non_foot);
   for (const auto& [p, n] : other_pairs) std::printf(" [%s: %d]", p.c_str(), n);

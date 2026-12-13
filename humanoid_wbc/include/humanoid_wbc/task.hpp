@@ -42,6 +42,9 @@ class Task {
   bool active = true;
   Eigen::MatrixXd A;
   Eigen::VectorXd b;
+  // Diagnostic (strict hierarchy with LexSettings::refine_max_iter > 0): |A (z_one-shot - z)| of this task's
+  // rows at the last solve, in the task's physical units: the regularization bias the refinement removed.
+  double refine_shift = 0.0;
 
  protected:
   void resize(const WbcState& s) {

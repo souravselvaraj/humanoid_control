@@ -314,3 +314,143 @@ TEST(Lexicographic, RandomConstrainedProblemsMatchTheIndependentCascade) {
   EXPECT_LE(worst_eq, 1e-9);
   EXPECT_LE(worst_in, 1e-7);
 }
+
+// ---- Regularization bias (review finding 1; MATHEMATICS §11 "Regularization bias") -------------------------
+// Level 1 wants z0 = r (weight w); the hard row z0 <= delta z1 couples it to z1, a direction level 1 leaves free
+// (so it carries the regularization eps/2 z1^2). Exact lexicographic optimum: z0 = r (z1 >= r / delta is
+// feasible), and level 2 (z1 -> 0) then picks z1 = r / delta. The one-shot regularized level instead solves
+//   min w/2 (delta z1 - r)^2 + eps/2 z1^2  =>  z0 = r w delta^2 / (w delta^2 + eps),
+// a bias of r eps / (w delta^2 + eps) that the strict hierarchy then PRESERVES (level 2 cannot repair it).
+namespace {
+struct CoupledCase {
+  double w, delta;
+};
+std::vector<WeightedRows> coupledLevels(double w, double r) {
+  return {rows({{1, 0, 0}}, {r}, w), rows({{0, 1, 0}, {0, 0, 1}}, {0, 5})};
+}
+}  // namespace
+
+TEST(Lexicographic, RegularizationBiasesALevelWhenInequalitiesCoupleItToFreeDirections) {
+  const double eps = 1e-7, r = 1.0;  // eps: the WBC's operational value (WbcSettings::lex)
+  for (const CoupledCase c : {CoupledCase{1.0, 1e-3}, CoupledCase{1e-4, 1.0}, CoupledCase{1.0, 1e-2}}) {
+    MatrixXd C(2, 3);
+    C << 1, -c.delta, 0,  // z0 - delta z1 <= 0
+        0, 1, 0;          // z1 <= 2 r / delta (bounded, inactive at the optimum)
+    const VectorXd l = VectorXd::Constant(2, -qp::kInf);
+    VectorXd u(2);
+    u << 0.0, 2.0 * r / c.delta;
+    const MatrixXd E(0, 3);
+    const VectorXd e(0);
+    const double bias = r * eps / (c.w * c.delta * c.delta + eps);
+    for (int refine : {0, 50}) {
+      wbc::LexSettings ls;
+      ls.epsilon = eps;
+      ls.refine_max_iter = refine;
+      ls.refine_tol = 1e-10;  // = the level QP's stationarity tolerance (its noise floor: a tighter one cannot be met)
+      wbc::LexicographicSolver s(qp::makeDenseQpBackend("hpipm", qp::DenseQpSettings{1e-10, 200, 3}), ls);
+      VectorXd z;
+      const auto& info = s.solve(E, e, C, l, u, coupledLevels(c.w, r), z);
+      ASSERT_EQ(info.status, wbc::LexStatus::Ok);
+      EXPECT_LE(info.inequality_violation, 1e-8);
+      EXPECT_GT(info.levels[0].free_motion, 0.1 * r);  // the coupling moved the free direction
+      if (refine == 0) {
+        // The one-shot level matches the closed-form biased optimum, and level 2 keeps the bias.
+        EXPECT_NEAR(z(0), r - bias, 1e-6 * r + 1e-3 * bias) << "w " << c.w << " delta " << c.delta;
+        EXPECT_NEAR(info.levels[0].reg_stationarity, eps * (r - bias) / c.delta, 1e-3 * eps / c.delta);
+        std::printf("  [bias] w %.0e delta %.0e eps %.0e: one-shot z0 = %.9f (exact 1), bias %.3e (closed form %.3e)\n", c.w, c.delta,
+                    eps, z(0), r - z(0), bias);
+      } else {
+        // Proximal-point refinement: the exact lexicographic optimum; level 2 then takes z1 = r / delta.
+        // Accuracy: the level QP resolves the flat (eps-curvature) directions only to about tol / eps, which
+        // limits each proximal step; the bias is removed down to ~1e-6 (from up to 9e-2).
+        EXPECT_NEAR(z(0), r, std::min(1e-5 * r, 1e-2 * bias)) << "w " << c.w << " delta " << c.delta;
+        EXPECT_NEAR(z(1), r / c.delta, 1e-4 * r / c.delta);
+        EXPECT_NEAR(z(2), 5.0, 1e-8);
+        EXPECT_GE(info.levels[0].refine_iterations, 1);
+        EXPECT_LT(info.levels[0].refine_iterations, 50);  // stopped by its criterion, not the cap
+        EXPECT_NEAR(info.levels[0].refine_shift, std::sqrt(c.w) * bias, 1e-6 + 1e-3 * std::sqrt(c.w) * bias);  // = the measured bias
+        std::printf("  [bias] refined in %d proximal iterations: z0 - 1 = %.2e, regularization stationarity %.2e\n",
+                    info.levels[0].refine_iterations, z(0) - r, info.levels[0].reg_stationarity);
+      }
+    }
+  }
+}
+
+TEST(Lexicographic, RefinementCostsNothingWhenNoInequalityCouplesALevel) {
+  // Same problem with r < 0: z0 = r satisfies z0 <= delta z1 at z1 = 0, so the regularized optimum has Z^T y = 0
+  // and is exact; no refinement solve happens.
+  MatrixXd C(1, 3);
+  C << 1, -1e-3, 0;
+  const VectorXd l = VectorXd::Constant(1, -qp::kInf), u = VectorXd::Zero(1);
+  wbc::LexSettings ls;
+  ls.epsilon = 1e-7;
+  ls.refine_max_iter = 50;
+  wbc::LexicographicSolver s(qp::makeDenseQpBackend("hpipm", qp::DenseQpSettings{1e-10, 200, 3}), ls);
+  VectorXd z;
+  const auto& info = s.solve(MatrixXd(0, 3), VectorXd(0), C, l, u, coupledLevels(1.0, -1.0), z);
+  ASSERT_EQ(info.status, wbc::LexStatus::Ok);
+  EXPECT_NEAR(z(0), -1.0, 1e-8);
+  EXPECT_LE(info.levels[0].free_motion, 1e-8);
+  EXPECT_EQ(info.levels[0].refine_iterations, 0);
+  EXPECT_EQ(info.levels[1].refine_iterations, 0);
+}
+
+TEST(Lexicographic, RandomProblemsAtTheWbcEpsilonMatchTheCascadeOnlyWithRefinement) {
+  // The random cascade of RandomConstrainedProblemsMatchTheIndependentCascade, at the WBC's eps = 1e-7.
+  std::mt19937_64 rng(11);
+  std::normal_distribution<double> nd;
+  std::uniform_real_distribution<double> ud(0.05, 1.0);
+  auto randn = [&](Eigen::Index r, Eigen::Index c) {
+    MatrixXd M(r, c);
+    for (Eigen::Index i = 0; i < M.size(); ++i) M.data()[i] = nd(rng);
+    return M;
+  };
+  double worst[2] = {0.0, 0.0};
+  int iters = 0, ref_failures = 0;
+  for (int trial = 0; trial < 40; ++trial) {
+    const Eigen::Index n = 14, me = 4, mc = 10;
+    const MatrixXd E = randn(me, n);
+    const VectorXd z0 = randn(n, 1);
+    const VectorXd e = E * z0;
+    const MatrixXd C = randn(mc, n);
+    VectorXd l(mc), u(mc);
+    for (Eigen::Index i = 0; i < mc; ++i) {
+      const double cz = (C * z0)(i);
+      l(i) = i % 3 == 0 ? -qp::kInf : cz - ud(rng);
+      u(i) = i % 3 == 1 ? qp::kInf : cz + ud(rng);
+    }
+    std::vector<WeightedRows> levels;
+    for (int k = 0; k < 3; ++k) {
+      WeightedRows L;
+      L.B = randn(3, n);
+      if (k == 1) L.B.row(2) = 2.0 * L.B.row(0);
+      L.r = 5.0 * randn(3, 1);
+      levels.push_back(L);
+    }
+    bool ref_ok = true;
+    const VectorXd zr = referenceCascade(E, e, C, l, u, levels, &ref_ok);
+    if (!ref_ok) {
+      ++ref_failures;
+      continue;
+    }
+    for (int refine : {0, 1}) {
+      wbc::LexSettings ls;
+      ls.epsilon = 1e-7;
+      ls.refine_max_iter = refine ? 20 : 0;
+      ls.refine_tol = 1e-10;
+      wbc::LexicographicSolver s(qp::makeDenseQpBackend("hpipm", qp::DenseQpSettings{1e-10, 200, 3}), ls);
+      VectorXd z;
+      const auto& info = s.solve(E, e, C, l, u, levels, z);
+      ASSERT_EQ(info.status, wbc::LexStatus::Ok) << "trial " << trial;
+      for (std::size_t k = 0; k < levels.size(); ++k) {
+        const double ro = (levels[k].B * z - levels[k].r).norm(), rr = (levels[k].B * zr - levels[k].r).norm();
+        worst[refine] = std::max(worst[refine], std::abs(ro - rr) / std::max(1.0, rr));
+        if (refine) iters += info.levels[k].refine_iterations;
+      }
+    }
+  }
+  std::printf("  [random, eps 1e-7] worst |level residual - reference| (rel): one-shot %.2e, refined %.2e (%d refinement solves over "
+              "40 x 3 levels); reference did not converge on %d trials\n", worst[0], worst[1], iters, ref_failures);
+  EXPECT_EQ(ref_failures, 0);
+  EXPECT_LE(worst[1], 1e-6);
+}

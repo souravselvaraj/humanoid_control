@@ -13,6 +13,7 @@
 #include <Eigen/Core>
 #include <Eigen/QR>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,17 @@ struct LexSettings {
   // failure was numerical. Costs one extra QP on failure ticks only.
   bool classify_failures = true;
   double classify_tol = 1e-6;
+  // Proximal-point refinement of each level (MATHEMATICS §11, "Regularization bias"). The regularized level
+  // QP is biased when hard inequalities couple the level's task directions to the free directions Z: its
+  // task residual is off by up to sqrt(eps) ||Z^T y*|| (y*: an exact optimum). Each refinement re-solves the
+  // level with the regularization re-centred at the current point, eps ||Z^T (y - y_j)||^2 (same Hessian),
+  // which is the proximal-point method on the level's value function over Z: it converges to an exact
+  // optimum. Iteration stops when the regularization's share of the stationarity, eps ||Z^T (y_j+1 - y_j)||
+  // (scaled variables), is <= refine_tol, i.e. y_j+1 satisfies the UNREGULARIZED level's KKT conditions to
+  // that tolerance. A level whose inequalities do not couple to Z has Z^T y = 0 after the first solve and is
+  // never re-solved. 0 iterations: off (the one-shot regularized level).
+  int refine_max_iter = 0;
+  double refine_tol = 1e-9;
 };
 
 enum class LexStatus {
@@ -51,6 +63,14 @@ const char* toString(LexStatus s);
 struct LevelInfo {
   int rows = 0, dof_before = 0, dof_after = 0;
   double residual = 0.0;  // ||B_k z - r_k|| at this level's solution
+  // Regularization bias (LexSettings::refine_*): ||Z^T y|| after the first solve (> 0 only when inequalities
+  // couple the level to its free directions), the regularization's share of the stationarity at the returned
+  // y (eps ||Z^T (y - centre)||: 0 means the unregularized level is solved to the QP tolerance), the number of
+  // refinement solves, and ||B_k (z_first - z)||: how far the refinement moved this level's weighted residual
+  // (the measured bias of the one-shot solution when refined to convergence).
+  double free_motion = 0.0, reg_stationarity = 0.0, refine_shift = 0.0;
+  int refine_iterations = 0;
+  bool refine_failed = false;  // a refinement QP failed: the last successful iterate is returned
   bool qp_ok = true;
   int qp_status = 0;      // backend status code (HPIPM: 0 success, 1 max iterations, 2 minimum step, 3 NaN)
   int qp_iterations = 0;
@@ -86,6 +106,10 @@ class LexicographicSolver {
   explicit LexicographicSolver(std::unique_ptr<qp::DenseQpBackend> backend, LexSettings s = {});
   // One backend per level, created on first use: no re-creation when the levels differ (real-time use).
   LexicographicSolver(const std::string& backend, qp::DenseQpSettings qp, LexSettings s = {});
+  // As above with level backends from a factory (fault injection in tests: e.g. a backend that reports
+  // success with a non-finite or infeasible solution, which the caller's verification must catch).
+  using BackendFactory = std::function<std::unique_ptr<qp::DenseQpBackend>()>;
+  LexicographicSolver(BackendFactory factory, LexSettings s = {});
   ~LexicographicSolver();
   // The returned reference is valid until the next solve. After warm-up, and while the dimensions of the
   // hard set and of every level stay the same, a solve does not allocate (test_rt_allocation).
@@ -93,13 +117,14 @@ class LexicographicSolver {
                        const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels, Eigen::VectorXd& z);
   const qp::DenseQpBackend& backend() const { return *backend_; }
   LexSettings& settings() { return s_; }
+  // Rows of level k: B_k (z_first - z) of the last solve (weighted residual units; zero without refinement).
+  const Eigen::VectorXd& levelShift(std::size_t k) const;
 
  private:
   struct Level;  // per-level workspace (sizes persist across ticks)
   void classifyFirstLevelFailure(const Eigen::MatrixXd& Cn, const Eigen::VectorXd& lb, const Eigen::VectorXd& ub, LexInfo& info);
   std::unique_ptr<qp::DenseQpBackend> backend_;  // shared (first constructor) or null
-  std::string backend_name_;
-  qp::DenseQpSettings qp_settings_;
+  BackendFactory factory_;                         // per-level backends (other constructors)
   std::unique_ptr<qp::DenseQpBackend> phase1_;  // HPIPM, for failure classification
   LexSettings s_;
   Eigen::MatrixXd H1_, C1_;

@@ -152,6 +152,24 @@ TEST(SafetySupervisor, ControllerFailureStreakAndStalePolicyEscalateAfterTheirLi
   EXPECT_EQ(s.sup.status().mode, Mode::Fallback);
 }
 
+TEST(SafetySupervisor, PersistentWbcViabilityConflictEscalatesTransientOneDegrades) {
+  // Review finding 7: the WBC brakes a joint outside its viable set and reports it. A conflict that the braking
+  // resolves within the viability horizon (25 ticks) only degrades; a persistent one is a hold-type fault.
+  Rig r;
+  r.health.viability_conflicts = 1;
+  for (int i = 0; i < r.sup.settings().max_viability_conflict; ++i) {
+    r.tick();
+    EXPECT_EQ(r.sup.status().mode, Mode::Degraded) << i;
+  }
+  r.health.viability_conflicts = 0;  // resolved in time
+  r.tick();
+  EXPECT_EQ(r.sup.status().mode, Mode::Nominal);
+  r.health.viability_conflicts = 2;
+  for (int i = 0; i <= r.sup.settings().max_viability_conflict; ++i) r.tick();
+  EXPECT_EQ(r.sup.status().mode, Mode::Fallback);
+  EXPECT_TRUE(r.sup.status().latched & safety::kViabilityConflict);
+}
+
 TEST(SafetySupervisor, TotalTorqueAndTorqueRateAreLimited) {
   Rig r;
   r.tick();

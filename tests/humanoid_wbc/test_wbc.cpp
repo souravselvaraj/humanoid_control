@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <numeric>
 
 using namespace hc;
@@ -29,8 +30,8 @@ const model::RobotModel& robot() {
 
 // Standing controller: both soles as 6D contacts; CoM (level 1), base orientation (level 2), posture and
 // regularization (level 4). Gains: CoM omega_n = 10 rad/s, critically damped.
-std::unique_ptr<wbc::WholeBodyController> makeStanding(wbc::WbcMode mode, const std::string& backend = "hpipm") {
-  wbc::WbcSettings s;
+std::unique_ptr<wbc::WholeBodyController> makeStanding(wbc::WbcMode mode, const std::string& backend = "hpipm",
+                                                       wbc::WbcSettings s = {}) {
   s.mode = mode;
   s.backend = backend;
   auto w = std::make_unique<wbc::WholeBodyController>(robot(), s);
@@ -239,4 +240,86 @@ TEST(Wbc, HpipmAndProxqpBackendsAgreeOnTheStandingProblem) {
   }
   std::printf("  [backends] |tau_hpipm - tau_proxqp|_inf %.2e N m\n", (tau[0] - tau[1]).lpNorm<Eigen::Infinity>());
   EXPECT_LE((tau[0] - tau[1]).lpNorm<Eigen::Infinity>(), 1e-4);
+}
+
+// ---- Certification of the WBC output (review finding 7) -----------------------------------------------------
+namespace {
+// A level-QP backend that reports success but returns a corrupted solution: NaN, or the true solution
+// displaced far outside the hard inequalities. The WBC's independent verification must refuse both.
+class LyingBackend final : public qp::DenseQpBackend {
+ public:
+  enum class Kind { NaN, Displaced };
+  explicit LyingBackend(Kind k) : kind_(k) {}
+  qp::DenseQpInfo solve(const Eigen::MatrixXd& H, const Eigen::VectorXd& g, const Eigen::MatrixXd& C, const Eigen::VectorXd& l,
+                        const Eigen::VectorXd& u, Eigen::VectorXd& y) override {
+    qp::DenseQpInfo i = inner_.solve(H, g, C, l, u, y);
+    if (kind_ == Kind::NaN) y(0) = std::numeric_limits<double>::quiet_NaN();
+    else y.array() += 10.0;
+    i.ok = true;
+    i.status = 0;
+    return i;
+  }
+  const char* name() const override { return "lying"; }
+
+ private:
+  Kind kind_;
+  qp::HpipmDenseBackend inner_;
+};
+}  // namespace
+
+TEST(Wbc, ABackendReportingSuccessWithANonFiniteOrInfeasiblePointIsNotCertified) {
+  const VectorXd q = standingQ(), v = VectorXd::Zero(29);
+  for (auto kind : {LyingBackend::Kind::NaN, LyingBackend::Kind::Displaced}) {
+    for (auto mode : {wbc::WbcMode::Weighted, wbc::WbcMode::Hierarchical}) {
+      wbc::WbcSettings s;
+      s.backend_factory = [kind] { return std::make_unique<LyingBackend>(kind); };
+      auto w = makeStanding(mode, "hpipm", s);
+      setReferencesToCurrent(*w, q);
+      const auto& out = w->solve(q, v, 0.0);
+      EXPECT_EQ(out.status, wbc::LexStatus::Ok);  // the solver believed its backend
+      EXPECT_FALSE(out.ok);                       // the verification did not
+      if (kind == LyingBackend::Kind::NaN) {
+        EXPECT_FALSE(out.finite);
+        EXPECT_STREQ(out.reason, "non-finite output");
+      } else {
+        EXPECT_TRUE(out.finite);
+        // z = zbar + N y keeps the equalities exactly; the displaced y violates an inequality group.
+        const std::string r = out.reason;
+        EXPECT_TRUE(r == "cone violation" || r == "torque limit" || r == "joint viability") << r;
+      }
+      std::printf("  [certify] %s backend, %s: ok %d, reason \"%s\"\n", kind == LyingBackend::Kind::NaN ? "NaN" : "displaced",
+                  mode == wbc::WbcMode::Weighted ? "weighted" : "hierarchical", out.ok, out.reason);
+    }
+  }
+}
+
+TEST(Wbc, AJointOutsideItsViableSetBrakesAndIsReported) {
+  // Left knee 1 mrad below its upper limit, moving toward it at 2 rad/s, with a 50 rad/s^2 acceleration
+  // capability: stopping before the limit needs 2 (q_max - q - v h) / h^2 = -81 rad/s^2 < -50: no acceleration
+  // within the capability is viable. The joint must not accelerate toward the limit (a <= 0), must stay within
+  // its capability (a >= -50), the tick must still be certified, and the conflict reported.
+  wbc::WbcSettings s;
+  s.max_joint_acceleration = 50.0;
+  for (auto mode : {wbc::WbcMode::Weighted, wbc::WbcMode::Hierarchical}) {
+    auto w = makeStanding(mode, "hpipm", s);
+    VectorXd q = standingQ(), v = VectorXd::Zero(29);
+    setReferencesToCurrent(*w, q);
+    int knee = -1;
+    for (int j = 0; j < 23; ++j)
+      if (robot().jointNames()[static_cast<std::size_t>(j)] == "left_knee_joint") knee = j;
+    ASSERT_GE(knee, 0);
+    q(7 + knee) = robot().limits().q_max(knee) - 1e-3;
+    v(6 + knee) = 2.0;
+    // Ask the posture task to drive the knee further toward the limit (the conflict must win over it).
+    w->taskAs<wbc::PostureTask>("posture").q_ref(knee) = robot().limits().q_max(knee) + 0.5;
+    const auto& out = w->solve(q, v, 0.0);
+    ASSERT_TRUE(out.ok) << out.reason;
+    EXPECT_EQ(out.viability_conflicts, 1);
+    EXPECT_EQ(out.viability_conflict_joint, knee);
+    EXPECT_LE(out.a(6 + knee), 1e-9);
+    EXPECT_GE(out.a(6 + knee), -50.0 - 1e-6);
+    EXPECT_LE(out.viability_violation, 1e-6);
+    std::printf("  [viability %s] knee acceleration %.2f rad/s^2 (braking side of [-50, 0])\n",
+                mode == wbc::WbcMode::Weighted ? "weighted" : "hierarchical", out.a(6 + knee));
+  }
 }

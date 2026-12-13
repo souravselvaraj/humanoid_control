@@ -17,6 +17,7 @@ inline safety::SafetySettings safetySettings(const common::Config& c) {
   s.max_observation_age = c.getDouble("safety.max_observation_age", s.max_observation_age);
   s.max_controller_failures = c.getInt("safety.max_controller_failures", s.max_controller_failures);
   s.max_stale_policy = c.getInt("safety.max_stale_policy", s.max_stale_policy);
+  s.max_viability_conflict = c.getInt("safety.max_viability_conflict", s.max_viability_conflict);
   s.max_torque_rate = c.getDouble("safety.max_torque_rate", s.max_torque_rate);
   s.kp_hold = c.getDouble("safety.kp_hold", s.kp_hold);
   s.kd_hold = c.getDouble("safety.kd_hold", s.kd_hold);

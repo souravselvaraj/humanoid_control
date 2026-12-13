@@ -438,7 +438,17 @@ Inactive contacts have no λ_i, so their wrench is zero by construction.
    - position: 2(q_min − q − v Δ_q)/Δ_q² ≤ a ≤ 2(q_max − q − v Δ_q)/Δ_q²;
    - acceleration capability: |a| ≤ a_max.
 
-   If the position bound contradicts the velocity bound (a state already outside the viable set), the velocity bound wins. This is reported in the diagnostics, not dropped silently.
+   **Outside the viable set** (the position bound contradicts the velocity/capability interval [lo, hi]), no acceleration within the capability stops the joint before its limit within Δ_q. The velocity and capability bounds stay hard, and the joint may not accelerate toward the violated limit: a ∈ [lo, min(hi, 0)] for the upper limit and [max(lo, 0), hi] for the lower one, clipped to [lo, hi]. *Justification:* the overshoot beyond the limit is monotone in the acceleration toward it, so any such acceleration increases it, while every braking acceleration within the capability reduces it. If |v| exceeds v_max by more than a_max Δ (the velocity interval itself is empty), the joint brakes at full capability. Each such joint is counted (`viability_conflicts`) and reported to the safety supervisor, which escalates after `max_viability_conflict` consecutive ticks (25 = Δ_q/Δ, the horizon within which effective braking restores viability; D-039). *(Before D-039 the whole velocity interval was kept, which allowed accelerating toward the limit.)*
+
+**Certification** (every tick, `WholeBodyController::verify`, physical units, independent of the solver's report). ok requires all of:
+- finite a, τ and wrenches;
+- the dynamics residual;
+- the contact acceleration residual;
+- the cone rows;
+- |τ| ≤ τ_max;
+- the joint-viability acceleration bounds actually imposed this tick.
+
+Every comparison is written as "not within tolerance", so a NaN fails it. *(Before D-039 a NaN output passed: x > tol is false for NaN, and max(0, NaN) = 0; reproduced with a backend that reports success with NaN.)*
 
 ### Tasks
 Each task j is a linear residual r_j(z) = A_j z − b_j with a weight W_j ⪰ 0 (scalar, diagonal or full). Tasks never touch the QP backend.
@@ -459,16 +469,18 @@ If ‖E z̄ − e‖ exceeds the consistency tolerance, the contact and dynamics
 ### Strict hierarchy (lexicographic weighted least squares)
 Levels 1..p. For level k, with z = z̄_{k−1} + N_{k−1} y:
 
-  minimize over y:  Σ_{j ∈ level k} ‖W_j^{1/2} (A_j (z̄_{k−1} + N_{k−1} y) − b_j)‖² + ε ‖y‖²
-  subject to       (C N_{k−1}) y ≤ d − C z̄_{k−1}.
+  minimize over y:  ½ Σ_{j ∈ level k} ‖W_j^{1/2} (A_j (z̄_{k−1} + N_{k−1} y) − b_j)‖² + ½ ε ‖Zᵀ y‖²
+  subject to       (C N_{k−1}) y ≤ d − C z̄_{k−1},
+
+with X = B_k N_{k−1} and Z an orthonormal basis of null(X): only the directions this level does not determine are regularized.
 
 **Preservation.** Let y* be the solution. Then z̄_k = z̄_{k−1} + N_{k−1} y* and B_k = [W_j^{1/2} A_j]_{j ∈ k} N_{k−1}, and N_k = N_{k−1} null(B_k), computed by rank-revealing QR.
-- Every later level searches only z̄_k + N_k y′. On that set B_k y is constant, so each higher-priority task's weighted residual vector is exactly preserved.
-- This is exact lexicographic optimality for convex problems with W ≻ 0. The minimizer set of a strictly convex least-squares objective over a convex feasible set has a unique image W^{1/2} A z, so the constraint W^{1/2} A z = W^{1/2} A z* describes the whole optimal set.
+- Every later level searches only z̄_k + N_k y′. On that set B_k y is constant, so each higher-priority task's weighted residual vector is exactly preserved: **preservation of the achieved value is exact.**
+- **Optimality of the achieved value is exact only for an exact level optimum y*.** The minimizer set of a strictly convex least-squares objective over a convex feasible set has a unique image W^{1/2} A z, so the constraint W^{1/2} A z = W^{1/2} A z* describes the whole optimal set. The regularized level optimum y_ε is such a y* only when no active inequality couples range(Xᵀ) to Z (then Zᵀ y_ε = 0). Otherwise y_ε is biased, and the hierarchy preserves the biased value: a lower level cannot repair it. See "Regularization bias" below. *(Correction, review of 94a2b95: this section previously claimed exact lexicographic optimality without that condition, and an O(ε) bias; the bias in the task residual is O(√ε).)*
 - **Rank deficiency:** rank(B_k) < rows. Only the independent directions are removed, so redundant or rank-deficient tasks need no special case.
 - **Infeasible lower levels:** a task that cannot be met simply keeps a residual. Higher levels are unaffected.
 - **Inequalities:** they stay in every level's QP, so lower levels can never buy their objective with a hard-constraint violation.
-- **Regularization:** see "Regularization actually used" below. The value *achieved* at each level is what is preserved, so ε can only make a level suboptimal by O(ε), never break preservation. A final regularization task (torque, posture) makes the final z unique.
+- **Regularization:** see "Regularization bias" below. The value *achieved* at each level is what is preserved, so ε never breaks preservation; it can make a level's achieved value suboptimal. A final regularization task (torque, posture) makes the final z unique.
 
 **Weighted mode.** The same computation with every task in one level (p = 1).
 
@@ -485,7 +497,20 @@ Levels 1..p. For level k, with z = z̄_{k−1} + N_{k−1} y:
 2. *Planned, not implemented (D-030):* retry once with contact acceleration consistency demoted to the highest-priority *task* level, wrench and torque constraints still hard, labelled degraded.
 3. *Implemented now:* the last valid torque is reused for at most 5 ticks (10 ms), then a joint PD hold takes over. Both are counted in the telemetry. The safety layer's bounded fallback (§ safety) will replace this.
 
-**Regularization actually used** (D-030): ε ‖Zᵀ y‖² on the directions the level leaves free (Z = null(X)), ε = 1e-7 in scaled variables. When hard inequalities couple a task to free directions, a level's own optimum is biased by O(ε). Preservation of the achieved rows is exact.
+**Regularization bias** (D-030; quantified and corrected in D-039). The level QP uses ½ε‖Zᵀy‖² on the directions the level leaves free, ε = 1e-7 in the scaled variables (smaller values stall HPIPM next to active friction rows, D-030). Let f(y) = ½‖Xy + r‖², F the level's feasible set, y* an exact minimizer of f over F, and y_ε the regularized minimizer.
+- *Cost gap.* y* is feasible for the regularized problem, so f(y_ε) + ½ε‖Zᵀy_ε‖² ≤ f(y*) + ½ε‖Zᵀy*‖², hence f(y_ε) − f* ≤ ½ε‖Zᵀy*‖²: O(ε).
+- *Task-residual bias.* By first-order optimality of y* over the convex F, f(y_ε) − f* ≥ ½‖X(y_ε − y*)‖². Together: **‖X(y_ε − y*)‖ ≤ √ε ‖Zᵀy*‖**, i.e. O(√ε), scaled by how far an active inequality forces the free directions. It is not uniformly small: for the hard row z₀ ≤ δ z₁ (z₁ free) and the task z₀ = r with weight w, y_ε gives z₀ = r wδ²/(wδ² + ε), a bias r ε/(wδ² + ε): 9 % at w = 1, δ = 1e-3, ε = 1e-7 (test `RegularizationBiasesALevelWhen…`).
+- *No bias without coupling.* If no active inequality couples range(Xᵀ) and Z, then Zᵀy_ε = 0 and y_ε = y*. The measured indicator is ‖Zᵀy_ε‖ (`LevelInfo::free_motion`); the regularization's share of the level's stationarity is ε‖Zᵀy_ε‖ (`reg_stationarity`).
+- *Weighted mode.* Z = null of all stacked tasks. With the G1 task set (posture and torque regularization tasks included) Z is empty, so the weighted WBC carries **no** regularization and no bias (measured: 0 coupled ticks in every demo).
+
+**Correction: proximal-point refinement** (`LexSettings::refine_max_iter`, `refine_tol`). Re-solve the level with the regularization re-centred at the current iterate:
+
+  y_{j+1} = argmin_{y ∈ F} f(y) + ½ε‖Zᵀ(y − y_j)‖²  (same Hessian; g_j = Xᵀr − εZZᵀy_j).
+
+Write y = (u, w) with w = Zᵀy; f depends on u only. With the value function φ(w) = min_u { f(u) : (u, w) ∈ F } (convex, because F is convex and f is convex), the iteration is exactly w_{j+1} = prox_{φ/ε}(w_j): the proximal-point method on φ (Rockafellar 1976). It converges to a minimizer of φ, whose min equals f*, so X y_j → X y* and the level becomes exact. For a polyhedral F and quadratic f, φ is piecewise linear-quadratic and the convergence is linear (Luque 1984); in the example above each step contracts the bias by ε/(wδ² + ε).
+- *Stopping.* y_{j+1} satisfies the **unregularized** level's KKT conditions except for the stationarity term ε‖Zᵀ(y_{j+1} − y_j)‖. Iterate until that is ≤ refine_tol (default: the level QP's own tolerance).
+- *Noise floor.* The level QP resolves the ε-curvature directions only to about tol/ε. Below that the steps stop contracting and merely random-walk the free directions, so a step that does not halve the stationarity term ends the iteration. Measured: the 9 % bias is removed to ≤ 5e-6 in 3–6 steps; random problems at ε = 1e-7 go from 1.1e-4 to 3.5e-7 relative error (test).
+- *Default: off for the G1* (`wbc.refine_max_iter = 0`). Measured on the hierarchical demos (D-039): the one-shot bias is ≤ 6.5e-3 m/s² on the CoM acceleration, ≤ 1.2e-2 rad/s² on the pelvis orientation and ≤ 0.4 N on the unload wrench. That is negligible against the tracking errors, and capping at 2 refinements costs up to +90 % WBC P99. It is available for experiments where exact lexicographic optimality matters.
 
 ## 12. State estimation: contact-aided linear Kalman filter (`humanoid_estimation`, M5)
 **Sensors** (G1: no foot force sensors, D-030):

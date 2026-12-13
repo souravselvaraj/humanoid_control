@@ -15,6 +15,7 @@
 
 #include <Eigen/Core>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -44,16 +45,21 @@ struct WbcSettings {
   // Level-QP regularization epsilon on the directions a level leaves free, in the SCALED variables (task
   // Hessians are O(1) there). Measured on the G1 (BENCHMARKS "M4"): eps <= 1e-8 makes HPIPM stall on
   // single-support problems with active friction rows (flat directions next to active inequalities);
-  // 1e-7 is reliable. When inequalities couple a level's task to its free directions, the level optimum
-  // is biased by O(eps): measured 4e-4 m/s^2 on a CoP-limited 2 m/s^2 CoM acceleration at 1e-7 (4e-3 at
-  // 1e-6). Preservation of every level's ACHIEVED rows is exact regardless of eps.
+  // 1e-7 is reliable. When active inequalities couple a level's task to its free directions, the one-shot
+  // level optimum is biased: task residual off by up to sqrt(eps) |Z^T y*| (MATHEMATICS §11 "Regularization
+  // bias", D-039); measured on the G1 hierarchical demos <= 6.5e-3 m/s^2 CoM acceleration. Weighted mode has
+  // no free directions with the G1 task set (no bias). lex.refine_max_iter > 0 removes the bias
+  // (proximal-point refinement). Preservation of every level's ACHIEVED rows is exact regardless of eps.
   LexSettings lex = LexSettings{1e-9, 1e-7, 1e-8, 1e-7};
   qp::DenseQpSettings qp;          // level-QP backend tolerance and iteration cap
+  // Level-QP backends from a factory instead of `backend` (fault injection in tests).
+  std::function<std::unique_ptr<qp::DenseQpBackend>()> backend_factory;
   // Verification tolerances (physical units, MATHEMATICS §11).
   double tol_dynamics = 1e-6;      // relative to max(1, |b|_inf) [N, N m]
   double tol_contact = 1e-6;       // [m/s^2, rad/s^2] relative to max(1, |rhs|_inf)
   double tol_cone = 1e-6;          // relative to m g
   double tol_torque = 1e-6;        // relative to the effort limit
+  double tol_viability = 1e-6;     // joint acceleration bounds [rad/s^2], relative to max(1, |bound|)
 };
 
 struct WbcOutput {
@@ -63,9 +69,16 @@ struct WbcOutput {
   const char* reason = "";       // why not ok (static string: no allocation)
   Eigen::VectorXd a, tau;
   std::vector<Eigen::Matrix<double, 6, 1>> wrench;  // per contact [f; tau] world axes (zero if inactive; point: tau = 0)
-  // Independent verification at the returned z (physical units).
+  // Independent verification at the returned z (physical units): every original hard row (dynamics, contact
+  // acceleration, wrench cones, torque limits, joint viability) and finiteness. ok requires all of them.
+  bool finite = true;            // a, tau and the wrenches are finite
   double dynamics_residual = 0.0, contact_residual = 0.0, cone_violation = 0.0, torque_violation = 0.0;
-  int viability_conflicts = 0;   // joints whose position bound contradicted the velocity bound (velocity won)
+  double viability_violation = 0.0;  // max over joints of the acceleration-bound violation, relative to max(1, |bound|)
+  // Joints outside their viable set this tick: the position bound contradicted the velocity/acceleration
+  // bounds. Their acceleration is restricted to the braking side of the velocity interval (no acceleration
+  // toward the violated limit; MATHEMATICS §11) and the count is reported to the safety supervisor.
+  int viability_conflicts = 0;
+  int viability_conflict_joint = -1;  // the first such joint (model order), -1 if none
   std::vector<double> level_residual;  // ||W^{1/2}(A z - b)|| per level
   LexInfo lex;
   // On a first-level failure classified as infeasible (lex.hard_set_infeasible): the hard-constraint group
@@ -94,6 +107,7 @@ class WholeBodyController {
 
   Task& addTask(std::unique_ptr<Task> task);
   Task& task(const std::string& name);
+  const std::vector<std::unique_ptr<Task>>& tasks() const { return tasks_; }
   template <class T> T& taskAs(const std::string& name) { return dynamic_cast<T&>(task(name)); }
 
   // One control tick at state (q, v) (Pinocchio coordinates) and controller time t.
@@ -133,6 +147,7 @@ class WholeBodyController {
   std::vector<std::vector<Task*>> level_tasks_;
   Eigen::MatrixXd Es_, Cs_;
   Eigen::VectorXd dyn_, cres_, cone_buf_, lres_, zero_nv_;
+  int viability_row_ = 0;  // first viability row of C_ (bounds l_, u_ there are in rad/s^2)
 };
 
 }  // namespace hc::wbc

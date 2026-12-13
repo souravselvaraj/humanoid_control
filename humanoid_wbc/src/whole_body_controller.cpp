@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
@@ -24,10 +25,14 @@ double usSince(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
 }
 constexpr double kGravity = 9.81;
+LexicographicSolver::BackendFactory backendFactory(const WbcSettings& s) {
+  if (s.backend_factory) return s.backend_factory;
+  return [name = s.backend, qp = s.qp] { return qp::makeDenseQpBackend(name, qp); };
+}
 }  // namespace
 
 WholeBodyController::WholeBodyController(const model::RobotModel& robot, WbcSettings settings)
-    : robot_(robot), s_(settings), data_(robot.model()), solver_(settings.backend, settings.qp, settings.lex) {
+    : robot_(robot), s_(settings), data_(robot.model()), solver_(backendFactory(settings), settings.lex) {
   const auto& m = robot_.model();
   state_.model = &m;
   state_.data = &data_;
@@ -103,8 +108,10 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   out.ok = out.degraded = false;
   out.status = LexStatus::Ok;
   out.reason = "";
-  out.dynamics_residual = out.contact_residual = out.cone_violation = out.torque_violation = 0.0;
+  out.dynamics_residual = out.contact_residual = out.cone_violation = out.torque_violation = out.viability_violation = 0.0;
+  out.finite = true;
   out.viability_conflicts = 0;
+  out.viability_conflict_joint = -1;
   out.infeasible_group = nullptr;
   out.infeasible_index = -1;
   out.level_residual.clear();
@@ -200,16 +207,32 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     u_(row) = effort(j);
   }
   const auto& L = robot_.limits();
+  viability_row_ = row;
   for (int j = 0; j < nj; ++j, ++row) {  // joint viability on a_j (MATHEMATICS §11, simplified Del Prete)
     const double qj = q(7 + j), vj = v(6 + j), dt = s_.period, h = s_.viability_horizon, amax = s_.max_joint_acceleration;
     double lo = std::max((-L.v_max(j) - vj) / dt, -amax), hi = std::min((L.v_max(j) - vj) / dt, amax);
+    bool conflict = false;
+    if (lo > hi) {  // |v| beyond v_max by more than amax dt: brake at full capability
+      lo = hi = vj > 0.0 ? -amax : amax;
+      conflict = true;
+    }
     const double plo = 2.0 * (L.q_min(j) - qj - vj * h) / (h * h), phi = 2.0 * (L.q_max(j) - qj - vj * h) / (h * h);
     const double nlo = std::max(lo, plo), nhi = std::min(hi, phi);
-    if (nlo <= nhi) {
+    if (!conflict && nlo <= nhi) {
       lo = nlo;
       hi = nhi;
-    } else {
-      ++out.viability_conflicts;  // position bound contradicts the velocity bound: keep the velocity bound
+    } else if (!conflict) {
+      // Outside the viable set: no acceleration within the velocity/capability bounds stops the joint before
+      // the limit within the horizon. The velocity and capability bounds stay hard; the joint may not
+      // accelerate toward the violated limit (every such acceleration increases the overshoot), any braking
+      // acceleration is allowed. Reported (WbcOutput::viability_conflicts -> safety supervisor).
+      conflict = true;
+      if (phi < lo) hi = std::max(lo, std::min(hi, 0.0));       // upper limit: a <= 0
+      else if (plo > hi) lo = std::min(hi, std::max(lo, 0.0));  // lower limit: a >= 0
+    }
+    if (conflict) {
+      if (out.viability_conflicts == 0) out.viability_conflict_joint = j;
+      ++out.viability_conflicts;
     }
     C_(row, 6 + j) = 1.0;
     l_(row) = lo;
@@ -293,6 +316,20 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     lres_ -= W.r;
     out.level_residual.push_back(lres_.norm());
   }
+  // Regularization bias removed by the refinement, per task in physical units (rows of B are sqrt(w) A D,
+  // so a row's shift divided by sqrt(w) is the change of A z).
+  for (std::size_t li = 0; li < level_ids_.size(); ++li) {
+    const Eigen::VectorXd& shift = solver_.levelShift(li);
+    int r = 0;
+    for (Task* tk : level_tasks_[li]) {
+      double s2 = 0.0;
+      for (int k = 0; k < tk->dim(); ++k, ++r) {
+        const double w = tk->weight(k);
+        if (w > 0.0 && r < shift.size()) s2 += shift(r) * shift(r) / w;
+      }
+      tk->refine_shift = std::sqrt(s2);
+    }
+  }
   verify(out);
   out.total_us = usSince(t0);
   return out;
@@ -316,25 +353,46 @@ void WholeBodyController::verify(WbcOutput& out) {
     dyn.noalias() -= J_[i].topRows(dim).transpose() * out.wrench[i].head(dim);
     cres_.noalias() = J_[i].topRows(dim) * out.a;
     cres_ -= rhs_[i].head(dim);
-    contact = std::max(contact, cres_.lpNorm<Eigen::Infinity>() / std::max(1.0, rhs_[i].head(dim).lpNorm<Eigen::Infinity>()));
+    // (Eigen's max-reductions do not reliably propagate NaN: non-finite residuals are flagged explicitly.)
+    const double ci = cres_.allFinite() ? cres_.lpNorm<Eigen::Infinity>() / std::max(1.0, rhs_[i].head(dim).lpNorm<Eigen::Infinity>())
+                                        : std::numeric_limits<double>::quiet_NaN();
+    contact = std::isnan(ci) || std::isnan(contact) ? std::numeric_limits<double>::quiet_NaN() : std::max(contact, ci);
     const Eigen::Matrix3d RT = data_.oMf[contacts_[i].frame].rotation().transpose();
     Eigen::Matrix<double, 6, 1> wl = Eigen::Matrix<double, 6, 1>::Zero();
     wl.head<3>() = RT * out.wrench[i].head<3>();
     if (dim == 6) wl.tail<3>() = RT * out.wrench[i].tail<3>();
     cone_buf_.noalias() = contacts_[i].cone * wl.head(dim);
-    cone = std::max(cone, cone_buf_.maxCoeff() / mg);
+    const double vi = cone_buf_.allFinite() ? cone_buf_.maxCoeff() / mg : std::numeric_limits<double>::quiet_NaN();
+    cone = std::isnan(vi) || std::isnan(cone) ? std::numeric_limits<double>::quiet_NaN() : std::max(cone, vi);
   }
-  out.dynamics_residual = dyn.lpNorm<Eigen::Infinity>() / std::max(1.0, data_.nle.lpNorm<Eigen::Infinity>());
+  out.dynamics_residual = dyn.allFinite() ? dyn.lpNorm<Eigen::Infinity>() / std::max(1.0, data_.nle.lpNorm<Eigen::Infinity>())
+                                          : std::numeric_limits<double>::quiet_NaN();
   out.contact_residual = contact;
-  out.cone_violation = std::max(0.0, cone);
-  out.torque_violation = std::max(0.0, ((out.tau.cwiseAbs() - robot_.limits().effort).cwiseQuotient(robot_.limits().effort)).maxCoeff());
+  out.cone_violation = cone;  // may be negative (strictly inside); NaN propagates (no std::max(0, NaN) = 0)
+  out.torque_violation = out.tau.allFinite()
+                             ? ((out.tau.cwiseAbs() - robot_.limits().effort).cwiseQuotient(robot_.limits().effort)).maxCoeff()
+                             : std::numeric_limits<double>::quiet_NaN();
+  double viab = 0.0;
+  for (int j = 0; j < nj; ++j) {
+    const double a = out.a(6 + j), lo = l_(viability_row_ + j), hi = u_(viability_row_ + j);
+    const double vj = std::max(lo - a, a - hi) / std::max({1.0, std::abs(lo), std::abs(hi)});
+    viab = std::isnan(vj) ? vj : std::max(viab, vj);
+  }
+  out.viability_violation = viab;
+  out.finite = out.a.allFinite() && out.tau.allFinite();
+  for (std::size_t i = 0; i < contacts_.size(); ++i) out.finite = out.finite && out.wrench[i].allFinite();
   const bool solved = out.status == LexStatus::Ok || out.status == LexStatus::LaterLevelQpFailure;
   out.degraded = out.status == LexStatus::LaterLevelQpFailure;
+  // NaN-safe: every test is "not within tolerance", so a NaN residual fails it.
   if (!solved) out.reason = toString(out.status);
-  else if (out.dynamics_residual > s_.tol_dynamics) out.reason = "dynamics residual";
-  else if (out.contact_residual > s_.tol_contact) out.reason = "contact residual";
-  else if (out.cone_violation > s_.tol_cone) out.reason = "cone violation";
-  else if (out.torque_violation > s_.tol_torque) out.reason = "torque limit";
+  else if (!out.finite) out.reason = "non-finite output";
+  else if (!(out.dynamics_residual <= s_.tol_dynamics)) out.reason = "dynamics residual";
+  else if (!(out.contact_residual <= s_.tol_contact)) out.reason = "contact residual";
+  else if (!(out.cone_violation <= s_.tol_cone)) out.reason = "cone violation";
+  else if (!(out.torque_violation <= s_.tol_torque)) out.reason = "torque limit";
+  else if (!(out.viability_violation <= s_.tol_viability)) out.reason = "joint viability";
+  out.cone_violation = std::max(0.0, out.cone_violation);  // reported as a violation (>= 0) once checked
+  out.torque_violation = std::max(0.0, out.torque_violation);
   out.ok = solved && out.reason[0] == '\0';
   (void)nv;
 }

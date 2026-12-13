@@ -40,6 +40,7 @@ enum Fault : std::uint32_t {
   kControllerFailure = 1u << 8,  // the controller reported consecutive failures beyond max_controller_failures
   kPolicyStale = 1u << 9,        // the controller reported a stale policy
   kCommandInvalid = 1u << 10,    // NaN/Inf in the motor command
+  kViabilityConflict = 1u << 11, // the WBC reported joints outside their viable set for longer than max_viability_conflict
 };
 
 struct SafetySettings {
@@ -51,6 +52,9 @@ struct SafetySettings {
   int max_controller_failures = 5;       // consecutive controller failures (10 ms; the controllers' torque-reuse
                                          // bound) -> Fallback/Damping
   int max_stale_policy = 50;             // consecutive stale-policy ticks (100 ms) -> Fallback/Damping
+  int max_viability_conflict = 25;       // consecutive ticks with a WBC viability conflict -> Fallback/Damping. The WBC
+                                         // brakes such a joint (MATHEMATICS §11); 25 ticks = its viability horizon
+                                         // (0.05 s), within which braking that works has restored viability.
   double max_torque_rate = 5.0e4;        // |d tau_ff / dt| [N m/s] (rate-limited, Degraded). Not a hardware value:
                                          // 2x the largest measured in nominal MPC walking (2.5e4, touchdowns; D-035)
   double kp_hold = 300.0, kd_hold = 5.0; // Fallback joint hold (the WBC demos' fallback gains)
@@ -62,6 +66,7 @@ struct ControllerHealth {
   bool ok = true;                        // the controller produced a valid command this tick
   bool policy_stale = false;             // the controller ran on a stale policy this tick
   bool double_support = true;            // both feet in the controller's contact set
+  int viability_conflicts = 0;           // joints the WBC found outside their viable set this tick (Degraded while > 0)
 };
 
 struct SafetyStatus {
@@ -69,7 +74,7 @@ struct SafetyStatus {
   std::uint32_t faults = 0;              // this tick
   std::uint32_t latched = 0;             // the faults that caused the current Fallback/Damping
   long degraded_ticks = 0, fallback_ticks = 0, damping_ticks = 0, clamped_ticks = 0;
-  int controller_failures = 0, stale_policy = 0;  // consecutive
+  int controller_failures = 0, stale_policy = 0, viability_conflict = 0;  // consecutive
   double tilt = 0.0;
   double transition_time = -1.0;         // time of the last mode escalation [s]
 };

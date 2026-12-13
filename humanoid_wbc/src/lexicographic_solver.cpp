@@ -55,6 +55,7 @@ int nullSpaceAndParticular(const Eigen::MatrixXd& M, const Eigen::VectorXd& b, d
 struct LexicographicSolver::Level {
   Eigen::MatrixXd X, H, Cn, Nnew, Nout;  // Nout = N_in Nnew: the basis after this level (preservation)
   Eigen::VectorXd g, lb, ub, y, Cz, res;
+  Eigen::VectorXd y0, yr, gr, zc, zn, tmp, dy, shift;  // proximal-point refinement
   NullSpaceWork ns;
   std::unique_ptr<qp::DenseQpBackend> backend;
 };
@@ -63,10 +64,15 @@ LexicographicSolver::LexicographicSolver(std::unique_ptr<qp::DenseQpBackend> bac
     : backend_(std::move(backend)), phase1_(qp::makeDenseQpBackend("hpipm", qp::DenseQpSettings{1e-9, 100, 3})), s_(s) {}
 
 LexicographicSolver::LexicographicSolver(const std::string& backend, qp::DenseQpSettings qp, LexSettings s)
-    : backend_(qp::makeDenseQpBackend(backend, qp)), backend_name_(backend), qp_settings_(qp),
-      phase1_(qp::makeDenseQpBackend("hpipm", qp::DenseQpSettings{1e-9, 100, 3})), s_(s) {}
+    : LexicographicSolver(BackendFactory([backend, qp] { return qp::makeDenseQpBackend(backend, qp); }), s) {}
+
+LexicographicSolver::LexicographicSolver(BackendFactory factory, LexSettings s)
+    : backend_(factory()), factory_(std::move(factory)), phase1_(qp::makeDenseQpBackend("hpipm", qp::DenseQpSettings{1e-9, 100, 3})),
+      s_(s) {}
 
 LexicographicSolver::~LexicographicSolver() = default;
+
+const Eigen::VectorXd& LexicographicSolver::levelShift(std::size_t k) const { return lv_.at(k)->shift; }
 
 // Phase 1 on the first level's reduced inequalities (Cn_ y in [lb_, ub_], y = 0 at zbar): variables (y, t),
 // rows normalized by ||Cn_i|| so that t is a distance in the scaled variables. A tiny proximal term makes
@@ -148,12 +154,13 @@ const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen:
   // ---- levels -------------------------------------------------------------------------------------------
   while (lv_.size() < levels.size()) {  // grows once (allocation only then)
     lv_.push_back(std::make_unique<Level>());
-    if (!backend_name_.empty()) lv_.back()->backend = qp::makeDenseQpBackend(backend_name_, qp_settings_);
+    if (factory_) lv_.back()->backend = factory_();
   }
   const Eigen::MatrixXd* N = &N0_;
   for (std::size_t k = 0; k < levels.size(); ++k) {
     const WeightedRows& L = levels[k];
     Level& W = *lv_[k];
+    W.shift.setZero(L.B.rows());
     LevelInfo li;
     li.rows = static_cast<int>(L.B.rows());
     li.dof_before = static_cast<int>(N->cols());
@@ -168,10 +175,12 @@ const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen:
       continue;
     }
     W.X.noalias() = L.B * (*N);  // rows x k
-    // Regularize only the directions this level does not determine (Z = null(X)): the level's objective
-    // is optimized exactly on range(X^T) (no bias on achievable tasks), while H stays positive definite
-    // so the solver is not left with flat directions next to active inequalities. Z is also the
-    // preservation basis used below.
+    // Regularize only the directions this level does not determine (Z = null(X)), so that H stays positive
+    // definite and the solver is not left with flat directions next to active inequalities; Z is also the
+    // preservation basis used below. Without active inequalities that couple range(X^T) to Z the optimum
+    // has Z^T y = 0 and the regularization does not bias the level. With such coupling the one-shot level
+    // optimum is biased (MATHEMATICS §11, "Regularization bias"); the proximal-point refinement below
+    // removes the bias to the QP tolerance.
     nullSpaceAndParticular(W.X, nullptr, s_.rank_tol, W.Nnew, nullptr, W.ns);
     W.H.noalias() = W.X.transpose() * W.X;
     W.H.noalias() += s_.epsilon * W.Nnew * W.Nnew.transpose();
@@ -212,6 +221,44 @@ const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen:
       li.residual = W.res.norm();  // at the previous levels' solution
       info.levels.push_back(li);
       break;  // keep zbar: the solution of the levels before (hard constraints and their optima hold)
+    }
+    // ---- proximal-point refinement (LexSettings::refine_*): re-centre the regularization at the iterate ----
+    if (W.Nnew.cols() > 0) {
+      W.zc.noalias() = W.Nnew.transpose() * W.y;
+      li.free_motion = W.zc.norm();
+      li.reg_stationarity = s_.epsilon * li.free_motion;  // gradient of the regularization (centre 0) at y
+      if (s_.refine_max_iter > 0 && li.reg_stationarity > s_.refine_tol) {
+        W.y0 = W.y;
+        while (li.refine_iterations < s_.refine_max_iter && li.reg_stationarity > s_.refine_tol) {
+          // minimize 1/2 |X y + res|^2 + eps/2 |Z^T (y - y_j)|^2: same H, g_j = X^T res - eps Z Z^T y_j.
+          W.tmp.noalias() = W.Nnew * W.zc;
+          W.gr = W.g;
+          W.gr -= s_.epsilon * W.tmp;
+          W.yr = W.y;
+          const qp::DenseQpInfo qr = backend.solve(W.H, W.gr, W.Cn, W.lb, W.ub, W.yr);
+          ++li.refine_iterations;
+          li.qp_us += qr.solve_us;
+          if (!qr.ok) {  // keep the last successful iterate (feasible; never worse for this level)
+            li.refine_failed = true;
+            break;
+          }
+          W.zn.noalias() = W.Nnew.transpose() * W.yr;
+          W.tmp = W.zn - W.zc;
+          const double rs = s_.epsilon * W.tmp.norm();
+          W.y.swap(W.yr);
+          W.zc.swap(W.zn);
+          // Exact proximal steps contract by eps / (eps + w sigma^2) (sigma: the coupling); the level QP
+          // resolves the eps-curvature directions only to about tol / eps, so once the steps are at that
+          // noise floor they stop contracting and only random-walk the free directions. A step that does not
+          // at least halve the regularization's stationarity is treated as that floor: stop.
+          const bool stalled = rs > 0.5 * li.reg_stationarity;
+          li.reg_stationarity = rs;
+          if (stalled) break;
+        }
+        W.dy = W.y0 - W.y;
+        W.shift.noalias() = W.X * W.dy;
+        li.refine_shift = W.shift.norm();
+      }
     }
     zbar_.noalias() += (*N) * W.y;
     W.res.noalias() = L.B * zbar_;

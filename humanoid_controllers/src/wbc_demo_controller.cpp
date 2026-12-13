@@ -66,6 +66,8 @@ WbcDemoController::WbcDemoController(const model::RobotModel& robot, const commo
   s.qp.tol = c.getDouble("wbc.qp_tol", s.qp.tol);
   s.qp.max_iter = c.getInt("wbc.qp_max_iter", s.qp.max_iter);
   s.qp.hpipm_mode = c.getInt("wbc.hpipm_mode", s.qp.hpipm_mode);
+  s.lex.refine_max_iter = c.getInt("wbc.refine_max_iter", s.lex.refine_max_iter);
+  s.lex.refine_tol = c.getDouble("wbc.refine_tol", s.qp.tol);  // default: the level QP's own tolerance
   wbc_ = std::make_unique<wbc::WholeBodyController>(robot_, s);
   const auto& m = robot_.model();
   const char* sides[2] = {"left", "right"};

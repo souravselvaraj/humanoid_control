@@ -76,17 +76,19 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
   if (st_.controller_failures > s_.max_controller_failures) f |= kControllerFailure;
   st_.stale_policy = health.policy_stale ? st_.stale_policy + 1 : 0;
   if (st_.stale_policy > s_.max_stale_policy) f |= kPolicyStale;
+  st_.viability_conflict = health.viability_conflicts > 0 ? st_.viability_conflict + 1 : 0;
+  if (st_.viability_conflict > s_.max_viability_conflict) f |= kViabilityConflict;
   if (!finite(cmd.tau_ff) || !finite(cmd.q_des) || !finite(cmd.dq_des) || !finite(cmd.kp) || !finite(cmd.kd)) f |= kCommandInvalid;
 
   // ---- transitions ---------------------------------------------------------------------------------------
   // Emergency (Damping): invalid or stale sensors, invalid state, excessive tilt.
   const std::uint32_t emergency = f & (kSensorInvalid | kSensorStale | kStateInvalid | kBaseTilt);
   // Hold-type faults: joint hold from double support; from single support a joint hold is not assumed safe.
-  const std::uint32_t hold = f & (kJointPosition | kJointVelocity | kControllerFailure | kPolicyStale | kCommandInvalid);
+  const std::uint32_t hold = f & (kJointPosition | kJointVelocity | kControllerFailure | kPolicyStale | kCommandInvalid | kViabilityConflict);
   if (emergency) escalate(now, Mode::Damping, emergency, obs);
   if (hold) escalate(now, health.double_support && sensors_ok ? Mode::Fallback : Mode::Damping, hold, obs);
   if (st_.mode == Mode::Nominal || st_.mode == Mode::Degraded)
-    st_.mode = (near_limit || health.policy_stale || !health.ok) ? Mode::Degraded : Mode::Nominal;
+    st_.mode = (near_limit || health.policy_stale || !health.ok || health.viability_conflicts > 0) ? Mode::Degraded : Mode::Nominal;
 
   // ---- command -------------------------------------------------------------------------------------------
   const Eigen::Index nj = effort_.size();

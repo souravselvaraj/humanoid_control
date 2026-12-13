@@ -11,6 +11,7 @@
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "estimation_eval.hpp"
+#include "wbc_diag.hpp"
 #include "safety_app.hpp"
 #include "sim_config.hpp"
 
@@ -139,6 +140,8 @@ int main(int argc, char** argv) {
   bool fell = false;
   std::map<std::string, int> other_pairs;  // non-foot plant contacts, contact-ticks per body pair
   std::vector<double> lat;
+  RegularizationStats reg_stats;
+  int viability_conflicts = 0;
   double worst_com = 0.0, worst_tau = 0.0, worst_dyn = 0.0;
   for (double t = 0.0; t < duration - 1e-9; t += control_dt) {
     const bool pushing = push[0] >= 0 && t >= push[0] && t < push[0] + push[1];
@@ -161,8 +164,10 @@ int main(int argc, char** argv) {
       }
       st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
       const auto& out = wbc->update(t, st, cmd);
+      viability_conflicts = out.viability_conflicts;
       const auto& ds = wbc->status();
       lat.push_back(out.total_us);
+      reg_stats.add(wbc->wbc(), out);
       if (t > 0.5) worst_com = std::max(worst_com, (ds.com - ds.com_ref).norm());
       Eigen::Index tj = 0;
       const double tr = (out.tau.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff(&tj);
@@ -187,6 +192,7 @@ int main(int argc, char** argv) {
       safety::ControllerHealth health;
       health.ok = ds.wbc_ok && !(inject_fail >= 0.0 && t >= inject_fail);
       health.double_support = ds.contact[0] && ds.contact[1];
+      health.viability_conflicts = viability_conflicts;
       common::RobotState sst;
       if (estimator == "kf") sst = kf.state();
       else {
@@ -215,6 +221,7 @@ int main(int argc, char** argv) {
                 "worst dynamics residual %.1e | latency median %.0f us, P95 %.0f, P99 %.0f, max %.0f\n",
                 lat.size(), ds.wbc_failures, ds.fallback_ticks, worst_com, worst_tau, worst_dyn, pct(0.5), pct(0.95), pct(0.99),
                 lat.empty() ? 0.0 : lat.back());
+    reg_stats.print();
   }
   if (!other_pairs.empty()) {
     std::printf("non-foot contacts (contact-ticks per body pair):");
