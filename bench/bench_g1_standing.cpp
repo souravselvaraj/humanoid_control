@@ -2,8 +2,8 @@
 // interior point), O3 (relaxed-barrier reference) on the minimal G1 kinematic-centroidal problem.
 // Plant: the centroidal model itself with 10 Euler substeps (D-019 deviation 2). One publication gate
 // in physical units for all options; rejected ticks apply the previous plan's shifted input.
-// Usage: bench_g1_standing [cpu] [parts: C cold start, D diagnosis, R push tick per iteration, Q quiet, P pushes, T step,
-//                                 E parallel evaluation]
+// Usage: bench_g1_standing [cpu] [parts: C cold start, D diagnosis, R push tick per iteration, K pushes with the "keep"
+//                                 rejection policy, Q quiet, P pushes, T step, E parallel evaluation]
 #include "model/robot_model.hpp"
 #include "mpc/centroidal_ocp.hpp"
 #include "ocp/nlp_ipm_solver.hpp"
@@ -130,6 +130,7 @@ struct Controller {
   std::string name;
   std::function<Out(const VectorXd&, std::vector<VectorXd>&, std::vector<VectorXd>&, int budget)> solve;
   std::function<void()> shift = [] {};
+  std::function<void()> reset = [] {};  // rejection policy "keep": called at the first rejection of a streak
 };
 
 Out fromSqp(const ocp::SqpResult& r) {
@@ -190,6 +191,7 @@ Controller ipmController(const std::string& name, const ocp::NonlinearOcp& p) {
     return fromIpm(solver->solve(x, xs, us, s));
   };
   c.shift = [solver] { solver->shiftDuals(); };
+  c.reset = [solver] { solver->resetDuals(); };
   return c;
 }
 
@@ -342,8 +344,12 @@ struct RunResult {
 // because the open-loop fallback on the centroidal plant then produces meaningless states.
 constexpr int kLostAfter = 10;
 
+// Rejection policy (D-020 amendment 1, item 7): by default a rejected tick re-seeds the guess at the
+// measured state (xs = x, us = references). With keep_on_reject the solver's iterate is kept and shifted
+// as on a published tick, so iterations accumulate across rejected ticks; O2 additionally restarts its
+// barrier (resetDuals) at the first rejection of a streak. The applied input is the same fallback.
 RunResult closedLoop(const World& w, const Scenario& sc, const std::string& option, int budget, double o3_joint_mu = kWbJointMu,
-                     bool full_step = false) {
+                     bool full_step = false, bool keep_on_reject = false) {
   auto ocp = makeOcp(w);
   std::unique_ptr<test::RelaxedBarrierOcp> o3;
   Controller c;
@@ -422,8 +428,12 @@ RunResult closedLoop(const World& w, const Scenario& sc, const std::string& opti
       }
       u_apply = prev_us[1];  // previous published plan, shifted by one stage
       for (std::size_t k = 0; k + 1 < prev_us.size(); ++k) prev_us[k] = prev_us[k + 1];
-      xs.assign(kN + 1, x);  // re-seed the guess at the measured state
-      for (int k = 0; k < kN; ++k) us[static_cast<std::size_t>(k)] = ocp->inputReference(k);
+      if (keep_on_reject) {
+        if (consecutive == 1) c.reset();
+      } else {
+        xs.assign(kN + 1, x);  // re-seed the guess at the measured state
+        for (int k = 0; k < kN; ++k) us[static_cast<std::size_t>(k)] = ocp->inputReference(k);
+      }
     }
     Gate applied;
     wrenchMetrics(*ocp, 0, u_apply, applied);
@@ -451,7 +461,7 @@ RunResult closedLoop(const World& w, const Scenario& sc, const std::string& opti
     res.com_y.push_back(ss.com.y());
     res.max_com_excursion_mm = std::max(res.max_com_excursion_mm, 1e3 * (ss.com - com0).head<2>().norm());
     res.final_com_speed_mms = 1e3 * x.head<3>().norm();
-    if (g.pass) {
+    if (g.pass || keep_on_reject) {
       ocp::shiftTrajectory(xs, us);
       c.shift();
       for (int k = 0; k < kN; ++k) guess_mode[static_cast<std::size_t>(k)] = guess_mode[static_cast<std::size_t>(k + 1)];
@@ -734,6 +744,21 @@ void o3Standing(const World& w, const char* label, double joint_mu) {
   std::fflush(stdout);
 }
 
+// Part K: the recoverable pushes under the "keep" rejection policy (see closedLoop).
+void closedLoopKeep(const World& w) {
+  struct Opt { std::string name, option; int budget; double joint_mu; bool full_step = false; };
+  const double jmu = jointBarrierMu(w);
+  const std::vector<Opt> opts = {{"O1 RTI-1", "O1", 1, 1},           {"O2 1 it", "O2", 1, 1},
+                                 {"O2 3 it", "O2", 3, 1},            {"O2 10 it", "O2", 10, 1},
+                                 {"O3 RTI-1 rescaled", "O3", 1, jmu}, {"O3 RTI-1 resc. full", "O3", 1, jmu, true}};
+  const std::vector<Scenario> scenarios = {{"K push x +0.3 m/s", 150, false, 0.3, 0}, {"K push y +0.3 m/s", 150, false, 0, 0.3}};
+  for (const Scenario& sc : scenarios) {
+    std::printf("%s (%d ticks), rejection policy: keep and shift the iterate (O2: resetDuals at the first rejection)\n", sc.name.c_str(),
+                sc.ticks);
+    for (const Opt& o : opts) printRun(sc, o.name, closedLoop(w, sc, o.option, o.budget, o.joint_mu, o.full_step, true), nullptr);
+  }
+}
+
 // ---------------------------------------------------------------- cold start -----------------------------
 void coldStart(const World& w) {
   std::printf("C  cold start: base offset (2, 1) cm, CoM velocity 0.1 m/s, guess = standing reference\n");
@@ -865,6 +890,7 @@ int main(int argc, char** argv) {
     sc.push_back({"P push y +0.3 m/s", 150, false, 0, 0.3});
   }
   if (parts.find('T') != std::string::npos) sc.push_back({"T left-foot step-in-place", 125, true, 0, 0});
+  if (parts.find('K') != std::string::npos) closedLoopKeep(w);
   if (!sc.empty()) closedLoopPart(w, sc);
   if (parts.find('E') != std::string::npos) parallelEvaluation(w);
   return 0;
