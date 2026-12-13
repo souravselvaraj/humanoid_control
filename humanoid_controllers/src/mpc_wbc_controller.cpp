@@ -6,6 +6,7 @@
 #include <Eigen/Geometry>
 
 #include <chrono>
+#include <cmath>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -201,6 +202,8 @@ void MpcWbcController::workerLoop() {
     if (stall > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(stall));  // injected fault
     const MpcInput& in = in_->front();
     MpcOutput& o = out_->back();
+    o.skipped_inputs = in.seq > worker_last_seq_ + 1 ? in.seq - worker_last_seq_ - 1 : 0;
+    worker_last_seq_ = in.seq;
     o.seq = in.seq;
     o.t0 = in.t;
     o.info = in.initialize ? mpc_->initialize(in.t, in.q, in.v, in.planner, o.policy) : mpc_->update(in.t, in.q, in.v, in.planner, o.policy);
@@ -224,8 +227,12 @@ void MpcWbcController::collectWorkerOutput(double t) {
   if (!out_->update()) return;
   const MpcOutput& o = out_->front();
   if (o.seq <= last_taken_seq_) return;
-  if (o.seq > last_taken_seq_ + 1) st_.inputs_dropped += static_cast<long>(o.seq - last_taken_seq_ - 1);
+  // Gaps in the output sequence: inputs the worker skipped (it solves the latest), or outputs overwritten.
+  st_.inputs_dropped += static_cast<long>(o.skipped_inputs);
+  const std::uint64_t gap = o.seq - last_taken_seq_ - 1;
+  st_.outputs_lost += static_cast<long>(gap > o.skipped_inputs ? gap - o.skipped_inputs : 0);
   last_taken_seq_ = o.seq;
+  st_.max_shift = std::max(st_.max_shift, o.info.shifted);
   st_.mpc_info = o.info;
   st_.mpc_ticked = true;
   ++st_.mpc_ticks;
@@ -549,7 +556,6 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     if (scheduler_ == MpcScheduler::Realtime) collectWorkerOutput(t);
     if (t >= next_mpc_ - 1e-9) {
       if (scheduler_ == MpcScheduler::Realtime) {  // hand this tick's state and plan to the worker
-        if (input_seq_ > last_taken_seq_ + 1) ++st_.inputs_dropped;  // the previous input is still unsolved
         MpcInput& in = in_->back();
         in.seq = ++input_seq_;
         in.initialize = false;
@@ -561,6 +567,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
       } else {
         const int slot = freePendingSlot();
         st_.mpc_info = mpc_->update(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+        st_.max_shift = std::max(st_.max_shift, st_.mpc_info.shifted);
         st_.mpc_ticked = true;
         ++st_.mpc_ticks;
         if (st_.mpc_info.published) {
@@ -568,7 +575,9 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
           publishPending(slot, t);
         }
       }
-      next_mpc_ += mpc_period_;
+      // The next request on the MPC grid (start + k period): after a late tick this skips the missed grid times
+      // instead of issuing them back to back (the warm start is shifted by the elapsed time either way).
+      next_mpc_ = mpc_start_ + mpc_period_ * (std::floor((t - mpc_start_) / mpc_period_ + 1e-9) + 1.0);
     }
     activateDuePolicies(t);  // policies whose availability time t0 + delay has come (zero delay: this tick's)
   }

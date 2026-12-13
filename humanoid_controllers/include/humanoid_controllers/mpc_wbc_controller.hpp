@@ -64,7 +64,10 @@ struct MpcWbcStatus {
   mpc::PolicySample sample;            // policy sample of this tick (valid if policy_ok)
   // Realtime scheduler (M8): MPC solves on a worker thread
   long deadline_misses = 0;            // policies that arrived after t0 + policy_delay (activated on arrival)
-  long inputs_dropped = 0;             // MPC inputs overwritten before the worker took them (worker busy)
+  long inputs_dropped = 0;             // MPC inputs never solved: overwritten before the worker took them (worker busy;
+                                       // counted by the worker from the input sequence numbers, D-041)
+  long outputs_lost = 0;               // worker outputs overwritten before the RT thread collected them
+  int max_shift = 0;                   // largest warm-start shift of a solve [stages] (elapsed time between solves)
   double last_arrival_age = 0.0;       // arrival time - t0 of the last policy [s]
   // Gait
   int steps = 0;
@@ -147,6 +150,7 @@ class MpcWbcController {
   };
   struct MpcOutput {
     std::uint64_t seq = 0;
+    std::uint64_t skipped_inputs = 0;  // inputs the worker never took before this one
     double t0 = 0.0;
     bool published = false;
     mpc::MpcTickInfo info;
@@ -162,6 +166,7 @@ class MpcWbcController {
   std::atomic<double> stall_s_{0.0};
   std::atomic<int> fault_kind_{0}, fault_ticks_{0};
   std::uint64_t input_seq_ = 0, last_taken_seq_ = 0;
+  std::uint64_t worker_last_seq_ = 0;  // worker thread only
   int freePendingSlot();
   void activateDuePolicies(double t);
   void publishPending(int slot, double t);

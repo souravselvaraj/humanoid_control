@@ -142,9 +142,12 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
   // Shift the warm start by the elapsed time since its stage 0 (whole stages; D-041): one stage when every MPC
   // period is solved, more after skipped requests or a stall. Beyond the horizon (or backwards): re-seed.
   if (!reseed_) {
+    // Nearest whole stage: the warm start is only a guess, so a fraction of a stage of misalignment (an off-grid
+    // request) degrades it slightly; a guess older than the horizon, or from the future, is useless.
     const double stages = (t - guess_t0_) / s_.ocp.dt;
-    const long n = std::lround(stages);
-    if (!(std::abs(stages - static_cast<double>(n)) <= 0.25) || n < 0 || n >= s_.ocp.N) reseed_ = true;
+    long n = std::lround(stages);
+    if (!s_.shift_by_elapsed_time) n = 1;  // pre-review behaviour (comparison only)
+    if (!std::isfinite(stages) || n < 0 || n >= s_.ocp.N) reseed_ = true;
     else shiftGuess(static_cast<int>(n));
     last_shift_ = reseed_ ? -1 : static_cast<int>(n);
   } else {

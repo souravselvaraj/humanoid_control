@@ -224,3 +224,69 @@ TEST(CentroidalMpc, TheGateRejectsDeliberatelyInvalidPlans) {
                 next.reseeded ? "re-seeded" : "warm, shifted 1 stage");
   }
 }
+
+// Review finding 5 (D-041): after a gap of several MPC periods between solves (skipped requests, a stalled worker)
+// the warm start must be shifted by the elapsed time. Stepping plan with a lift-off inside the horizon; between
+// solves the "measurement" is the published policy itself (perfect tracking), so only the warm start differs.
+// The pre-review one-stage shift misaligns the guess by gap - 1 stages (contact modes and states two stages off).
+TEST(CentroidalMpc, WarmStartIsShiftedByTheElapsedTimeBetweenSolves) {
+  const auto& m = robot().model();
+  const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
+  pinocchio::Data d(m);
+  pinocchio::framesForwardKinematics(m, d, q);
+  const Eigen::Vector3d c = pinocchio::centerOfMass(m, d, q);
+  struct Outcome {
+    int shifted = -1;
+    bool published = false;
+    double defect_hang = 0.0, defect_pos = 0.0, defect_ori = 0.0, stationarity = 0.0;
+  };
+  auto run = [&](bool by_elapsed, int gap) {
+    planning::GaitSettings gs;
+    gs.t_start = 0.9;  // lift-off 0.1 s after the first solve: inside the 0.5 s horizon
+    planning::GaitPlanner plan(gs);
+    const std::array<pinocchio::SE3, 2> soles{{d.oMf[robot().soleFrame(model::Side::Left)], d.oMf[robot().soleFrame(model::Side::Right)]}};
+    plan.reset(0.0, soles[0], soles[1], c);
+    plan.setMode(planning::GaitMode::StepInPlace);
+    mpc::MpcSettings s;
+    s.shift_by_elapsed_time = by_elapsed;
+    mpc::CentroidalMpc mp(robot(), q, s);
+    mpc::MpcPolicy pol = mp.makePolicy();
+    mpc::PolicySampler sampler(robot());
+    mpc::PolicySample smp;
+    sampler.allocate(smp);
+    double t = 0.8;
+    plan.update(t, {false, false}, soles);
+    EXPECT_TRUE(mp.initialize(t, q, VectorXd::Zero(m.nv), plan, pol).published);
+    for (int k = 0; k < 3; ++k) {  // warm up on the 1-period schedule
+      t += 0.02;
+      plan.update(t, {false, false}, soles);
+      EXPECT_TRUE(sampler.sample(pol, t, smp));
+      EXPECT_TRUE(mp.update(t, smp.q, smp.v, plan, pol).published);
+    }
+    t += 0.02 * gap;  // the requests in between were skipped
+    plan.update(t, {false, false}, soles);
+    EXPECT_TRUE(sampler.sample(pol, t, smp));  // gap <= validity: the policy still covers t
+    const mpc::MpcTickInfo info = mp.update(t, smp.q, smp.v, plan, pol);
+    Outcome o;
+    o.shifted = info.shifted;
+    o.published = info.published;
+    o.defect_hang = info.gate.defect_hang;
+    o.defect_pos = info.gate.defect_pos;
+    o.defect_ori = info.gate.defect_ori;
+    o.stationarity = info.stationarity;
+    return o;
+  };
+  for (int gap : {3, 4}) {
+    const Outcome a = run(true, gap), b = run(false, gap);
+    std::printf("  [warm start] gap %d periods: elapsed-time shift %d stages: published %d, defects hang %.1e pos %.1e ori %.1e, "
+                "stationarity %.1e | one-stage shift: published %d, defects hang %.1e pos %.1e ori %.1e, stationarity %.1e\n",
+                gap, a.shifted, a.published, a.defect_hang, a.defect_pos, a.defect_ori, a.stationarity, b.published, b.defect_hang,
+                b.defect_pos, b.defect_ori, b.stationarity);
+    EXPECT_EQ(a.shifted, gap);
+    EXPECT_EQ(b.shifted, 1);
+    EXPECT_TRUE(a.published);
+    // The aligned warm start is (much) closer to consistent after one iteration.
+    EXPECT_LT(std::max({a.defect_hang / 1e-3, a.defect_pos / 5e-4, a.defect_ori / 1e-3}),
+              std::max({b.defect_hang / 1e-3, b.defect_pos / 5e-4, b.defect_ori / 1e-3}));
+  }
+}

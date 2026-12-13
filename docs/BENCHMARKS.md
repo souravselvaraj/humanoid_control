@@ -1128,3 +1128,16 @@ Full data: `benchmark_logs/r2_mpc_gate.txt`.
   - tsan: pass.
   - Recovery heading verified from a 0.6 rad yawed start; the recovery-timeout path tested.
   - One rejection per step in quasi-static stepping, at the first plan after each touchdown: to be diagnosed under finding 4.
+
+### Finding 5: asynchronous warm starting (D-042)
+- **Warm start shifted by the elapsed time** (deterministic test, stepping plan): a 3- or 4-period gap shifts by 3 or 4 stages.
+  - Defects are lower than with the old one-stage shift: h̄_ang 1.8e-4 vs 2.5e-4 m²/s, orientation 5.7e-5 vs 1.5e-4 rad at a 4-period gap.
+- **Worker stalls while walking** (realtime):
+
+  | stall | warm-start shift | stale ticks | outcome |
+  |---|---|---|---|
+  | 40 ms | 2 stages | 0 | walking continues |
+  | 150 ms | 8 stages | yes | bounded recovery, standing |
+
+- **Dropped-input accounting is exact:** a 30 s realtime walk had 1449 outputs + 1 dropped = 1450 requests (before: double-counted).
+- **Lockstep walk:** identical to the D-041 results.

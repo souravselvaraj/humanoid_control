@@ -142,3 +142,83 @@ TEST(Realtime, WorkerStallGivesStalePolicyAndSupervisorHold) {
   EXPECT_GT(t_hold, 2.0);
   EXPECT_GT(g.q(2), 0.7);
 }
+
+// Review finding 5 (D-041): worker stalls spanning several MPC periods while walking. The inputs issued during the
+// stall are dropped (the worker solves the latest), and the next solve shifts its warm start by the elapsed time.
+// A 40 ms stall stays within the policy's validity: no recovery, the walk continues. A 150 ms stall makes the policy
+// expire: the bounded recovery stops the gait and the robot stands (no fall).
+namespace {
+struct StallRun {
+  bool fell = false;
+  long dropped = 0, stale = 0, recoveries = 0, published = 0, lost = 0;
+  int max_shift = 0, steps = 0;
+};
+StallRun walkWithStall(double stall) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  ctl.setScheduler(controllers::MpcScheduler::Realtime);
+  ctl.setGait(planning::GaitMode::Walk, 0.1);
+  common::RobotState st;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  StallRun r;
+  const auto start = std::chrono::steady_clock::now();
+  for (long tick = 0; tick < 3000; ++tick) {  // 6 s
+    std::this_thread::sleep_until(start + std::chrono::microseconds(2000 * tick));
+    const double t = 0.002 * static_cast<double>(tick);
+    if (tick == 1750) ctl.injectWorkerStall(stall);  // t = 3.5 s (walking)
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
+    ctl.update(t, st, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    if (sim.groundTruth().q(2) < 0.5) {
+      r.fell = true;
+      break;
+    }
+  }
+  const auto& s = ctl.status();
+  r.dropped = s.inputs_dropped;
+  r.lost = s.outputs_lost;
+  r.stale = s.stale_ticks;
+  r.recoveries = s.recoveries;
+  r.published = s.mpc_published;
+  r.max_shift = s.max_shift;
+  r.steps = s.steps;
+  std::printf("  [stall %.0f ms] fell %d, inputs dropped %ld, outputs lost %ld, max warm-start shift %d stages, stale %ld, recoveries %ld, "
+              "steps %d\n", 1e3 * stall, r.fell, r.dropped, r.lost, r.max_shift, r.stale, r.recoveries, r.steps);
+  return r;
+}
+}  // namespace
+
+TEST(Realtime, WorkerStallsSpanningSeveralPeriodsShiftTheWarmStart) {
+  if (kTsan) GTEST_SKIP() << "timing-dependent";
+  const StallRun a = walkWithStall(0.04);
+  EXPECT_FALSE(a.fell);
+  EXPECT_GE(a.dropped, 1);       // requests issued during the stall were never solved
+  EXPECT_GE(a.max_shift, 2);     // the solve after the stall shifted its warm start by the elapsed time (> 1 period)
+  EXPECT_EQ(a.recoveries, 0);    // within the policy's validity
+  EXPECT_GE(a.steps, 3);
+  const StallRun b = walkWithStall(0.15);
+  EXPECT_FALSE(b.fell);
+  EXPECT_GT(b.stale, 0);
+  EXPECT_EQ(b.recoveries, 1);    // the policy expired: stop, finish the step, stand
+  EXPECT_GE(b.max_shift, 6);     // warm start shifted across the stall (within the horizon: not re-seeded)
+}

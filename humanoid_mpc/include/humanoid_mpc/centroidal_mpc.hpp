@@ -35,6 +35,9 @@ struct MpcSettings {
   double policy_validity = 0.1;      // [s] after t0 (<= N dt)
   double unload_time = 0.0;          // [s] normal-force ramp to zero before a planned lift-off (0: off)
   bool lip_input_reference = true;   // input reference from the plan's CoM acceleration and ZMP (D-033)
+  // Warm start shifted by the elapsed time between solves (D-041, review finding 5); false reproduces the
+  // pre-review behaviour (one stage per published solve, whatever the elapsed time) for comparisons only.
+  bool shift_by_elapsed_time = true;
   GateSettings gate;
 };
 

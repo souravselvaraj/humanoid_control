@@ -1104,3 +1104,23 @@ A first version declared the recovery complete as soon as the robot was in doubl
   - Walk matrix on the KF (10 runs): all stand, same distances, drift ≤ 4.3 mm.
   - KF innovation gate in nominal walking: 0 feet gated (max NIS 2.1; 6.1 with sensor noise; 10.9 in hierarchical single-leg). The gate is not what changed the hierarchical KF single-leg CoM error (1.3 → 6.3 mm, D-040); that cause is not identified.
 - **Not isolated noise: the quasi-static stepping run (walk matrix run 2) rejects one plan per step** (8 of 8 steps), each at the first plan after an accepted touchdown (WBC contact set 11, plan 01/10) and each with `stance_residual_plan` at 1.3–1.5 cm/s. The touchdown changes the contact mode of the horizon's first stages under the warm start. This is a contact-transition effect (finding 4): it is diagnosed there, not tuned away here.
+
+## D-042 Review of 94a2b95, finding 5: asynchronous warm starting (2026-12-13)
+**Verified (94a2b95).** The runner shifted its guess by exactly one stage after each published solve (`shiftTrajectory`), whatever time had elapsed since the guess's stage 0. With the realtime scheduler the worker solves the latest input, so after skipped requests or a stall the guess was misaligned by (gap − 1) stages: states and contact modes, the latter two stages off at a 3-period gap. Two counting defects:
+- `inputs_dropped` double-counted: once in the RT thread while a solve was in progress, and again from gaps in the output sequence. A 30 s run reported 3 drops with 1449 of 1450 outputs.
+- After a late tick, `next_mpc_ += period` could fall behind t and issue requests back to back.
+
+**Fixed.**
+- **Elapsed-time shift (`205beaf`, D-041).** The iterate refers to its own t0; the next solve shifts it by n = round((t − t0)/dt) whole stages. A guess older than the horizon, or from the future, is re-seeded. `MpcSettings::shift_by_elapsed_time = false` reproduces the old one-stage shift, for comparisons only.
+- **Dropped inputs counted exactly.** The worker counts the input sequence numbers it never took (`skipped_inputs`, passed with its output). Outputs overwritten before collection are counted separately (`outputs_lost`). A 30 s realtime walk: 1449 outputs + 1 dropped input = 1450 requests; 0 lost.
+- **Request schedule re-anchored to the MPC grid** (start + k·period) after a late tick.
+
+**Tests.**
+- `CentroidalMpc.WarmStartIsShiftedByTheElapsedTimeBetweenSolves` (deterministic; stepping plan with a lift-off inside the horizon, the policy itself as the measurement):
+  - 3- and 4-period gaps shift by 3 and 4 stages.
+  - The aligned warm start gives smaller defects than the old one-stage shift: h̄_ang 5.5e-5 vs 7.8e-5 at 3 periods; at 4 periods 1.8e-4 vs 2.5e-4 m²/s, position 2.7e-5 vs 4.7e-5 m, orientation 5.7e-5 vs 1.5e-4 rad.
+  - Modest in stepping in place: little moves per stage.
+- `Realtime.WorkerStallsSpanningSeveralPeriodsShiftTheWarmStart` (worker thread, walking):
+  - **40 ms stall:** dropped inputs, a 2-stage shift, no stale tick, no recovery, the walk continues.
+  - **150 ms stall:** an 8-stage shift (still warm), stale ticks, one bounded recovery, standing.
+- **Lockstep runs are unchanged:** every lockstep shift is exactly one stage.
