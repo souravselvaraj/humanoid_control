@@ -7,7 +7,7 @@
 //   iterations_after_reject iterations.
 // Each tick configures every stage from the gait planner sampled at t + k dt: contact mode, footholds,
 // swing targets, state reference (CoM -> base, heading, nominal joints) and the gravity-compensating
-// input reference for the stage's contact mode. MPC period == stage length dt (exact shift).
+// input reference for the stage's contact mode. The warm start is shifted by the elapsed time in whole stages.
 // Not real-time safe (allocates in diagnostics); it runs in the MPC thread (M8) or in lockstep (sim).
 #pragma once
 
@@ -43,11 +43,22 @@ struct MpcTickInfo {
   const char* reason = "";           // rejection reason: "solver" or the gate's criterion
   ocp::SqpStatus status = ocp::SqpStatus::IterationLimit;
   int iterations = 0;
-  bool reseeded = false;             // the guess was re-seeded at this tick's measurement (previous tick rejected)
+  bool reseeded = false;             // the guess was re-seeded at this tick's measurement (previous iterate unusable)
+  int shifted = -1;                  // stages the warm start was shifted by (elapsed time / dt); -1: re-seeded
   double solve_us = 0.0;             // SQP (evaluation, QP) [us]
   double total_us = 0.0;             // configuration + SQP + gate + publication [us]
   double stationarity = 0.0, primal = 0.0;
   PlanGate gate;
+};
+
+// Fault injection (tests and experiments, review finding 2): corrupt the solved plan before the gate.
+enum class PlanFault {
+  None,
+  NonFinite,          // NaN in the last stage's input (outside the WBC's window: only the whole-horizon check sees it)
+  InitialState,       // x_0's base position moved 1 cm away from the measured state
+  Defect,             // x_3's base position moved 5 mm (a dynamics defect at stages 2 and 3)
+  LateFriction,       // stage 5 left-foot tangential force at twice the friction cone (beyond the old 3-stage gate)
+  SolverFailure,      // the solver's status reported as failed (the gate still runs)
 };
 
 class CentroidalMpc {
@@ -66,6 +77,11 @@ class CentroidalMpc {
   const CentroidalOcp& ocp() const { return *ocp_; }
   const MpcSettings& settings() const { return s_; }
   MpcPolicy makePolicy() const;      // allocated for this MPC's dimensions
+  // The next `ticks` solves get this fault before the gate (fault injection; see PlanFault).
+  void injectPlanFault(PlanFault f, int ticks = 1) {
+    fault_ = f;
+    fault_ticks_ = ticks;
+  }
   const Eigen::VectorXd& lastMeasuredState() const { return x_; }
 
  private:
@@ -82,7 +98,14 @@ class CentroidalMpc {
   Eigen::Vector3d com_minus_base_;   // standing CoM minus base position (base frame = heading frame)
   std::vector<Eigen::VectorXd> xs_, us_;
   std::vector<std::array<bool, 2>> guess_stance_;
-  bool reseed_ = false;              // the previous tick was rejected
+  bool reseed_ = false;              // the previous iterate is unusable as a warm start
+  double guess_t0_ = 0.0;            // time of the warm start's stage 0
+  int last_shift_ = -1;
+  void shiftGuess(int n);
+  GateWorkspace gate_ws_;
+  PlanFault fault_ = PlanFault::None;
+  int fault_ticks_ = 0;
+  void applyFault(ocp::SqpStatus& status);
 };
 
 }  // namespace hc::mpc

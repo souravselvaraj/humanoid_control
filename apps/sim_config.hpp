@@ -26,6 +26,9 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   o.noise_accel = c.getDouble("simulation.noise_accel");
   o.noise_orientation = c.getDouble("simulation.noise_orientation");
   o.seed = static_cast<uint64_t>(c.getDouble("simulation.seed"));
+  o.mass_scale = c.getDouble("simulation.mass_scale", 1.0);
+  o.torso_com_dx = c.getDouble("simulation.torso_com_dx", 0.0);
+  o.torso_com_dy = c.getDouble("simulation.torso_com_dy", 0.0);
   return o;
 }
 

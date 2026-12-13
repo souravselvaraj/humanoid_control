@@ -35,6 +35,15 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.iterations_after_reject = c.getInt("mpc.iterations_after_reject", s.iterations);
   s.unload_time = c.getDouble("gait.unload_time");
   s.lip_input_reference = c.getBool("gait.lip_reference", true);
+  // Publication gate (D-041): defect thresholds per group [m/s, m^2/s, m, rad, rad]; initial-state tolerance.
+  s.gate.defect_hlin = c.getDouble("gate.defect_hlin", s.gate.defect_hlin);
+  s.gate.defect_hang = c.getDouble("gate.defect_hang", s.gate.defect_hang);
+  s.gate.defect_pos = c.getDouble("gate.defect_pos", s.gate.defect_pos);
+  s.gate.defect_ori = c.getDouble("gate.defect_ori", s.gate.defect_ori);
+  s.gate.defect_joint = c.getDouble("gate.defect_joint", s.gate.defect_joint);
+  s.gate.initial_state = c.getDouble("gate.initial_state", s.gate.initial_state);
+  s.gate.tail_factor = c.getDouble("gate.tail_factor", s.gate.tail_factor);
+  s.gate.check_defects = c.getBool("gate.check_defects", s.gate.check_defects);
   return s;
 }
 
@@ -186,6 +195,8 @@ void MpcWbcController::workerLoop() {
       std::this_thread::sleep_for(std::chrono::microseconds(100));  // the worker may wait; the RT thread never does
       continue;
     }
+    const int fticks = fault_ticks_.exchange(0, std::memory_order_acq_rel);
+    if (fticks > 0) mpc_->injectPlanFault(static_cast<mpc::PlanFault>(fault_kind_.load(std::memory_order_relaxed)), fticks);
     const double stall = stall_s_.exchange(0.0, std::memory_order_acq_rel);
     if (stall > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(stall));  // injected fault
     const MpcInput& in = in_->front();
@@ -195,6 +206,15 @@ void MpcWbcController::workerLoop() {
     o.info = in.initialize ? mpc_->initialize(in.t, in.q, in.v, in.planner, o.policy) : mpc_->update(in.t, in.q, in.v, in.planner, o.policy);
     o.published = o.info.published;
     out_->publish();
+  }
+}
+
+void MpcWbcController::injectPlanFault(mpc::PlanFault f, int ticks) {
+  if (scheduler_ == MpcScheduler::Realtime) {
+    fault_kind_.store(static_cast<int>(f), std::memory_order_relaxed);
+    fault_ticks_.store(ticks, std::memory_order_release);
+  } else {
+    mpc_->injectPlanFault(f, ticks);
   }
 }
 
@@ -346,13 +366,61 @@ void MpcWbcController::setSwingReferences(double t) {
   }
 }
 
+// Recovery references (D-041): the planner's own plan (LIP CoM with its velocity and acceleration, heading),
+// nominal joint posture, no momentum or wrench feed-forward. The planner was asked to stand, so it finishes the
+// current step and then holds a standing CoM between the feet.
+void MpcWbcController::recoveryReferences(double t) {
+  const planning::PlanSample ps = planner_.sample(t);
+  com_->c_ref = ps.com;
+  com_->dc_ref = ps.com_vel;
+  com_->ddc_ref = ps.com_acc;
+  base_->R_ref = Eigen::AngleAxisd(ps.yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix() * base_R0_;
+  base_->w_ref = Eigen::Vector3d(0.0, 0.0, ps.yaw_rate);
+  base_->dw_ref.setZero();
+  am_->h_ref.setZero();
+  am_->hdot_ref.setZero();
+  posture_->q_ref = q0_;
+  posture_->dq_ref.setZero();
+  posture_->ddq_ref.setZero();
+}
+
 void MpcWbcController::setPolicyReferences(double t) {
   st_.policy_ok = sampler_.sample(active_, t, st_.sample);
+  st_.stale = !st_.policy_ok && active_.seq > 0;
+  if (st_.policy_ok && st_.recovering) st_.recovering = false;  // a valid plan again (the gait stays stopped)
+  if (st_.stale && stale_since_ < 0.0) stale_since_ = t;
+  if (!st_.stale) stale_since_ = -1.0;
+  if (st_.stale && !shadow) {
+    ++st_.stale_ticks;
+    // Grace: a plan published right after the expiry arrives at most policy_delay + one MPC period later; until
+    // then the WBC follows the planner's references (consistent, not frozen) and the gait continues.
+    const bool persistent = t - stale_since_ > policy_delay_ + mpc_period_ + 1e-9;
+    if (persistent && !st_.recovering && planner_.mode() != planning::GaitMode::Stand) {
+      // Start a recovery: no new step; the WBC follows the planner (bounded; reported to the supervisor).
+      st_.recovering = true;
+      recovery_start_ = t;
+      ++st_.recoveries;
+      gait_mode_ = planning::GaitMode::Stand;
+      planner_.setMode(planning::GaitMode::Stand);
+    }
+    // A recovery is complete once the robot stands at rest: the planner stands with no lift-off scheduled, both
+    // feet are in contact, the planned CoM is stationary and the CoM speed (last tick) is below 5 cm/s. Only then
+    // is a still missing policy reported as stale (the supervisor's joint hold assumes a robot at rest).
+    if (st_.recovering && planner_.mode() == planning::GaitMode::Stand && wbc_->contactActive(0) && wbc_->contactActive(1)) {
+      const planning::PlanSample ps = planner_.sample(t);
+      if (ps.time_to_liftoff[0] > 1e8 && ps.time_to_liftoff[1] > 1e8 && ps.com_vel.norm() < 1e-2 &&
+          wbc_->state().data->vcom[0].norm() < 0.05)
+        st_.recovering = false;
+    }
+    st_.recovery_time = st_.recovering ? t - recovery_start_ : 0.0;
+    recoveryReferences(t);
+    return;
+  }
   if (!st_.policy_ok) {
     // Never extrapolate a policy. Hold the last position references and zero every rate and feed-forward
     // term (a frozen feed-forward of a stale stage would keep pushing, D-032). Before the first policy
     // arrives (one policy delay after the MPC start) the WBC holds the standing references: counted separately.
-    if (active_.seq > 0) ++st_.stale_ticks;
+    if (active_.seq > 0) ++st_.stale_ticks;  // shadow mode (no recovery: the MPC is not applied)
     else ++st_.waiting_ticks;
     com_->dc_ref.setZero();
     com_->ddc_ref.setZero();

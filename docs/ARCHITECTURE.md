@@ -41,8 +41,10 @@ humanoid_interface/                 centroidal_ocp: CentroidalOcp : NonlinearOcp
                                     ceilings; LIP input reference; MATHEMATICS §9, §14)
 humanoid_planning/                  gait_planner: contact schedule (event-based touchdown), footholds (in place / walking),
                                     swing trajectories with heading rate, LIP/DCM CoM reference (D-033; MATHEMATICS §14)
-humanoid_mpc/                       centroidal_mpc (O1 full-step RTI runner, rejection/re-seed policy), plan_gate (the one
-                                    publication gate), policy (time-indexed policy, allocation-free sampler; §14)
+humanoid_mpc/                       centroidal_mpc (O1 full-step RTI runner; warm start shifted by elapsed time, re-seed
+                                    only after unusable iterates; plan-fault injection), plan_gate (the one publication
+                                    gate: finiteness, initial state, defects of every stage, physical rows of the sampled
+                                    stages; D-041), policy (time-indexed policy, allocation-free sampler; §14)
 humanoid_estimation/                kinematic_kf: contact-aided linear KF (encoders, IMU, kinematics; time stamps, input
                                     checks, innovation gate, contact confidence; D-034, D-040, §12)
 humanoid_safety/                    safety_supervisor: checkpoints (observation, state, command), torque clamp/rate,
@@ -58,7 +60,8 @@ humanoid_controllers/               wbc_demo_controller: WBC demos with independ
 humanoid_mujoco/                    SIMULATION ONLY (links MuJoCo): mujoco_model (load the MJCF with the fetched meshes),
                                     state_map (Pinocchio <-> MuJoCo coordinates by joint name; T(q); armature copy;
                                     MATHEMATICS §10), simulator (lockstep plant: motor law per physics step, delays,
-                                    noise, ground truth, pushes, qpos log; D-028), MujocoRobotIO : common::RobotIO
+                                    noise, plant mismatch (mass scale, torso CoM), ground truth, pushes, qpos log; D-028),
+                                    MujocoRobotIO : common::RobotIO
 apps/g1_sim.cpp                     G1 in MuJoCo: PD fixture or WBC demos (ground truth or --estimator kf, supervisor)
 apps/g1_mpc_sim.cpp                 G1 in MuJoCo with MPC + WBC: gaits, --realtime, --estimator kf, fault injection
 apps/{sim_config,estimation_eval,safety_app}.hpp   shared app helpers (plant options, estimator errors, supervisor)

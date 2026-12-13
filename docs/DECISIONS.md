@@ -998,3 +998,94 @@ An independent review of commit 94a2b95 raised ten findings. This entry covers t
   - a +0.3 rad knee encoder fault on a stance foot: with the gate, 25 ticks are gated and the base error is 0.7 mm; without it, 5.7 mm;
   - an indefinite covariance skips the update;
   - low confidence drops a foot.
+
+## D-041 Review of 94a2b95, finding 2: the MPC publication gate, warm start after rejection, recovery (2026-12-13)
+**Verified gaps (94a2b95):**
+- The gate judged only the stages the WBC samples first (3 = 0.06 s of a 0.1 s policy).
+- No check of finiteness, the initial state or the nonlinear dynamics defects.
+- The gate ran only when the solver reported a usable status.
+- Every rejection re-seeded the next tick from a constant guess.
+- A missing policy froze the WBC references while the planner kept stepping. Reproduced with an injected solver failure from t = 5 s while walking: a 0.3 s outage or longer made the robot fall at 5.94 s; 80 ms was absorbed.
+
+**Gate (MATHEMATICS §14 "Publication gate").** It runs on every plan, whatever the solver's status, and publishes only if the status is usable and every check passes:
+- finite plan;
+- initial-state consistency, ‖x_0 ⊖ x_init‖ ≤ 1e-6;
+- nonlinear defects of every stage;
+- physical constraints on every stage the WBC can sample: K = ⌊validity/dt⌋ + 1 = 6, the stance rows included at the plan's own states for k ≥ 1.
+
+**Defect thresholds: physical, not nominal maxima.** Each bounds a rate-equivalent inconsistency of the sampled references, and over the 5 executed transitions it accumulates to at most the MPC's own cost tolerance σ.
+- h̄_lin 0.01 m/s;
+- h̄_ang 1.0e-3 m²/s (CoP-equivalent 5.1 mm);
+- base position 5e-4 m (25 mm/s);
+- orientation 1e-3 rad (50 mrad/s);
+- joints 1e-3 rad.
+
+Later stages use 10× these. That is a divergence bound: a tail defect at that bound is brought within the window bound by one more RTI iteration, given the measured quadratic contraction.
+
+**Distributions** (11-run nominal matrix, 10,489 plans; `benchmark_logs/r2_mpc_gate.txt`):
+
+| group | P99 | max |
+|---|---|---|
+| h̄_lin, joints | round-off (linear dynamics) | ≤ 5e-13 |
+| h̄_ang | 3.6e-4 m²/s | 1.2e-3 m²/s |
+| position | 8.1e-5 m | 7.9e-4 m |
+| orientation | 2.8e-4 rad | 1.6e-3 rad |
+| initial state | 2e-15 | 6e-15 |
+| gate time | 350 µs | median 260 µs |
+
+- **Worst stages:** 23–24 (the tail), then 0. Within the sampled stages the maxima are 1.0e-3, 1.3e-4 and 3.5e-4.
+- **Worst scenarios:** vx 0.2 m/s walking (stride-limited) and the arc.
+
+**Defects diagnosed at their source, not tuned away.**
+- They are RTI's single-iteration residuals. Going from 1 to 2 to 3 iterations, the largest h̄_ang defect falls from 1.2e-3 to 5.0e-6 to 3.8e-7 m²/s, and position and orientation behave alike: Newton's quadratic contraction, not a model error.
+- They concentrate where the per-tick step is largest: stage 0 (measurement jump) and the newly previewed tail.
+- *A hypothesis that failed:* the copied terminal state of the shifted warm start. A dynamics rollout of x_N changed nothing measurable, so it was reverted.
+- The formulation and the solver are unchanged (D-021: RTI-1).
+
+**Rejection handling.** The first validation pass re-seeded after every rejection, which produced cascades:
+- re-seeded one-iteration plans violated their later stance rows by 2–4 cm/s;
+- 7–11 consecutive rejections followed, then stale policies and stopped walks under friction 0.4, a 4 ms delay, CoM ±2 cm, mass −10 %, pushes and stop/start.
+
+Re-seeding is therefore now reserved for unusable iterates (solver failure, non-finite plan, inconsistent initial state). A plan rejected on a physical criterion is the next tick's warm start, shifted by the elapsed time in whole stages (this also prepares finding 5).
+
+**Validation on experiments not used for the thresholds** (28 runs: pushes standing and walking, cadence, step height, lateral, stop/start, turn, mass ±10 %, torso CoM ±2 cm, friction 0.4, armature 0.02, command delay 4 ms, KF with sensor noise, outages at five gait phases):
+- **No falls.**
+- **Walking, pushes, mismatch:** 0–3 isolated rejections (11 with mass −10 %, 9 of them at the stage-0 stance row, a pre-existing criterion), 0 stale ticks, full walking distance.
+
+**Final nominal matrix with the gate active:**
+- 28 of 10,489 plans rejected (0.27 %), all isolated; 0 stale ticks.
+- Walking outcomes unchanged: distances within 0.1 mm, CoM error within 0.4 mm.
+
+**Deliberately invalid policies** (`CentroidalMpc::injectPlanFault`, test `TheGateRejectsDeliberatelyInvalidPlans`; also `g1_mpc_sim --inject-plan-fault`). Each is rejected with the expected criterion:
+- NaN in the last stage (outside the window);
+- x_0 off by 1 cm;
+- a 5 mm state jump at stage 3;
+- stage-5 friction at twice the cone, detected (friction use > 1.5) beyond the old 3-stage gate;
+- a solver failure: the gate still ran and passed the plan; the status alone rejected it.
+
+The next tick publishes again.
+
+**Recovery when policies are missing** (MATHEMATICS §14).
+1. Stale policy: the WBC tracks the planner's consistent references.
+2. After a grace of policy_delay + one MPC period (40 ms): stop stepping and finish the step in progress. The supervisor sees `recovering` (Degraded), bounded by max_recovery = 2.5 s (finish the step, 0.8 s; come to rest, 1.4 s; plus margin; kRecoveryTimeout beyond).
+3. Once the robot is at rest, a still missing policy is stale, and the supervisor's joint hold follows after 100 ms.
+
+Outcomes:
+- Outage of 80 ms: walking continues.
+- Outage of 0.3 s: the robot stops and stands, then tracks the returning plans.
+- Persistent outage at any of five gait phases: the robot stands, then the joint hold takes over.
+- Test `PersistentPlanRejectionWhileWalkingEndsInABoundedStandingRecovery`: recovery in 0.73 s, joint hold at 5.96 s, no fall.
+
+A first version declared the recovery complete as soon as the robot was in double support. The joint hold then took over a moving CoM, and the robot fell 2.4 s later. Completion now requires rest (CoM speed < 5 cm/s). **The gait stays stopped until commanded again** (conservative; it does not resume on its own).
+
+**Overhead** (realtime scheduler, MPC worker + concurrent 500 Hz WBC; two 30 s walks each; desktop load average ~4):
+- the full gate costs 258–264 µs median and 408–416 µs P99 per MPC tick (about 2.6 % of the 9.8–10.1 ms tick); without the defect evaluation, 120–129 / 196–210 µs;
+- MPC tick P99 14.2 vs 13.9 ms;
+- WBC P99 1.09–1.12 vs 1.05–1.13 ms;
+- policy arrival P99 16 ms in both;
+- overruns 5–8 vs 3–5 of 15,000 (noise level).
+
+**Tooling.**
+- Plant mismatch options `simulation.mass_scale` (masses and inertias) and `simulation.torso_com_dx/dy` (also for finding 9).
+- `gate.*` keys in mpc.conf.
+- **Note:** `GateSettings` defaults changed: 6 judged stages instead of 3, plus the physical defect thresholds. `bench_g1_standing` (the closed solver comparison, D-021) uses the defaults, so a rerun would judge more. Its recorded results stand as recorded.

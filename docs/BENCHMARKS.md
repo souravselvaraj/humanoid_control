@@ -1084,3 +1084,40 @@ Lockstep runs are deterministic, so a change that is meant to be outcome-neutral
   - **Walk on the KF (run 11 of the walk matrix):** same outcome; 1.782 m vs 1.783 m, CoM error 2.0 vs 2.2 mm. It is expected to differ, because contact confidence and gating changed the estimator.
   - **Walk matrix on the KF (10 runs):** all stand, 0 WBC failures, drift ≤ 4.4 mm (as `m5_mpc_walking_kf.txt`).
   - **WBC demo matrix on the KF (14 runs):** 0 failures, no fall, drift ≤ 3.5 mm. Weighted runs are unchanged. The hierarchical runs moved slightly: single-leg CoM error 6.3 mm (was 1.3 mm), stepping pelvis error 0.34 rad (was 0.30 rad). That demo is the marginal one (D-039).
+
+### Finding 2: MPC publication gate, rejection handling, recovery (D-041)
+Full data: `benchmark_logs/r2_mpc_gate.txt`.
+
+**Nominal distributions** (11 runs, 10,489 plans; P99 / max):
+
+| group | P99 | max |
+|---|---|---|
+| h̄_lin, joints | round-off | round-off |
+| h̄_ang | 3.6e-4 m²/s | 1.2e-3 m²/s |
+| base position | 8.1e-5 m | 7.9e-4 m |
+| base orientation | 2.8e-4 rad | 1.6e-3 rad |
+| initial state | 2e-15 | 6e-15 |
+| stage-0 stance row | 2.7e-3 m/s | 1.4e-2 m/s |
+| plan stance rows | 3.3e-3 m/s | 3.6e-2 m/s |
+| gate time | 350 µs | 782 µs |
+
+- Gate median 260 µs.
+- Worst stages: 23–24, then 0.
+- Defects are RTI residuals: the maximum h̄_ang defect is 1.2e-3 / 5e-6 / 4e-7 m²/s at 1 / 2 / 3 iterations.
+
+**Thresholds** (physical, D-041):
+- sampled stages: 0.01 m/s, 1e-3 m²/s, 5e-4 m, 1e-3 rad, 1e-3 rad;
+- later stages: 10×.
+
+**Validation** (28 runs not used for the thresholds; pushes, contact transitions, model mismatch, outages): no falls; walking, push and mismatch runs have 0–11 isolated rejections and 0 stale ticks.
+- The first pass, which re-seeded after every rejection, cascaded into stopped walks. Fixed at the source by warm continuation.
+
+**Final nominal matrix:** 28 of 10,489 plans rejected, 0 stale ticks, outcomes unchanged.
+
+**Recovery:**
+- before: outages of 0.3 s or more while walking → fall;
+- after: 80 ms → walking continues; 0.3 s → stand; persistent at five gait phases → stand, then joint hold.
+
+**Overhead** (realtime, concurrent WBC): gate 258–264 µs median, about 2.6 % of the MPC tick; 120–129 µs without the defect evaluation. No measurable effect on WBC latency or policy arrival.
+
+**Regression:** WBC demo matrix (ground truth) identical to the 94a2b95 baseline. ctest 163/163.

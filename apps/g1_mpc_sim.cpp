@@ -18,6 +18,7 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -54,6 +55,8 @@ int main(int argc, char** argv) {
   int steps_prev = 0;
   double inject_nan = -1.0;   // fault injection: a NaN joint velocity in the sensor stream from this time [s]
   double inject_nan_for = 1e9;  // ... for this long [s] (default: permanently)
+  std::string plan_fault;       // --inject-plan-fault: non_finite | initial_state | defect | late_friction | solver
+  double plan_fault_t = -1.0, plan_fault_dur = 0.0;
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
@@ -75,6 +78,11 @@ int main(int argc, char** argv) {
     else if (a == "--no-safety") use_safety = false;
     else if (a == "--inject-nan") inject_nan = std::stod(next());
     else if (a == "--inject-nan-for") inject_nan_for = std::stod(next());
+    else if (a == "--inject-plan-fault") {  // KIND T DURATION: corrupt every MPC plan in [T, T + DURATION) (D-041)
+      plan_fault = next();
+      plan_fault_t = std::stod(next());
+      plan_fault_dur = std::stod(next());
+    }
     else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
     else if (a == "--print-footholds") print_footholds = true;
     else if (a == "--realtime") realtime = true;
@@ -163,15 +171,30 @@ int main(int argc, char** argv) {
               ccfg.getString("mpc.horizon").c_str(), ccfg.getString("mpc.dt").c_str(), ccfg.getString("mpc.policy_delay").c_str(),
               estimator == "kf" ? "ESTIMATED (contact-aided KF: encoders, IMU, kinematics)" : "GROUND TRUTH", simulator.describe().c_str());
   std::FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
+  // Per-stage defect profile of a plan as "d0;d1;...;dN-1" (CSV diagnostics; empty on ticks without an MPC solve).
+  const int horizon = ccfg.getInt("mpc.horizon");
+  auto profile = [horizon](bool ticked, const std::array<float, mpc::PlanGate::kMaxStages>& a) {
+    std::string out;
+    if (!ticked) return out;
+    char b[24];
+    for (int k = 0; k < std::min(horizon, mpc::PlanGate::kMaxStages); ++k) {
+      std::snprintf(b, sizeof b, k ? ";%.2e" : "%.2e", static_cast<double>(a[static_cast<std::size_t>(k)]));
+      out += b;
+    }
+    return out;
+  };
   if (csv)
     std::fprintf(csv, "t,phase,ok,fallback,policy_ok,policy_age,stance_pl_l,stance_pl_r,contact_l,contact_r,com_ref_x,com_ref_y,com_ref_z,"
                       "com_x,com_y,com_z,ori_err,mpc_fz_l,mpc_fz_r,wbc_fz_l,wbc_fz_r,gt_fz_l,gt_fz_r,swing_ref_l_z,swing_ref_r_z,sole_l_z,"
-                      "sole_r_z,mpc_ticked,mpc_published,mpc_reason,mpc_us,wbc_us,tau_ratio,other_contacts,steps,cop_margin_mm,friction_use,mpc_copx_l,mpc_copy_l,mpc_copx_r,mpc_copy_r\n");
+                      "sole_r_z,mpc_ticked,mpc_published,mpc_reason,mpc_us,wbc_us,tau_ratio,other_contacts,steps,cop_margin_mm,friction_use,mpc_copx_l,mpc_copy_l,mpc_copx_r,mpc_copy_r,"
+                      "gate_us,init_err,def_hlin,def_hang,def_pos,def_ori,def_joint,def_stage,stance_res_plan,stance_res0_lin,stance_res0_ang,cone_viol,"
+                      "st_hang,st_pos,st_ori,stage_profile_hang,stage_profile_pos,stage_profile_ori\n");
 
   const double dt = 0.002;
   const double mg = robot.mass() * 9.81;
   bool fell = false;
-  Stats mpc_us, wbc_us, mpc_cold;
+  Stats mpc_us, wbc_us, mpc_cold, gate_us;
+  std::array<double, 7> worst_gate{};  // initial state, defects (hlin, hang, pos, ori, joint), plan stance rows
   RegularizationStats reg_stats;
   std::map<std::string, int> reject;
   std::map<std::string, int> other_pairs;
@@ -205,6 +228,15 @@ int main(int argc, char** argv) {
       wake_late_us.add(diffUs(woke, deadline));
     }
     if (stop_at >= 0.0 && tick == std::lround(stop_at / dt)) ctl.setGait(planning::GaitMode::Stand);  // finish the step, then stand
+    if (!plan_fault.empty() && tick == std::lround(plan_fault_t / dt)) {
+      const std::map<std::string, mpc::PlanFault> kinds{{"non_finite", mpc::PlanFault::NonFinite},
+                                                         {"initial_state", mpc::PlanFault::InitialState},
+                                                         {"defect", mpc::PlanFault::Defect},
+                                                         {"late_friction", mpc::PlanFault::LateFriction},
+                                                         {"solver", mpc::PlanFault::SolverFailure}};
+      if (!kinds.count(plan_fault)) throw std::runtime_error("unknown --inject-plan-fault kind " + plan_fault);
+      ctl.injectPlanFault(kinds.at(plan_fault), static_cast<int>(std::lround(plan_fault_dur / ccfg.getDouble("mpc.dt"))));
+    }
     Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
     if (push[0] >= 0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
     simulator.setExternalWrench("pelvis", w);
@@ -226,6 +258,11 @@ int main(int argc, char** argv) {
       (s.mpc_ticks == 1 ? mpc_cold : mpc_us).add(s.mpc_info.total_us);
       if (!s.mpc_info.published) ++reject[s.mpc_info.reason];
       if (s.mpc_info.published) worst_stance_res = std::max(worst_stance_res, s.mpc_info.gate.stance_res_lin);
+      if (s.mpc_ticks > 1) gate_us.add(s.mpc_info.gate.gate_us);
+      const auto& gg = s.mpc_info.gate;
+      for (int k = 0; k < 7; ++k)
+        worst_gate[k] = std::max(worst_gate[k], std::array<double, 7>{{gg.initial_state_error, gg.defect_hlin, gg.defect_hang, gg.defect_pos,
+                                                                       gg.defect_ori, gg.defect_joint, gg.stance_res_max}}[static_cast<std::size_t>(k)]);
     }
     if (s.policy_ok) {
       const double fz = s.sample.wrench[0](2) + s.sample.wrench[1](2);
@@ -251,7 +288,7 @@ int main(int argc, char** argv) {
     }
     steps_prev = s.steps;
     if (csv)
-      std::fprintf(csv, "%.4f,%s,%d,%d,%d,%.4f,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%d,%d,%s,%.0f,%.0f,%.3f,%d,%d,%.1f,%.3f,%.4f,%.4f,%.4f,%.4f\n",
+      std::fprintf(csv, "%.4f,%s,%d,%d,%d,%.4f,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%d,%d,%s,%.0f,%.0f,%.3f,%d,%d,%.1f,%.3f,%.4f,%.4f,%.4f,%.4f,%.0f,%.3e,%.3e,%.3e,%.3e,%.3e,%.3e,%d,%.3e,%.3e,%.3e,%.3e,%d,%d,%d,%s,%s,%s\n",
                    t, s.phase, out.ok, s.fallback, s.policy_ok, s.policy_age, s.sample.stance[0], s.sample.stance[1], s.contact[0], s.contact[1],
                    s.com_ref.x(), s.com_ref.y(), s.com_ref.z(), s.com.x(), s.com.y(), s.com.z(), s.orientation_error, s.sample.wrench[0](2),
                    s.sample.wrench[1](2), out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), s.swing_ref[0].z(),
@@ -263,7 +300,16 @@ int main(int argc, char** argv) {
                    s.sample.wrench[0](2) > 1.0 ? -s.sample.wrench[0](4) / s.sample.wrench[0](2) : 0.0,
                    s.sample.wrench[0](2) > 1.0 ? s.sample.wrench[0](3) / s.sample.wrench[0](2) : 0.0,
                    s.sample.wrench[1](2) > 1.0 ? -s.sample.wrench[1](4) / s.sample.wrench[1](2) : 0.0,
-                   s.sample.wrench[1](2) > 1.0 ? s.sample.wrench[1](3) / s.sample.wrench[1](2) : 0.0);
+                   s.sample.wrench[1](2) > 1.0 ? s.sample.wrench[1](3) / s.sample.wrench[1](2) : 0.0,
+                   s.mpc_ticked ? s.mpc_info.gate.gate_us : 0.0, s.mpc_ticked ? s.mpc_info.gate.initial_state_error : 0.0,
+                   s.mpc_ticked ? s.mpc_info.gate.defect_hlin : 0.0, s.mpc_ticked ? s.mpc_info.gate.defect_hang : 0.0,
+                   s.mpc_ticked ? s.mpc_info.gate.defect_pos : 0.0, s.mpc_ticked ? s.mpc_info.gate.defect_ori : 0.0,
+                   s.mpc_ticked ? s.mpc_info.gate.defect_joint : 0.0, s.mpc_ticked ? s.mpc_info.gate.defect_stage : -1,
+                   s.mpc_ticked ? s.mpc_info.gate.stance_res_max : 0.0, s.mpc_ticked ? s.mpc_info.gate.stance_res_lin : 0.0,
+                   s.mpc_ticked ? s.mpc_info.gate.stance_res_ang : 0.0, s.mpc_ticked ? s.mpc_info.gate.cone_violation : 0.0,
+                   s.mpc_ticked ? s.mpc_info.gate.defect_group_stage[1] : -1, s.mpc_ticked ? s.mpc_info.gate.defect_group_stage[2] : -1,
+                   s.mpc_ticked ? s.mpc_info.gate.defect_group_stage[3] : -1, profile(s.mpc_ticked, s.mpc_info.gate.stage_hang).c_str(),
+                   profile(s.mpc_ticked, s.mpc_info.gate.stage_pos).c_str(), profile(s.mpc_ticked, s.mpc_info.gate.stage_ori).c_str());
     simulator.setCommand(cmd);
     simulator.advance(dt);
     if (realtime) {
@@ -290,6 +336,10 @@ int main(int argc, char** argv) {
   for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);
   std::printf(" | cold start %.1f ms | per tick median %.2f ms, P99 %.2f, max %.2f (lockstep: not fed back to time)\n",
               mpc_cold.max() * 1e-3, mpc_us.pct(0.5) * 1e-3, mpc_us.pct(0.99) * 1e-3, mpc_us.max() * 1e-3);
+  std::printf("gate (every plan, D-041): time median %.0f us, P99 %.0f, max %.0f | max initial-state error %.1e | max defects: hbar lin %.1e m/s, "
+              "hbar ang %.1e m^2/s, base pos %.1e m, ori %.1e rad, joints %.1e rad | max plan stance rows (k >= 1) %.1e m/s\n",
+              gate_us.pct(0.5), gate_us.pct(0.99), gate_us.max(), worst_gate[0], worst_gate[1], worst_gate[2], worst_gate[3], worst_gate[4],
+              worst_gate[5], worst_gate[6]);
   std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
               "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
               s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);

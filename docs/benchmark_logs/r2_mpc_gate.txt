@@ -1,0 +1,197 @@
+# Review finding 2 (D-041): MPC publication gate. Laptop, MuJoCo, lockstep unless stated. 2026-12-13
+
+## 1. Threshold-setting data: nominal walk matrix (11 runs) with the gate evaluated but no defect thresholds
+== nominal: 11 runs, 10489 MPC ticks (cold starts excluded), published 10477
+metric           unit      median       P95       P99       max  worst run (t)
+def_hlin         m/s     3.47e-17  1.04e-16  7.29e-15  2.44e-13  walk_8 (5.2600 s)
+def_hang         m^2/s   4.58e-06  6.93e-05  3.63e-04  1.19e-03  walk_5 (5.7800 s)
+def_pos          m       1.49e-06  2.87e-05  8.07e-05  7.89e-04  walk_5 (5.7800 s)
+def_ori          rad     7.14e-06  1.04e-04  2.81e-04  1.63e-03  walk_5 (5.7800 s)
+def_joint        rad     1.11e-16  2.22e-16  7.94e-15  5.15e-13  walk_7 (1.9800 s)
+init_err         -       3.49e-18  5.51e-16  2.13e-15  5.88e-15  walk_6 (2.4800 s)
+stance_res0_lin  m/s     3.57e-05  7.90e-04  2.74e-03  1.37e-02  walk_5 (5.7600 s)
+stance_res0_ang  rad/s   8.71e-05  1.68e-03  4.47e-03  2.15e-02  walk_10 (10.1200 s)
+stance_res_plan  m/s     1.07e-05  5.39e-04  3.25e-03  3.56e-02  walk_5 (5.7800 s)
+gate_us          us      2.60e+02  3.22e+02  3.50e+02  7.82e+02  walk_9 (7.5000 s)
+mpc_us           us      9.62e+03  1.20e+04  1.30e+04  2.07e+04  walk_2 (12.9800 s)
+  hang: argmax-stage counts [(23, 6822), (24, 1393), (0, 1151), (22, 221), (1, 133)] | per-stage P99: 0:6.9e-05 1:3.6e-05 2:2.3e-05 3:1.5e-05 4:1.0e-05 5:8.8e-06 6:6.5e-06 7:5.7e-06 8:5.2e-06 9:3.9e-06 10:5.2e-06 11:6.7e-06 12:9.8e-06 13:1.3e-05 14:1.5e-05 15:1.3e-05 16:1.2e-05 17:1.2e-05 18:1.1e-05 19:1.0e-05 20:1.1e-05 21:2.3e-05 22:4.4e-05 23:1.0e-04 24:1.3e-04
+  hang: window stages 0-5 max 1.02e-03, P99 6.90e-05 | stages 6-24 max 1.19e-03, P99 1.33e-04
+  pos: argmax-stage counts [(23, 5902), (0, 2371), (24, 1398), (2, 111), (1, 93)] | per-stage P99: 0:1.8e-05 1:1.4e-05 2:9.9e-06 3:8.5e-06 4:8.8e-06 5:8.3e-06 6:6.3e-06 7:4.8e-06 8:3.7e-06 9:3.0e-06 10:3.1e-06 11:4.2e-06 12:6.3e-06 13:1.7e-05 14:1.7e-05 15:1.2e-05 16:8.7e-06 17:1.2e-05 18:1.2e-05 19:8.5e-06 20:9.0e-06 21:1.1e-05 22:1.4e-05 23:2.7e-05 24:2.6e-05
+  pos: window stages 0-5 max 1.27e-04, P99 1.77e-05 | stages 6-24 max 7.89e-04, P99 2.73e-05
+  ori: argmax-stage counts [(23, 3751), (0, 3399), (24, 2771), (12, 46), (22, 45)] | per-stage P99: 0:4.5e-05 1:2.2e-05 2:2.2e-05 3:1.6e-05 4:1.7e-05 5:1.6e-05 6:1.3e-05 7:9.7e-06 8:7.5e-06 9:6.8e-06 10:7.1e-06 11:8.8e-06 12:1.3e-05 13:3.0e-05 14:2.3e-05 15:1.7e-05 16:1.7e-05 17:1.9e-05 18:1.9e-05 19:1.7e-05 20:2.2e-05 21:3.8e-05 22:5.5e-05 23:1.3e-04 24:1.0e-04
+  ori: window stages 0-5 max 3.54e-04, P99 4.54e-05 | stages 6-24 max 1.63e-03, P99 1.25e-04
+  per run max (hang, pos, ori) and rejections:
+    walk_1: 2.24e-09 4.97e-09 2.51e-09 rejected {}
+    walk_2: 9.88e-04 2.87e-04 3.05e-04 rejected {}
+    walk_3: 2.64e-04 4.23e-05 2.40e-04 rejected {}
+    walk_4: 8.21e-04 1.06e-04 4.03e-04 rejected {}
+    walk_5: 1.19e-03 7.89e-04 1.63e-03 rejected {'stance_residual': 6}
+    walk_6: 5.08e-04 5.31e-05 3.47e-04 rejected {}
+    walk_7: 2.54e-04 6.14e-05 4.76e-04 rejected {}
+    walk_8: 1.62e-04 4.80e-05 2.44e-04 rejected {}
+    walk_9: 1.00e-03 6.42e-04 1.34e-03 rejected {'stance_residual': 6}
+    walk_10: 1.03e-03 4.04e-04 4.03e-04 rejected {}
+    walk_11: 7.79e-04 1.07e-04 4.09e-04 rejected {}
+
+## 2. Source of the defects: SQP iterations per tick (walk vx 0.2, 10 s; diagnostic only, the configuration keeps 1)
+iterations 1: max initial-state error 2.7e-15 | max defects: hbar lin 1.8e-13 m/s, hbar ang 1.2e-03 m^2/s, base pos 7.9e-04 m, ori 1.6e-03 rad, joints 8.4e-14 rad | max plan stance rows (k >= 1) 3.6e-02 m/s
+iterations 2: max initial-state error 6.9e-18 | max defects: hbar lin 9.4e-17 m/s, hbar ang 5.0e-06 m^2/s, base pos 7.2e-06 m, ori 2.2e-05 rad, joints 5.2e-15 rad | max plan stance rows (k >= 1) 7.4e-04 m/s
+iterations 3: max initial-state error 6.9e-18 | max defects: hbar lin 7.6e-17 m/s, hbar ang 3.8e-07 m^2/s, base pos 4.2e-07 m, ori 9.7e-07 rad, joints 7.2e-16 rad | max plan stance rows (k >= 1) 1.4e-05 m/s
+terminal-stage rollout (warm start x_N = F(x_N-1, u_N-1)) on/off: identical defects (hypothesis rejected, change reverted)
+
+## 3. Rejections a threshold set would cause on the nominal data
+== nominal
+  phys (CoP 5 mm, v 25 mm/s, w 50 mrad/s): thresholds hang 9.8e-04 pos 5.0e-04 ori 1.0e-03 | rejected by window 1, by tail only-or-also 18 | walk_2: window 0, tail 4; walk_5: window 1, tail 7; walk_9: window 0, tail 6; walk_10: window 0, tail 1
+  phys (CoP 3 mm, v 15 mm/s, w 30 mrad/s): thresholds hang 5.9e-04 pos 3.0e-04 ori 6.0e-04 | rejected by window 6, by tail only-or-also 37 | walk_2: window 0, tail 8; walk_4: window 1, tail 3; walk_5: window 3, tail 11; walk_9: window 1, tail 10; walk_10: window 0, tail 2; walk_11: window 1, tail 3
+  phys (CoP 10 mm, v 50 mm/s, w 100 mrad/s): thresholds hang 2.0e-03 pos 1.0e-03 ori 2.0e-03 | rejected by window 0, by tail only-or-also 0 | 
+
+## 4. Validation, first pass (re-seed after every rejection): cascades
+armature_02       stands rej   0/ 700                                    win hang 5.6e-04 pos 2.2e-05 ori 8.3e-05 | tail hang 2.8e-04 pos 2.4e-05 ori 1.3e-04 | stale     0 | nominal 0x0, | x 1.2782
+back_turn         stands rej   0/ 700                                    win hang 3.0e-04 pos 4.2e-05 ori 8.0e-05 | tail hang 4.2e-04 pos 5.7e-05 ori 2.9e-04 | stale     0 | nominal 0x0, | x 0.0003
+com_x2            stands rej   7/ 700 [stance_residual_plan: 7]          win hang 4.6e-04 pos 1.2e-04 ori 3.5e-04 | tail hang 1.8e-03 pos 7.5e-04 ori 1.4e-03 | stale    39 | nominal 0x0, | x 0.3842
+com_y2            stands rej   7/ 700 [stance_residual_plan: 7]          win hang 1.0e-03 pos 1.0e-04 ori 3.5e-04 | tail hang 1.9e-03 pos 1.6e-03 ori 2.6e-03 | stale    39 | nominal 0x0, | x 1.1497
+delay_4ms         stands rej   7/ 700 [stance_residual_plan: 7]          win hang 5.4e-04 pos 1.1e-04 ori 3.4e-04 | tail hang 1.7e-03 pos 7.3e-04 ori 1.2e-03 | stale    39 | nominal 0x0, | x 0.3834
+fast_cadence      stands rej   0/ 700                                    win hang 6.6e-04 pos 3.5e-05 ori 1.3e-04 | tail hang 2.7e-04 pos 5.5e-05 ori 3.7e-04 | stale     0 | nominal 0x0, | x 1.5352
+friction_04       stands rej   7/ 700 [stance_residual_plan: 7]          win hang 5.6e-04 pos 1.1e-04 ori 3.3e-04 | tail hang 1.6e-03 pos 7.3e-04 ori 1.2e-03 | stale    39 | nominal 0x0, | x 0.3839
+high_step         stands rej   0/ 700                                    win hang 1.9e-04 pos 7.4e-05 ori 1.2e-04 | tail hang 3.5e-04 pos 4.6e-05 ori 1.5e-04 | stale     0 | nominal 0x0, | x 0.0034
+kf_noise          stands rej   0/ 700                                    win hang 7.4e-04 pos 5.7e-05 ori 2.5e-04 | tail hang 7.4e-04 pos 8.6e-05 ori 5.6e-04 | stale     0 | nominal 0x0, | x 1.2951
+lateral_fast      stands rej   0/ 700                                    win hang 2.8e-04 pos 4.7e-05 ori 3.4e-04 | tail hang 4.2e-04 pos 9.5e-05 ori 6.5e-04 | stale     0 | nominal 0x0, | x 0.0037
+mass_m10          stands rej   8/ 700 [stance_residual: 1] [stance_residual_plan: 7] win hang 8.1e-05 pos 7.7e-05 ori 1.9e-04 | tail hang 4.7e-03 pos 1.5e-03 ori 2.6e-03 | stale    49 | nominal 0x0, | x 0.0578
+mass_p10          stands rej   0/ 700                                    win hang 4.7e-04 pos 4.5e-05 ori 1.6e-04 | tail hang 2.9e-04 pos 7.0e-05 ori 2.4e-04 | stale     0 | nominal 0x0, | x 1.3076
+push_stand_14     stands rej   0/ 350                                    win hang 4.8e-05 pos 5.6e-05 ori 5.4e-05 | tail hang 1.0e-05 pos 3.2e-06 ori 9.0e-06 | stale     0 | nominal 0x0, | x 0.0012
+push_stand_20     stands rej   0/ 350                                    win hang 6.0e-05 pos 1.2e-04 ori 1.6e-04 | tail hang 1.4e-04 pos 2.6e-05 ori 6.5e-05 | stale     0 | nominal 0x0, | x 0.0016
+push_stand_f10    stands rej   0/ 350                                    win hang 1.2e-05 pos 3.6e-05 ori 6.1e-05 | tail hang 1.4e-05 pos 5.0e-06 ori 4.2e-07 | stale     0 | nominal 0x0, | x -0.0006
+push_walk_back    stands rej  11/ 550 [stance_residual_plan: 11]         win hang 5.7e-04 pos 1.4e-04 ori 3.9e-04 | tail hang 1.6e-03 pos 8.0e-04 ori 1.3e-03 | stale    79 | nominal 0x0, | x 0.3846
+push_walk_fwd     stands rej  21/ 550 [defect: 6] [defect_tail: 9] [stance_residual: 1] [stance_residual_plan: 5] win hang 2.8e-03 pos 5.0e-04 ori 9.2e-04 | tail hang 2.2e-02 pos 7.3e-04 ori 9.1e-03 | stale   148 | nominal 0x0, | x 0.3826
+push_walk_lat     stands rej   7/ 550 [stance_residual_plan: 7]          win hang 5.7e-04 pos 1.2e-04 ori 3.4e-04 | tail hang 1.6e-03 pos 7.8e-04 ori 1.3e-03 | stale    39 | nominal 0x0, | x 0.3839
+reject_defect     stands rej   7/ 450 [defect: 3] [stance_residual_plan: 4] win hang 5.7e-04 pos 5.0e-03 ori 2.4e-04 | tail hang 1.7e-03 pos 3.5e-04 ori 2.4e-03 | stale    39 | nominal 0x0, | x 0.2743
+reject_short_008  stands rej   7/ 450 [solver: 4] [stance_residual_plan: 3] win hang 5.7e-04 pos 1.6e-04 ori 2.4e-04 | tail hang 1.7e-03 pos 3.5e-04 ori 2.4e-03 | stale    39 | nominal 0x0, | x 0.2743
+reject_short_03   stands rej  15/ 450 [solver: 15]                       win hang 5.7e-04 pos 1.6e-04 ori 2.4e-04 | tail hang 1.7e-03 pos 3.5e-04 ori 2.4e-03 | stale   119 | nominal 0x0, | x 0.2743
+reject_stand      stands rej 250/ 350 [solver: 250]                      win hang 8.0e-07 pos 1.3e-06 ori 2.4e-06 | tail hang 1.7e-06 pos 1.1e-06 ori 3.0e-06 | stale  2459 | fallback 0x200, | x -0.0046
+reject_walk_5.0   stands rej 250/ 450 [solver: 250]                      win hang 5.7e-04 pos 1.6e-04 ori 2.4e-04 | tail hang 1.7e-03 pos 3.5e-04 ori 2.4e-03 | stale  2459 | fallback 0x200, | x 0.2752
+reject_walk_5.25  stands rej 237/ 450 [solver: 237]                      win hang 2.1e-03 pos 3.1e-04 ori 7.6e-04 | tail hang 1.5e-02 pos 4.3e-04 ori 6.2e-03 | stale  2329 | fallback 0x200, | x 0.3795
+reject_walk_5.45  stands rej 227/ 450 [solver: 227]                      win hang 2.3e-03 pos 2.2e-04 ori 5.1e-04 | tail hang 4.8e-03 pos 5.3e-04 ori 1.7e-03 | stale  2229 | fallback 0x200, | x 0.3796
+reject_walk_5.65  stands rej 217/ 450 [solver: 217]                      win hang 7.1e-04 pos 3.6e-04 ori 1.2e-03 | tail hang 1.5e-03 pos 7.7e-04 ori 1.5e-03 | stale  2129 | fallback 0x200, | x 0.3799
+reject_walk_5.85  stands rej 213/ 450 [solver: 207] [stance_residual_plan: 6] win hang 5.7e-04 pos 1.1e-04 ori 3.3e-04 | tail hang 1.7e-03 pos 7.2e-04 ori 1.2e-03 | stale  2089 | fallback 0x200, | x 0.3800
+stop_start        stands rej  11/ 650 [stance_residual_plan: 11]         win hang 7.8e-04 pos 1.5e-04 ori 3.5e-04 | tail hang 1.8e-03 pos 8.6e-04 ori 1.4e-03 | stale    79 | nominal 0x0, | x 0.5232
+
+## 5. Validation, final (warm continuation after physical rejections; thresholds of mpc.conf)
+armature_02       stands rej   0/ 700                                    win hang 5.6e-04 pos 2.2e-05 ori 8.3e-05 | tail hang 2.8e-04 pos 2.4e-05 ori 1.3e-04 | stale     0 | nominal 0x0, | x 1.2782
+back_turn         stands rej   0/ 700                                    win hang 3.0e-04 pos 4.2e-05 ori 8.0e-05 | tail hang 4.2e-04 pos 5.7e-05 ori 2.9e-04 | stale     0 | nominal 0x0, | x 0.0003
+com_x2            stands rej   1/ 700 [stance_residual_plan: 1]          win hang 4.6e-04 pos 8.4e-05 ori 3.5e-04 | tail hang 4.9e-04 pos 1.1e-04 ori 4.2e-04 | stale     0 | nominal 0x0, | x 1.2898
+com_y2            stands rej   1/ 700 [stance_residual_plan: 1]          win hang 1.0e-03 pos 1.0e-04 ori 3.5e-04 | tail hang 1.1e-03 pos 7.5e-05 ori 2.9e-04 | stale     0 | nominal 0x0, | x 1.2922
+delay_4ms         stands rej   1/ 700 [stance_residual_plan: 1]          win hang 5.4e-04 pos 8.0e-05 ori 3.4e-04 | tail hang 6.8e-04 pos 1.0e-04 ori 4.0e-04 | stale     0 | nominal 0x0, | x 1.2874
+fast_cadence      stands rej   0/ 700                                    win hang 6.6e-04 pos 3.5e-05 ori 1.3e-04 | tail hang 2.7e-04 pos 5.5e-05 ori 3.7e-04 | stale     0 | nominal 0x0, | x 1.5352
+friction_04       stands rej   1/ 700 [stance_residual_plan: 1]          win hang 5.6e-04 pos 7.7e-05 ori 3.3e-04 | tail hang 7.1e-04 pos 1.1e-04 ori 4.0e-04 | stale     0 | nominal 0x0, | x 1.2884
+high_step         stands rej   0/ 700                                    win hang 1.9e-04 pos 7.4e-05 ori 1.2e-04 | tail hang 3.5e-04 pos 4.6e-05 ori 1.5e-04 | stale     0 | nominal 0x0, | x 0.0034
+kf_noise          stands rej   0/ 700                                    win hang 7.4e-04 pos 5.7e-05 ori 2.5e-04 | tail hang 7.4e-04 pos 8.6e-05 ori 5.6e-04 | stale     0 | nominal 0x0, | x 1.2951
+lateral_fast      stands rej   0/ 700                                    win hang 2.8e-04 pos 4.7e-05 ori 3.4e-04 | tail hang 4.2e-04 pos 9.5e-05 ori 6.5e-04 | stale     0 | nominal 0x0, | x 0.0037
+mass_m10          stands rej  11/ 700 [stance_residual: 9] [stance_residual_plan: 2] win hang 8.5e-04 pos 6.8e-05 ori 2.7e-04 | tail hang 5.3e-04 pos 1.1e-04 ori 3.8e-04 | stale     0 | nominal 0x0, | x 1.2719
+mass_p10          stands rej   0/ 700                                    win hang 4.7e-04 pos 4.5e-05 ori 1.6e-04 | tail hang 2.9e-04 pos 7.0e-05 ori 2.4e-04 | stale     0 | nominal 0x0, | x 1.3076
+push_stand_14     stands rej   0/ 350                                    win hang 4.8e-05 pos 5.6e-05 ori 5.4e-05 | tail hang 1.0e-05 pos 3.2e-06 ori 9.0e-06 | stale     0 | nominal 0x0, | x 0.0012
+push_stand_20     stands rej   0/ 350                                    win hang 6.0e-05 pos 1.2e-04 ori 1.6e-04 | tail hang 1.4e-04 pos 2.6e-05 ori 6.5e-05 | stale     0 | nominal 0x0, | x 0.0016
+push_stand_f10    stands rej   0/ 350                                    win hang 1.2e-05 pos 3.6e-05 ori 6.1e-05 | tail hang 1.4e-05 pos 5.0e-06 ori 4.2e-07 | stale     0 | nominal 0x0, | x -0.0006
+push_walk_back    stands rej   3/ 550 [stance_residual: 2] [stance_residual_plan: 1] win hang 5.7e-04 pos 1.1e-04 ori 3.9e-04 | tail hang 7.1e-04 pos 1.2e-04 ori 4.2e-04 | stale     0 | nominal 0x0, | x 0.9868
+push_walk_fwd     stands rej   2/ 550 [stance_residual: 1] [stance_residual_plan: 1] win hang 8.9e-04 pos 7.9e-05 ori 3.4e-04 | tail hang 8.0e-04 pos 1.1e-04 ori 4.0e-04 | stale     0 | nominal 0x0, | x 0.9868
+push_walk_lat     stands rej   2/ 550 [stance_residual: 1] [stance_residual_plan: 1] win hang 5.7e-04 pos 8.7e-05 ori 3.4e-04 | tail hang 7.1e-04 pos 1.1e-04 ori 4.0e-04 | stale     0 | nominal 0x0, | x 0.9868
+reject_defect     stands rej   4/ 450 [defect: 3] [stance_residual_plan: 1] win hang 5.7e-04 pos 5.0e-03 ori 3.3e-04 | tail hang 7.1e-04 pos 1.1e-04 ori 4.0e-04 | stale     0 | nominal 0x0, | x 0.7708
+reject_short_008  stands rej   6/ 450 [solver: 4] [stance_residual_plan: 2] win hang 5.7e-04 pos 1.1e-04 ori 3.4e-04 | tail hang 1.4e-03 pos 3.5e-04 ori 2.4e-03 | stale    19 | nominal 0x0, | x 0.7708
+reject_short_03   stands rej  15/ 450 [solver: 15]                       win hang 5.7e-04 pos 1.6e-04 ori 2.4e-04 | tail hang 1.7e-03 pos 3.5e-04 ori 2.4e-03 | stale   119 | nominal 0x0, | x 0.2743
+reject_stand      stands rej 250/ 350 [solver: 250]                      win hang 8.0e-07 pos 1.3e-06 ori 2.4e-06 | tail hang 1.7e-06 pos 1.1e-06 ori 3.0e-06 | stale  2459 | fallback 0x200, | x -0.0046
+reject_walk_5.0   stands rej 250/ 450 [solver: 250]                      win hang 5.7e-04 pos 1.6e-04 ori 2.4e-04 | tail hang 1.7e-03 pos 3.5e-04 ori 2.4e-03 | stale  2459 | fallback 0x200, | x 0.2752
+reject_walk_5.25  stands rej 237/ 450 [solver: 237]                      win hang 2.1e-03 pos 3.1e-04 ori 7.6e-04 | tail hang 1.5e-02 pos 4.3e-04 ori 6.2e-03 | stale  2329 | fallback 0x200, | x 0.3795
+reject_walk_5.45  stands rej 227/ 450 [solver: 227]                      win hang 2.3e-03 pos 2.2e-04 ori 5.1e-04 | tail hang 4.8e-03 pos 5.3e-04 ori 1.7e-03 | stale  2229 | fallback 0x200, | x 0.3796
+reject_walk_5.65  stands rej 217/ 450 [solver: 217]                      win hang 7.1e-04 pos 3.6e-04 ori 1.2e-03 | tail hang 1.5e-03 pos 7.7e-04 ori 1.5e-03 | stale  2129 | fallback 0x200, | x 0.3799
+reject_walk_5.85  stands rej 208/ 450 [solver: 207] [stance_residual_plan: 1] win hang 5.7e-04 pos 9.9e-05 ori 3.3e-04 | tail hang 4.4e-03 pos 1.8e-03 ori 2.8e-03 | stale  2029 | fallback 0x200, | x 0.3805
+stop_start        stands rej   3/ 650 [stance_residual: 2] [stance_residual_plan: 1] win hang 7.8e-04 pos 8.9e-05 ori 3.5e-04 | tail hang 1.9e-03 pos 6.4e-04 ori 1.9e-03 | stale     0 | nominal 0x0, | x 0.6726
+
+## 6. Persistent rejection while walking BEFORE the recovery (frozen references, planner kept stepping)
+== before_0.08
+mpc: ticks 550, published 546, rejected 4 [solver: 4] 
+safety: mode nominal (latched faults 0x0, escalated at -1.000 s) | degraded ticks 9 (torque clamped/rate-limited 0), fallback ticks 0, damping ticks 0
+t 12.000 s | base (0.9868, 0.0730, 0.7721), yaw 0.001 rad, base speed 0.016 m/s | planner mode stepping | standing | wall 9.4 s
+== before_0.3
+FALL detected at t = 5.944 s (base height 0.399 m)
+mpc: ticks 248, published 212, rejected 36 [solver: 30] [stance_residual: 6] 
+safety: mode damping (latched faults 0x318, escalated at 5.270 s) | degraded ticks 50 (torque clamped/rate-limited 0), fallback ticks 44, damping ticks 337
+t 5.944 s | base (0.3279, 0.1596, 0.3990), yaw 0.484 rad, base speed 0.889 m/s | planner mode stepping | FELL | wall 5.2 s
+== before_10
+FALL detected at t = 5.944 s (base height 0.399 m)
+mpc: ticks 248, published 200, rejected 48 [solver: 48] 
+safety: mode damping (latched faults 0x318, escalated at 5.270 s) | degraded ticks 50 (torque clamped/rate-limited 0), fallback ticks 44, damping ticks 337
+t 5.944 s | base (0.3279, 0.1596, 0.3990), yaw 0.484 rad, base speed 0.889 m/s | planner mode stepping | FELL | wall 5.2 s
+== before_stand
+mpc: ticks 350, published 100, rejected 250 [solver: 250] 
+safety: mode fallback (latched faults 0x200, escalated at 3.182 s) | degraded ticks 50 (torque clamped/rate-limited 0), fallback ticks 2409, damping ticks 0
+t 8.000 s | base (-0.0046, 0.0000, 0.7697), yaw 0.000 rad, base speed 0.001 m/s | planner mode stand | standing | wall 5.5 s
+
+## 7. Final nominal matrix with the gate active
+== final: 11 runs, 10489 MPC ticks (cold starts excluded), published 10461
+metric           unit      median       P95       P99       max  worst run (t)
+def_hlin         m/s     3.47e-17  1.11e-16  7.40e-15  2.44e-13  walk_8 (5.2600 s)
+def_hang         m^2/s   4.58e-06  6.34e-05  3.34e-04  1.03e-03  walk_10 (10.0000 s)
+def_pos          m       1.50e-06  2.85e-05  7.76e-05  4.04e-04  walk_10 (10.0000 s)
+def_ori          rad     7.15e-06  1.03e-04  2.76e-04  4.76e-04  walk_7 (16.2400 s)
+def_joint        rad     1.11e-16  2.22e-16  7.94e-15  5.15e-13  walk_7 (1.9800 s)
+init_err         -       3.52e-18  5.53e-16  2.12e-15  5.88e-15  walk_6 (2.4800 s)
+stance_res0_lin  m/s     3.55e-05  8.31e-04  2.90e-03  1.37e-02  walk_5 (5.7600 s)
+stance_res0_ang  rad/s   8.72e-05  1.72e-03  4.97e-03  2.15e-02  walk_10 (10.1200 s)
+stance_res_plan  m/s     1.06e-05  5.35e-04  2.94e-03  1.60e-02  walk_2 (10.8400 s)
+gate_us          us      2.41e+02  4.32e+02  4.93e+02  5.60e+03  walk_2 (25.7000 s)
+mpc_us           us      8.85e+03  1.44e+04  1.75e+04  1.26e+05  walk_2 (25.7200 s)
+  per run max (hang, pos, ori) and rejections:
+    walk_1: 2.24e-09 4.97e-09 2.51e-09 rejected {}
+    walk_2: 9.88e-04 2.87e-04 3.05e-04 rejected {'stance_residual_plan': 8}
+    walk_3: 2.64e-04 4.23e-05 2.40e-04 rejected {}
+    walk_4: 8.21e-04 1.06e-04 4.03e-04 rejected {'stance_residual_plan': 1}
+    walk_5: 1.02e-03 1.16e-04 3.92e-04 rejected {'stance_residual_plan': 1, 'stance_residual': 7, 'defect': 1}
+    walk_6: 5.08e-04 5.31e-05 3.47e-04 rejected {}
+    walk_7: 2.54e-04 6.14e-05 4.76e-04 rejected {}
+    walk_8: 1.62e-04 4.80e-05 2.44e-04 rejected {}
+    walk_9: 7.80e-04 1.16e-04 3.05e-04 rejected {'stance_residual_plan': 2, 'stance_residual': 6}
+    walk_10: 1.03e-03 4.04e-04 4.03e-04 rejected {'stance_residual_plan': 1}
+    walk_11: 7.79e-04 1.07e-04 4.09e-04 rejected {'stance_residual_plan': 1}
+== [1] --gait stand --duration 15
+t 15.000 s | base (0.0002, -0.0000, 0.7719), yaw 0.000 rad, base speed 0.000 m/s | planner mode stand | standing 
+== [2] --gait step --duration 30 --set gait.lip_reference=false --set gait.com_sway=1 --set gait.t_double=2.5 --set gait.t_swing=0.8 --set gait.unload_time=0.3
+t 30.000 s | base (0.0005, -0.1123, 0.7740), yaw 0.003 rad, base speed 0.004 m/s | planner mode stepping | standing 
+== [3] --gait step --duration 20
+t 20.000 s | base (0.0043, -0.0408, 0.7705), yaw 0.023 rad, base speed 0.182 m/s | planner mode stepping | standing 
+== [4] --gait walk --vx 0.1 --duration 20
+t 20.000 s | base (1.7814, -0.0435, 0.7719), yaw 0.029 rad, base speed 0.226 m/s | planner mode stepping | standing 
+== [5] --gait walk --vx 0.2 --duration 20
+t 20.000 s | base (2.4291, -0.0438, 0.7720), yaw 0.036 rad, base speed 0.251 m/s | planner mode stepping | standing 
+== [6] --gait walk --vx -0.05 --duration 20
+t 20.000 s | base (-0.8843, -0.0387, 0.7695), yaw 0.021 rad, base speed 0.193 m/s | planner mode stepping | standing 
+== [7] --gait walk --vy 0.05 --duration 20
+t 20.000 s | base (0.0049, 0.8485, 0.7694), yaw 0.021 rad, base speed 0.245 m/s | planner mode stepping | standing 
+== [8] --gait walk --wz 0.2 --duration 20
+t 20.000 s | base (0.0548, 0.0574, 0.7696), yaw -2.644 rad, base speed 0.182 m/s | planner mode stepping | standing 
+== [9] --gait walk --vx 0.1 --wz 0.15 --duration 20
+t 20.000 s | base (0.2933, 1.2961, 0.7714), yaw 2.740 rad, base speed 0.219 m/s | planner mode stepping | standing 
+== [10] --gait walk --vx 0.1 --duration 16 --stop-at 10
+t 16.000 s | base (0.8220, -0.0015, 0.7704), yaw 0.003 rad, base speed 0.000 m/s | planner mode stand | standing 
+== [11] --gait walk --vx 0.1 --duration 20 --estimator kf
+t 20.000 s | base (1.7821, -0.0439, 0.7714), yaw 0.032 rad, base speed 0.225 m/s | planner mode stepping | standing 
+
+## 8. Overhead, realtime scheduler (MPC worker + 500 Hz WBC loop), walk vx 0.1, 30 s, load average ~4
+== full_1
+mpc: ticks 1449, published 1448, rejected 1 [stance_residual_plan: 1] | cold start 50.8 ms | per tick median 9.80 ms, P99 14.20, max 17.47 
+gate (every plan, D-041): time median 258 us, P99 416, max 511 | 
+realtime: tick work (controller + plant) median 517 us, P99 1382, max 2059 | wake-up lateness median 65 us, P99 468, max 1379 | overruns 5 of 15000 ticks | MPC policy arrival age median 12.0 ms, P99 16.0, max 52.0 | deadline misses 2, inputs dropped 3
+wbc: failures 0, fallback ticks 0 | latency median 414 us, P99 1091, max 1712 | max |tau|/effort 0.48 | max feed-forward torque rate 20808 N m/s
+== full_2
+mpc: ticks 1448, published 1447, rejected 1 [stance_residual_plan: 1] | cold start 71.3 ms | per tick median 10.09 ms, P99 14.25, max 19.71 
+gate (every plan, D-041): time median 264 us, P99 408, max 524 | 
+realtime: tick work (controller + plant) median 519 us, P99 1383, max 2389 | wake-up lateness median 61 us, P99 415, max 912 | overruns 8 of 15000 ticks | MPC policy arrival age median 12.0 ms, P99 16.0, max 74.0 | deadline misses 3, inputs dropped 5
+wbc: failures 0, fallback ticks 0 | latency median 421 us, P99 1123, max 2070 | max |tau|/effort 0.48 | max feed-forward torque rate 20808 N m/s
+== nodefects_1
+mpc: ticks 1449, published 1449, rejected 0 | cold start 47.4 ms | per tick median 10.03 ms, P99 13.86, max 17.48 
+gate (every plan, D-041): time median 129 us, P99 210, max 317 | 
+realtime: tick work (controller + plant) median 506 us, P99 1306, max 2168 | wake-up lateness median 63 us, P99 237, max 930 | overruns 5 of 15000 ticks | MPC policy arrival age median 12.0 ms, P99 16.0, max 50.0 | deadline misses 1, inputs dropped 2
+wbc: failures 0, fallback ticks 0 | latency median 396 us, P99 1046, max 1766 | max |tau|/effort 0.48 | max feed-forward torque rate 20808 N m/s
+== nodefects_2
+mpc: ticks 1448, published 1448, rejected 0 | cold start 60.0 ms | per tick median 9.64 ms, P99 13.90, max 14.72 
+gate (every plan, D-041): time median 120 us, P99 196, max 299 | 
+realtime: tick work (controller + plant) median 496 us, P99 1381, max 2400 | wake-up lateness median 63 us, P99 230, max 944 | overruns 3 of 15000 ticks | MPC policy arrival age median 12.0 ms, P99 16.0, max 62.0 | deadline misses 1, inputs dropped 4
+wbc: failures 0, fallback ticks 0 | latency median 384 us, P99 1130, max 2057 | max |tau|/effort 0.48 | max feed-forward torque rate 20808 N m/s

@@ -165,3 +165,62 @@ TEST(CentroidalMpc, StandingPlansArePublishedAndCarryTheWeight) {
   EXPECT_NEAR(fz, robot().mass() * 9.81, 0.01 * robot().mass() * 9.81);
   EXPECT_LE(pol.xs[5].head<3>().norm(), 1e-3);  // standing: no momentum planned
 }
+
+// Review finding 2 (D-041): deliberately invalid plans are rejected by the gate (independently of the solver's
+// status), with the expected criterion, and the next tick publishes again.
+TEST(CentroidalMpc, TheGateRejectsDeliberatelyInvalidPlans) {
+  const auto& m = robot().model();
+  const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
+  pinocchio::Data d(m);
+  pinocchio::framesForwardKinematics(m, d, q);
+  const Eigen::Vector3d c = pinocchio::centerOfMass(m, d, q);
+  planning::GaitPlanner plan;
+  plan.reset(0.0, d.oMf[robot().soleFrame(model::Side::Left)], d.oMf[robot().soleFrame(model::Side::Right)], c);
+  mpc::MpcSettings s;  // the physical gate thresholds are GateSettings' defaults (D-041)
+  mpc::CentroidalMpc mp(robot(), q, s);
+  mpc::MpcPolicy pol = mp.makePolicy();
+  const VectorXd v = VectorXd::Zero(m.nv);
+  ASSERT_TRUE(mp.initialize(0.0, q, v, plan, pol).published);
+  EXPECT_EQ(mp.settings().gate.stages, 6);  // floor(0.1 / 0.02) + 1: every stage the WBC can sample
+  double t = 0.0;
+  const struct {
+    mpc::PlanFault fault;
+    const char* reason;
+  } cases[] = {{mpc::PlanFault::NonFinite, "non_finite"},
+               {mpc::PlanFault::InitialState, "initial_state"},
+               {mpc::PlanFault::Defect, "defect"},
+               {mpc::PlanFault::LateFriction, "defect"},  // the extra force also breaks stage 5's momentum dynamics (checked first)
+               {mpc::PlanFault::SolverFailure, "solver"}};
+  for (const auto& cs : cases) {
+    for (int k = 0; k < 3; ++k) ASSERT_TRUE(mp.update(t += 0.02, q, v, plan, pol).published);
+    const std::uint64_t seq = pol.seq;
+    mp.injectPlanFault(cs.fault);
+    const mpc::MpcTickInfo bad = mp.update(t += 0.02, q, v, plan, pol);
+    EXPECT_FALSE(bad.published) << cs.reason;
+    EXPECT_STREQ(bad.reason, cs.reason);
+    EXPECT_EQ(pol.seq, seq);  // nothing was published
+    EXPECT_GT(bad.gate.gate_us, 0.0);  // the gate ran whatever the solver's status
+    if (cs.fault == mpc::PlanFault::SolverFailure) {
+      EXPECT_TRUE(bad.gate.pass);  // a sound plan; the status alone rejects it
+    }
+    if (cs.fault == mpc::PlanFault::Defect) {
+      EXPECT_GT(bad.gate.defect_pos, 4e-3);
+      EXPECT_TRUE(bad.gate.defect_group_stage[2] == 2 || bad.gate.defect_group_stage[2] == 3);
+    }
+    if (cs.fault == mpc::PlanFault::LateFriction) {
+      EXPECT_GT(bad.gate.friction_use, 1.5);  // stage 5: beyond the old 3-stage gate, inside the policy's validity
+      EXPECT_EQ(bad.gate.stages_judged, 6);
+    }
+    const mpc::MpcTickInfo next = mp.update(t += 0.02, q, v, plan, pol);
+    EXPECT_TRUE(next.published) << cs.reason << ": " << next.reason;
+    // Unusable iterates are re-seeded; a plan rejected on a physical criterion is the next tick's warm start.
+    const bool unusable = cs.fault == mpc::PlanFault::NonFinite || cs.fault == mpc::PlanFault::InitialState ||
+                          cs.fault == mpc::PlanFault::SolverFailure;
+    EXPECT_EQ(next.reseeded, unusable) << cs.reason;
+    if (!unusable) {
+      EXPECT_EQ(next.shifted, 1);
+    }
+    std::printf("  [gate] %-14s rejected as \"%s\" (gate %.0f us); next tick published (%s)\n", cs.reason, bad.reason, bad.gate.gate_us,
+                next.reseeded ? "re-seeded" : "warm, shifted 1 stage");
+  }
+}

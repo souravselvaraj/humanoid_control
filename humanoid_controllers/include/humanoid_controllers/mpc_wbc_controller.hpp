@@ -50,6 +50,15 @@ struct MpcWbcStatus {
   bool policy_ok = false;              // the active policy covered t this tick
   long stale_ticks = 0;                // ticks without a covering policy after the first one was active
   long waiting_ticks = 0;              // ticks between the MPC start and the first policy (policy delay)
+  // Recovery from rejected or missing policies (D-041): when the active policy expires (no valid plan for
+  // policy_validity), the controller stops stepping (the planner finishes the current step, then stands) and the
+  // WBC tracks the planner's own dynamically consistent references instead of frozen policy references. It is
+  // bounded: `recovering` is reported to the safety supervisor, which escalates if it lasts longer than
+  // max_recovery; once the robot stands, a still missing policy is reported as stale (supervisor joint hold).
+  bool stale = false;                  // this tick ran without a covering policy (after the first one)
+  bool recovering = false;             // a recovery is in progress (stale, stepping not yet finished)
+  long recoveries = 0;                 // recoveries started
+  double recovery_time = 0.0;          // [s] since the current recovery started
   long mismatch_ticks = 0;             // policy contact mode at t differs from the WBC contact set
   double policy_age = 0.0;             // t - t0 of the active policy [s]
   mpc::PolicySample sample;            // policy sample of this tick (valid if policy_ok)
@@ -85,6 +94,9 @@ class MpcWbcController {
   void setScheduler(MpcScheduler s);
   // Fault injection (realtime scheduler): the worker sleeps this long before its next solve (M8 tests).
   void injectWorkerStall(double seconds) { stall_s_.store(seconds, std::memory_order_release); }
+  // Fault injection: the next `ticks` MPC plans are corrupted before the gate (mpc::PlanFault; D-041). Lockstep:
+  // applied directly; realtime: handed to the worker, which owns the MPC.
+  void injectPlanFault(mpc::PlanFault f, int ticks);
 
   const MpcWbcStatus& status() const { return st_; }
   wbc::WholeBodyController& wbc() { return *wbc_; }
@@ -148,11 +160,15 @@ class MpcWbcController {
   std::thread worker_;
   std::atomic<bool> stop_{false};
   std::atomic<double> stall_s_{0.0};
+  std::atomic<int> fault_kind_{0}, fault_ticks_{0};
   std::uint64_t input_seq_ = 0, last_taken_seq_ = 0;
   int freePendingSlot();
   void activateDuePolicies(double t);
   void publishPending(int slot, double t);
   double mpc_start_ = 1.0, mpc_period_ = 0.02, policy_delay_ = 0.02, next_mpc_ = 0.0, unload_time_ = 0.1;
+  double recovery_start_ = 0.0;
+  double stale_since_ = -1.0;  // [s] start of the current stale streak (< 0: none)
+  void recoveryReferences(double t);
   bool mpc_started_ = false, anchors_settled_ = false;
   planning::GaitMode gait_mode_ = planning::GaitMode::Stand;
   Eigen::Vector3d gait_cmd_ = Eigen::Vector3d::Zero();

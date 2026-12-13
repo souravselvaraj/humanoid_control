@@ -397,3 +397,68 @@ TEST(MpcWbcClosedLoop, TheControllerRefusesAnInvalidStateWithoutEvaluatingIt) {
     sim.advance(0.002);
   }
 }
+
+// Review finding 2 (D-041): plans rejected persistently while walking (an injected solver failure on every MPC
+// tick from t = 5 s) lead to a bounded, safe recovery: no new step, the step in progress is finished on the
+// planner's references (supervisor: Degraded, bounded by max_recovery), the robot stands, and the still missing
+// policy then gives the supervisor's joint hold. It does not fall and never runs indefinitely on stale references.
+TEST(MpcWbcClosedLoop, PersistentPlanRejectionWhileWalkingEndsInABoundedStandingRecovery) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd qn = q0;
+  q0(2) += 0.001;
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, qn);
+  ctl.own_fallback = false;
+  ctl.setGait(planning::GaitMode::Walk, 0.1, 0.0, 0.0);
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, nullptr, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+  common::RobotState st;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  bool fell = false;
+  double max_recovery_time = 0.0, t_stand = -1.0;
+  int steps_at_fault = -1;
+  for (long tick = 0; tick < 4500; ++tick) {  // 9 s
+    const double t = 0.002 * static_cast<double>(tick);
+    if (tick == 2500) {
+      ctl.injectPlanFault(mpc::PlanFault::SolverFailure, 1000000);
+      steps_at_fault = ctl.status().steps;
+    }
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
+    loop.tick(t, g.t, sim.observe(), &st, cmd);
+    max_recovery_time = std::max(max_recovery_time, ctl.status().recovery_time);
+    if (t_stand < 0.0 && ctl.status().recoveries > 0 && !ctl.status().recovering) t_stand = t;
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    if (sim.groundTruth().q(2) < 0.5) {
+      fell = true;
+      break;
+    }
+  }
+  std::printf("  [recovery] fell %d, recoveries %ld, steps at fault %d -> %d, longest recovery %.3f s (stood at %.3f s), supervisor %s at %.3f s\n",
+              fell, ctl.status().recoveries, steps_at_fault, ctl.status().steps, max_recovery_time, t_stand, safety::toString(sup.status().mode),
+              sup.status().transition_time);
+  EXPECT_FALSE(fell);
+  EXPECT_EQ(ctl.status().recoveries, 1);
+  EXPECT_LE(ctl.status().steps, steps_at_fault + 1);  // at most the step in progress is finished
+  EXPECT_LE(max_recovery_time, sup.settings().max_recovery);
+  EXPECT_EQ(ctl.planner().mode(), planning::GaitMode::Stand);
+  EXPECT_EQ(sup.status().mode, safety::Mode::Fallback);  // the still missing policy, once standing: joint hold
+  EXPECT_TRUE(sup.status().latched & safety::kPolicyStale);
+  EXPECT_FALSE(sup.status().latched & safety::kRecoveryTimeout);
+}

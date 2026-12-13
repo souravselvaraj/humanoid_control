@@ -45,6 +45,9 @@ struct SimulatorOptions {
   // Noise standard deviations (0 = off). The MJCF's documented sensor noise is gyro 5e-4, accel 1e-2.
   double noise_q = 0.0, noise_dq = 0.0, noise_gyro = 0.0, noise_accel = 0.0, noise_orientation = 0.0;
   uint64_t seed = 1;
+  // Deliberate plant/model mismatch (robustness experiments; the controllers keep the URDF model):
+  double mass_scale = 1.0;          // every body's mass AND inertia scaled by this (mj_setTotalmass)
+  double torso_com_dx = 0.0, torso_com_dy = 0.0;  // torso_link CoM shift [m] (its inertia about its CoM unchanged)
 };
 
 struct GroundTruth {

@@ -45,6 +45,15 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
       const bool floor = m_->geom_bodyid[g] == 0 && m_->geom_type[g] == mjGEOM_PLANE;
       if (foot || floor) m_->geom_friction[3 * g] = opt_.friction;
     }
+  if (!(opt_.mass_scale > 0.0)) throw std::invalid_argument("Simulator: mass_scale must be > 0");
+  if (opt_.mass_scale != 1.0) mj_setTotalmass(m_.get(), opt_.mass_scale * mj_getTotalmass(m_.get()));  // masses and inertias
+  if (opt_.torso_com_dx != 0.0 || opt_.torso_com_dy != 0.0) {
+    const int torso = mj_name2id(m_.get(), mjOBJ_BODY, "torso_link");
+    if (torso < 0) throw std::runtime_error("Simulator: no body torso_link");
+    m_->body_ipos[3 * torso + 0] += opt_.torso_com_dx;
+    m_->body_ipos[3 * torso + 1] += opt_.torso_com_dy;
+  }
+  if (opt_.mass_scale != 1.0 || opt_.torso_com_dx != 0.0 || opt_.torso_com_dy != 0.0) mj_setConst(m_.get(), d_.get());
   imu_site_ = mj_name2id(m_.get(), mjOBJ_SITE, "imu_in_pelvis");
   const int gyro = mj_name2id(m_.get(), mjOBJ_SENSOR, "imu-pelvis-angular-velocity");
   const int accel = mj_name2id(m_.get(), mjOBJ_SENSOR, "imu-pelvis-linear-acceleration");
@@ -227,7 +236,8 @@ std::string Simulator::describe() const {
      << (floor >= 0 ? m_->geom_friction[3 * floor] : -1.0) << "; command delay " << opt_.command_delay << " s; observation delay "
      << opt_.observation_delay << " s (" << obs_delay_steps_ << " steps; sensing adds one step); noise q " << opt_.noise_q << " dq "
      << opt_.noise_dq << " gyro " << opt_.noise_gyro << " accel " << opt_.noise_accel << " orientation " << opt_.noise_orientation
-     << "; seed " << opt_.seed;
+     << "; seed " << opt_.seed << "; total mass " << mj_getTotalmass(m_.get()) << " kg (mass scale " << opt_.mass_scale
+     << "), torso CoM shift (" << opt_.torso_com_dx << ", " << opt_.torso_com_dy << ") m";
   return os.str();
 }
 

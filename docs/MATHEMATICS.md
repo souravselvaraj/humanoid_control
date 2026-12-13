@@ -622,3 +622,48 @@ A tick that fails 1 or 2 runs no estimator update (for 1) and no controller (for
 - The WBC uses h_ref = m h̄.
 - **Validity.** Sampling outside [t0, valid_until] is refused.
 - **Activation.** A policy computed from the state at t0 is activated at t0 + T. With T ≈ 0, the WBC position and velocity references coincide with the measured state at activation, and the closed loop diverged (D-036).
+
+**Publication gate** (review finding 2, D-041; `plan_gate`). Every solved plan is judged, whatever the solver's status, and published only if the status is usable **and** the gate passes.
+1. *Finite:* every x_k and u_k of the horizon.
+2. *Initial state:* ‖x_0 ⊖ x_init‖_∞ ≤ 1e-6. A full SQP step satisfies the linearized initial-state row exactly, and the row is linear in the tangent space.
+3. *Nonlinear dynamics defects* d_k = F(x_k, u_k) ⊖ x_{k+1} at every stage, per group. h̄_lin and q_j are linear in the explicit-Euler dynamics, so their defects are round-off; h̄_ang, the base position and the base orientation are nonlinear. The thresholds are physical. Each one bounds a rate-equivalent inconsistency of the references the WBC samples, and also caps the error accumulated over the five executed transitions at the MPC's own cost tolerance σ:
+
+   | group | threshold | rate equivalent (d/dt) | 5 d vs σ |
+   |---|---|---|---|
+   | h̄_lin | 0.01 m/s | CoM velocity, ~1× the KF's RMS | 0.05 = σ_hlin |
+   | h̄_ang | 1.0e-3 m²/s | moment m d/dt about the CoM = a CoP shift of d/(g dt) = 5.1 mm | 0.005 = σ_hang |
+   | base position | 5e-4 m | 25 mm/s (~3× the KF's velocity RMS) | 2.5 mm ≪ σ_pos 10 mm |
+   | base orientation | 1e-3 rad | 50 mrad/s | 5 mrad ≪ σ_ori 50 mrad |
+   | joints | 1e-3 rad | 50 mrad/s | 5 mrad ≪ σ_joint 0.2 rad |
+
+   *Where the defects come from.* They are the residual of one SQP iteration per tick (RTI). With 1, 2 and 3 iterations, the maximum h̄_ang defect of a 0.2 m/s walk is 1.2e-3, 5.0e-6 and 3.8e-7 m²/s; position and orientation behave alike. This is Newton's quadratic contraction, not a model error. They concentrate where the per-tick step is largest:
+   - stage 0, which absorbs the jump to the new measurement;
+   - the last stages, which absorb the newly previewed references and contact modes.
+
+   A stage reaches the executed window after about 20 iterations. Hence:
+   - stages 0 … K−1 (the ones the WBC can sample, K = ⌊validity/dt⌋ + 1 = 6) use the thresholds above;
+   - later stages use 10× them. A defect at that bound is brought within the window threshold by one more iteration (measured contraction d⁺ ≈ C d², C ≈ 3.5–12 in these units). Anything larger means divergence or corruption.
+4. *Physical constraints on stages 0 … K−1* (before D-041, a fixed 3 stages = 0.06 s of a 0.1 s policy):
+   - wrench cone and friction;
+   - swing wrench;
+   - joint position and velocity limits;
+   - the lift-off ceiling;
+   - the stabilized stance rows: at the measured state for stage 0, and at the plan's own states for k ≥ 1 (a planned stance foot must not slide). Both use the same limits (0.01 m/s, 0.05 rad/s).
+
+**Warm start after a rejection** (D-041). The iterate of every solve refers to its own t0. The next tick shifts it by the elapsed time in whole stages, n = round((t − t0)/dt): one stage when every period is solved, more after skipped requests. An iterate is re-seeded (constant state at the new measurement, reference inputs) in these cases:
+- the solver failed;
+- the plan was non-finite;
+- the initial state was inconsistent;
+- n is outside [0, N) or not close to a whole stage.
+
+A plan rejected on a physical criterion (defect, constraint, stance row) is continued from instead, because one more iteration contracts its residual quadratically. Re-seeding after every rejection had cascaded: plans re-seeded from a constant-state guess with one iteration violated the stance rows of their later stages by 2–4 cm/s. That gave 7–11 consecutive rejections, a stale policy and a stopped walk in the validation runs.
+
+**Recovery when policies are missing** (rejected, late or absent; D-041).
+1. **While the active policy covers t** (validity 0.1 s): it is used.
+2. **When it expires (stale):** the WBC follows the planner's own references: the LIP CoM with its velocity and acceleration, and the heading. These are dynamically consistent, unlike frozen policy references. After a grace of policy_delay + one MPC period (no plan can arrive sooner):
+   - the controller stops stepping; the planner finishes the step in progress, then stands;
+   - this is reported to the supervisor as `recovering` (Degraded), with its own bound max_recovery = 2.5 s: finishing a step takes t_swing + max_late, and coming to rest takes t_double plus three LIP time constants.
+3. **Once the robot stands at rest** (no lift-off scheduled, both feet in contact, planned CoM stationary, CoM speed < 5 cm/s): a still missing policy is reported as stale, and the supervisor's joint hold follows after 100 ms (D-035).
+4. **The gait stays stopped** until it is commanded again. A plan that becomes valid in the meantime is tracked as usual.
+
+*Before D-041:* frozen references while the planner kept stepping. A 0.3 s outage while walking made the robot fall.

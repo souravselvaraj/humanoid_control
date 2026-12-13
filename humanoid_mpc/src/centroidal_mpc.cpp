@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace hc::mpc {
@@ -36,6 +37,9 @@ CentroidalMpc::CentroidalMpc(const model::RobotModel& robot, const Eigen::Vector
   guess_stance_.assign(static_cast<std::size_t>(N + 1), {true, true});
   x_.setZero(CentroidalOcp::kNxq);
   x_ref_.setZero(CentroidalOcp::kNxq);
+  gate_ws_.allocate(*ocp_);
+  // The gate judges every stage the WBC can sample within the policy's validity (D-041).
+  s_.gate.stages = std::min(N, static_cast<int>(std::floor(s_.policy_validity / s_.ocp.dt + 1e-9)) + 1);
 }
 
 CentroidalMpc::~CentroidalMpc() = default;
@@ -135,6 +139,17 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
     return info;
   }
   measuredState(q, v, x_);
+  // Shift the warm start by the elapsed time since its stage 0 (whole stages; D-041): one stage when every MPC
+  // period is solved, more after skipped requests or a stall. Beyond the horizon (or backwards): re-seed.
+  if (!reseed_) {
+    const double stages = (t - guess_t0_) / s_.ocp.dt;
+    const long n = std::lround(stages);
+    if (!(std::abs(stages - static_cast<double>(n)) <= 0.25) || n < 0 || n >= s_.ocp.N) reseed_ = true;
+    else shiftGuess(static_cast<int>(n));
+    last_shift_ = reseed_ ? -1 : static_cast<int>(n);
+  } else {
+    last_shift_ = -1;
+  }
   configure(t, plan);
   const bool reseeded = reseed_;
   if (reseed_) {  // previous tick rejected: start from this tick's measurement and the references
@@ -144,7 +159,36 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
   }
   MpcTickInfo info = solveAndPublish(t, reseeded ? s_.iterations_after_reject : s_.iterations, out);
   info.reseeded = reseeded;
+  info.shifted = last_shift_;
   return info;
+}
+
+void CentroidalMpc::shiftGuess(int n) {
+  if (n <= 0) return;
+  const int N = s_.ocp.N;
+  // Stage k takes stage k + n; the last n stages repeat the final state and input (configure() resets the
+  // inputs of stages whose contact mode changed).
+  for (int k = 0; k <= N; ++k) xs_[static_cast<std::size_t>(k)] = xs_[static_cast<std::size_t>(std::min(k + n, N))];
+  for (int k = 0; k < N; ++k) us_[static_cast<std::size_t>(k)] = us_[static_cast<std::size_t>(std::min(k + n, N - 1))];
+  for (int k = 0; k <= N; ++k) guess_stance_[static_cast<std::size_t>(k)] = guess_stance_[static_cast<std::size_t>(std::min(k + n, N))];
+}
+
+void CentroidalMpc::applyFault(ocp::SqpStatus& status) {
+  --fault_ticks_;
+  const int N = s_.ocp.N;
+  switch (fault_) {
+    case PlanFault::None: break;
+    case PlanFault::NonFinite: us_[static_cast<std::size_t>(N - 1)](0) = std::numeric_limits<double>::quiet_NaN(); break;
+    case PlanFault::InitialState: xs_[0](6) += 0.01; break;  // base x (storage: hbar 6, then q)
+    case PlanFault::Defect: xs_[3](6) += 0.005; break;
+    case PlanFault::LateFriction: {
+      auto& u = us_[std::min<std::size_t>(5, static_cast<std::size_t>(N - 1))];
+      u(0) = 2.0 * s_.ocp.mu * std::max(u(2), 50.0);  // left f_x at twice the cone (f_z at least 50 N)
+      u(2) = std::max(u(2), 50.0);
+      break;
+    }
+    case PlanFault::SolverFailure: status = ocp::SqpStatus::QpFailure; break;
+  }
 }
 
 MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& out) {
@@ -161,8 +205,12 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
   info.iterations = r.iterations;
   info.stationarity = r.residuals.stationarity;
   info.primal = r.residuals.maxPrimal();
-  const bool usable = r.status == ocp::SqpStatus::Converged || r.status == ocp::SqpStatus::IterationLimit;
-  if (usable) info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate);
+  ocp::SqpStatus status = r.status;
+  if (fault_ticks_ > 0) applyFault(status);
+  info.status = status;
+  const bool usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
+  // The gate runs on every plan, independently of the solver's status (D-041); publication needs both.
+  info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_);
   info.published = usable && info.gate.pass;
   info.reason = !usable ? "solver" : info.gate.reason;
   const int N = s_.ocp.N;
@@ -178,11 +226,16 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
     out.valid_until = t + std::min(s_.policy_validity, N * s_.ocp.dt);
     out.valid = true;
     ++out.seq;
-    ocp::shiftTrajectory(xs_, us_);
-    for (int k = 0; k < N; ++k) guess_stance_[static_cast<std::size_t>(k)] = guess_stance_[static_cast<std::size_t>(k + 1)];
-  } else {
-    reseed_ = true;  // re-seeded at the next tick's measurement (update())
   }
+  // Warm start of the next tick (D-041). The iterate refers to t (its stage 0); update() shifts it by the time that
+  // actually elapses. A plan the gate rejected on a physical criterion (dynamics defect, constraint, stance row) is
+  // finite and one RTI iteration from consistent: continuing from it lets the next iteration contract the residual.
+  // Re-seeding at the next measurement (a constant-state guess, one iteration) is reserved for unusable iterates
+  // (solver failure, non-finite, initial-state inconsistency): re-seeded plans violated the stance rows of their
+  // later stages by 2-4 cm/s, so re-seeding after every rejection cascaded into rejections and a stale policy.
+  const bool unusable = !usable || !info.gate.finite || std::strcmp(info.gate.reason, "initial_state") == 0;
+  if (unusable) reseed_ = true;
+  guess_t0_ = t;
   info.total_us = usSince(t0);
   return info;
 }

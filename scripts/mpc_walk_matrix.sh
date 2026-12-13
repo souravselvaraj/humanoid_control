@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 EXTRA=("$@")
 run() {
   echo "== $* ${EXTRA[*]}"
-  ./build/release/apps/g1_mpc_sim "$@" "${EXTRA[@]}" 2>&1 | grep -E "^mpc:|^policy|^estimation|^wbc|^tracking|FELL|^t "
+  ./build/release/apps/g1_mpc_sim "$@" "${EXTRA[@]}" 2>&1 | grep -E "^mpc:|^gate|^policy|^estimation|^wbc|^tracking|FELL|^t |^safety|^checkpoints"
 }
 run --gait stand --duration 15
 run --gait step --duration 30 --set gait.lip_reference=false --set gait.com_sway=1 --set gait.t_double=2.5 --set gait.t_swing=0.8 --set gait.unload_time=0.3

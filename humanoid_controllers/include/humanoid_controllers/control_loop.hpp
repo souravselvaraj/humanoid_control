@@ -71,8 +71,11 @@ class ControlLoop {
  private:
   void policyHealth(safety::ControllerHealth& h) {
     if constexpr (std::is_same_v<Controller, MpcWbcController>) {
-      h.policy_stale = ctl_.status().stale_ticks > stale_prev_;
+      // A stale tick inside a bounded recovery (stop stepping, planner references; D-041) is reported as recovering.
+      const bool stale = ctl_.status().stale_ticks > stale_prev_;
       stale_prev_ = ctl_.status().stale_ticks;
+      h.recovering = state_ok_ && ctl_.status().recovering;
+      h.policy_stale = stale && !h.recovering;
     } else {
       (void)h;
     }
