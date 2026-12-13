@@ -128,11 +128,11 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - NLP-level convergence on the poorly conditioned family (no option converges to the absolute tolerances).
 - Jetson: inspection, build, all benchmarks.
 
-## M2 / M3 (partial) — G1 model, contact wrench cone, kinematic-centroidal OCP; G1 solver comparison (2026-12-12/13)
+## M2 (partial) and M6 (partial, PLAN numbering) — G1 model, contact wrench cone, kinematic-centroidal OCP; G1 solver comparison (2026-12-12/13)
 **Status:**
 - Model, cone and centroidal OCP are implemented and tested.
 - The G1 O1/O2/O3 comparison is done on the laptop (D-020, D-021).
-- **The solver decision is awaiting the owner** (D-021 recommends O1 with full-step RTI-1).
+- **Solver decision:** D-021 accepted 2026-12-13. The primary MPC solver is O1 with full-step RTI-1. Priorities are in D-022.
 - M2's Pinocchio–MuJoCo agreement and the Jetson measurements are not done.
 
 ### Implemented (tested; 80 tests pass)
@@ -169,7 +169,6 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - **Derivative evaluation is 34–59 % of the tick.** It speeds up 3.13× on 4 threads (measured).
 
 ### Open
-- **Owner decision on the MPC solver** (D-021).
 - **Heap allocations in `CentroidalOcp::evaluate`:** 411 per tick. Not allocation-free.
 - **O1 cold-start** stationarity plateau at 5.6e-6.
 - **M2 Pinocchio–MuJoCo agreement test**; the MuJoCo plant needs the WBC (M4/M5).

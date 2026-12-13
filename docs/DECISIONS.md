@@ -385,7 +385,7 @@ The run they correct is kept as `g1_standing_1b27294_gate_defect.txt`.
    - *Added:* part K reruns the recoverable pushes with the iterate kept and shifted as on a published tick. O2 calls `resetDuals()` at the first rejection of a streak.
    - The applied fallback input is unchanged, and both policies are reported.
 
-## D-021 Outcome of the G1 standing comparison (2026-12-13; awaiting the owner's decision)
+## D-021 Outcome of the G1 standing comparison (2026-12-13; **accepted by the owner 2026-12-13**)
 **Evidence.** BENCHMARKS.md "G1 standing comparison"; log `g1_standing_160735b.txt`; protocol D-020 with amendment 1. All results are from the laptop with the centroidal plant (no MuJoCo, no WBC). The Jetson is unmeasured.
 
 **Measured, by option.** Solve time is **not** fed back to the plant, so rows whose P99 exceeds the 20 ms period are not real-time results. That covers the O1 reference, O1 adaptive in the pushes, and O2 with 10 iterations.
@@ -422,3 +422,59 @@ The run they correct is kept as `g1_standing_1b27294_gate_defect.txt`.
 - **Keep O3 (rescaled) as a test-only reference.**
 - **Next performance lever:** parallel stage evaluation on CPU threads. It helps every option, and evaluation is the largest cost. Do it before any GPU work.
 - **Risk to watch:** full steps without globalization have no descent safeguard. The publication gate and the fallback are the protection. Disturbances near the capture limit were not tested on a real plant.
+
+**Owner decision (2026-12-13).** D-021 accepted.
+- **O1** (equality projection + HPIPM) with **full-step RTI-1** is the primary MPC solver.
+- **O2** is frozen as experimental.
+- **O3 (rescaled)** is kept only as a benchmark reference.
+- No further numerical-solver development, unless the actual humanoid controller exposes a problem that needs it.
+
+## D-022 Priorities after the solver decision (owner, 2026-12-13)
+The solver-selection experiment is complete; there are no further synthetic solver competitions. Priorities, in order:
+
+1. **M2 model validation.** Independent Pinocchio–MuJoCo comparison of:
+   - joint and frame mappings;
+   - forward kinematics;
+   - mass and inertia;
+   - CoM;
+   - mass matrix;
+   - gravity and nonlinear effects;
+   - centroidal momentum;
+   - contact geometry.
+
+   Discrepancies are documented with physically meaningful tolerances.
+2. **M3 MuJoCo runtime.**
+   - A direct C++ backend: deterministic headless simulation, optional visualization, actuator-command emulation and hardware-equivalent sensors.
+   - Configurable computation and actuation delays. The MPC policy is never assumed to be available instantly.
+3. **M4 whole-body controller (primary objective).**
+   - A separate CPU torque-level WBC using Pinocchio and a constrained QP.
+   - Hard constraints: full rigid-body dynamics, contact acceleration consistency, contact wrench constraints, actuator torque limits and joint viability.
+   - HPIPM dense vs ProxQP on the actual WBC.
+   - Ground-truth state and independent references first. Demonstrations:
+     - double-support standing;
+     - squat;
+     - weight shift;
+     - arm motion while standing;
+     - single-leg balance;
+     - disturbance recovery.
+4. **M7 MPC + WBC.**
+   - O1 full-step RTI-1 on the 23-joint centroidal formulation, with MPC at 50 Hz and WBC at 500 Hz run asynchronously.
+   - Validate MPC predictions against the MuJoCo plant.
+   - Measure contact forces, foot slip, torques, tracking, WBC feasibility, policy age and stability.
+   - Centroidal-model success is not evidence of rigid-body performance.
+5. **Initialization and failure handling.**
+   - A reliable, certified startup (investigate the cold-start plateau only as far as needed).
+   - Bounded recovery iterations or globalization kept as options.
+   - Validation of the full nonlinear trajectory.
+   - Explicit handling of stale policies, missed deadlines, mode changes and solver failures. No indefinite reuse of the previous input.
+6. **Parallelization.**
+   - Persistent worker threads for stage-wise work: evaluation first, then projection.
+   - Benchmark the full MPC with 1, 2 and 4 workers, plus WBC timing under concurrency.
+   - Remove avoidable allocations in `CentroidalOcp::evaluate`.
+   - Must not delay the first MuJoCo MPC–WBC demonstration.
+7. **GPU** deferred until an integrated MuJoCo controller and end-to-end profiling exist. The CPU implementation is the reference.
+8. **Validation.**
+   - The μ = 0.4 sensitivity run.
+   - Model mismatch, contact transitions and disturbances on the full rigid-body simulation.
+   - Measured results kept separate from inferred ones.
+9. **Next deliverable.** A MuJoCo video or live demonstration of G1 standing, squatting, weight shifting and balancing with our WBC; then MPC integration.
