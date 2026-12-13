@@ -961,6 +961,15 @@ An independent review of commit 94a2b95 raised ten findings. This entry covers t
   - Test: a knee 1 mrad from its limit, moving toward it at 2 rad/s, with a 50 rad/s² capability and a posture task pulling it further, gets a ∈ [−50, 0] (−16 and −19 rad/s²), is certified, and is reported.
 - **Reported to the safety supervisor.** `ControllerHealth::viability_conflicts` makes the tick Degraded; more than `max_viability_conflict` = 25 consecutive ticks (the 0.05 s viability horizon) is a hold-type fault (`kViabilityConflict`; test).
 
+**D-039 addendum (tension flagged in review).** D-039 calls the hierarchical bias insignificant for control, yet removing it changes the closed loop: CoM error 1.0 → 8.4 mm in single-leg at cap 1 (at dcebce9; 9.3 mm with the D-045 code, whose zero rows change the summation order), and the stepping demo fell when refined to convergence. Measured with the D-045 code (`g1_sim --controller wbc`, `wbc.conf`, `--set wbc.refine_max_iter=0/1/2`; single-leg 14 s, stepping 30 s; t > 0.5 s, Damping/fallback ticks excluded): tick-to-tick feed-forward torque rate, refinement off / cap 1 / cap 2, RMS (max):
+
+| demo | off | cap 1 | cap 2 |
+|---|---|---|---|
+| single-leg (N·m/s) | 378 (4.9e4) | 493 (4.1e4) | 409 (5.0e4) |
+| stepping (N·m/s) | 790 (4.4e4) | 891 (4.3e4) | 893 (5.0e4) |
+
+5.0e4 is the supervisor's rate limit, which was hit at cap 2. *Interpretation (a hypothesis, not proven):* the regularization acts as a minimum-norm smoother on the free directions. An exact level optimum is non-unique along them, and removing the regularization lets the solution move further there from tick to tick: 8–30 % more torque jitter. That, not the bias size, is what the closed loop reacts to. Refinement stays off; an exact hierarchy would need its own smoothing (e.g. regularizing toward the previous tick's solution), which is not implemented.
+
 ## D-040 Review of 94a2b95, findings 3 and 6: validation order and estimator robustness (2026-12-13)
 **Finding 3: validation before estimation and control.**
 - **Reproduced** on the 94a2b95 binary (`g1_mpc_sim --gait walk --vx 0.1 --estimator kf --inject-nan 3.0`). The NaN joint velocity went into the KF, whose state became permanently NaN (velocity RMS `nan`), then into the MPC (32 rejected solves) and the WBC (316 failures) before the supervisor saw it and latched Damping.

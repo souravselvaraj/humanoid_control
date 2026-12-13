@@ -150,6 +150,9 @@ int main(int argc, char** argv) {
   std::map<std::string, int> other_pairs;  // non-foot plant contacts, contact-ticks per body pair
   std::vector<double> lat;
   RegularizationStats reg_stats;
+  Eigen::VectorXd prev_tau_ff;
+  double max_tau_rate = 0.0, sum_tau_rate2 = 0.0;
+  long n_tau_rate = 0;
   double worst_com = 0.0, worst_tau = 0.0, worst_dyn = 0.0;
   for (double t = 0.0; t < duration - 1e-9; t += control_dt) {
     const bool pushing = push[0] >= 0 && t >= push[0] && t < push[0] + push[1];
@@ -178,6 +181,17 @@ int main(int argc, char** argv) {
       // fallback's torque is computed by the motors and is not included).
       const double applied = ds.fallback ? 0.0 : (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff();
       worst_tau = std::max(worst_tau, applied);
+      if (t > 0.5 && prev_tau_ff.size() == cmd.tau_ff.size() && !ds.fallback) {  // tick-to-tick feed-forward torque change
+        double s2 = 0.0;  // scalar loop: no temporary in the loop (D-045)
+        for (Eigen::Index j = 0; j < cmd.tau_ff.size(); ++j) {
+          const double d = (cmd.tau_ff(j) - prev_tau_ff(j)) / control_dt;
+          max_tau_rate = std::max(max_tau_rate, std::abs(d));
+          s2 += d * d;
+        }
+        sum_tau_rate2 += s2 / static_cast<double>(cmd.tau_ff.size());
+        ++n_tau_rate;
+      }
+      prev_tau_ff = cmd.tau_ff;  // same size after the first tick: no reallocation
       if (out.ok) worst_dyn = std::max(worst_dyn, out.dynamics_residual);
       if (csv)
         std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f,%d,%d,%d,%d,%.3e,%s,%d\n", t,
@@ -211,6 +225,8 @@ int main(int argc, char** argv) {
                 lat.size(), ds.wbc_failures, ds.fallback_ticks, worst_com, worst_tau, worst_dyn, pct(0.5), pct(0.95), pct(0.99),
                 lat.empty() ? 0.0 : lat.back());
     reg_stats.print();
+    std::printf("torque rate (feed-forward, t > 0.5 s): max %.0f N m/s, RMS %.0f N m/s\n", max_tau_rate,
+                n_tau_rate ? std::sqrt(sum_tau_rate2 / static_cast<double>(n_tau_rate)) : 0.0);
   }
   if (!other_pairs.empty()) {
     std::printf("non-foot contacts (contact-ticks per body pair):");
