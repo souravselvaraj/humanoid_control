@@ -25,6 +25,7 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,7 @@ int main(int argc, char** argv) {
   double inject_nan = -1.0;   // fault injection: a NaN joint velocity in the sensor stream from this time [s]
   double inject_nan_for = 1e9;  // ... for this long [s] (default: permanently)
   double late_td[3] = {-1, -1, 0}, early_td[2] = {-1, -1}, lift[4] = {-1, -1, 0, 0};  // contact fault injection (D-043)
+  double rnd_fault[2] = {0.0, 0.0}, rnd_td_delay = 0.0;  // robustness sweeps (finding 9): seeded by simulation.seed
   std::string plan_fault;       // --inject-plan-fault: non_finite | initial_state | defect | late_friction | solver
   double plan_fault_t = -1.0, plan_fault_dur = 0.0;
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
@@ -91,6 +93,11 @@ int main(int argc, char** argv) {
       lift[1] = std::stod(next());
       lift[2] = std::stod(next());
       lift[3] = std::stod(next());
+    } else if (a == "--random-faults") {  // P_MPC P_WBC: per MPC solve / per WBC tick probability of an injected solver failure
+      rnd_fault[0] = std::stod(next());
+      rnd_fault[1] = std::stod(next());
+    } else if (a == "--random-touchdown-delay") {  // MAX: every touchdown is detected U[0, MAX] s late (contact uncertainty)
+      rnd_td_delay = std::stod(next());
     } else if (a == "--inject-plan-fault") {  // KIND T DURATION: corrupt every MPC plan in [T, T + DURATION) (D-041)
       plan_fault = next();
       plan_fault_t = std::stod(next());
@@ -204,6 +211,8 @@ int main(int argc, char** argv) {
                       "st_hang,st_pos,st_ori,stage_profile_hang,stage_profile_pos,stage_profile_ori\n");
 
   const double dt = 0.002;
+  std::mt19937_64 fault_rng(static_cast<std::uint64_t>(cfg.getDouble("simulation.seed")) * 7919u + 3u);
+  std::uniform_real_distribution<double> fault_u(0.0, 1.0);
   const double mg = robot.mass() * 9.81;
   bool fell = false;
   Stats mpc_us, wbc_us, mpc_cold, gate_us;
@@ -211,6 +220,7 @@ int main(int argc, char** argv) {
   RegularizationStats reg_stats;
   std::map<std::string, int> reject;
   std::map<std::string, int> other_pairs;
+  double max_tilt = 0.0, final_tilt = 0.0;
   double worst_com = 0.0, worst_ori = 0.0, worst_tau = 0.0, worst_fz_sum = 0.0, worst_split = 0.0, worst_stance_res = 0.0, max_tau_rate = 0.0;
   Eigen::VectorXd prev_tau_ff = Eigen::VectorXd::Zero(robot.kNj);
   long non_foot = 0;
@@ -259,6 +269,10 @@ int main(int argc, char** argv) {
       simulator.setExternalWrench(lift[0] == 0 ? "left_ankle_roll_link" : "right_ankle_roll_link", wl);
     }
     if (late_td[0] >= 0 && tick == std::lround(late_td[1] / dt)) ctl.injectTouchdownDelay(static_cast<int>(late_td[0]), late_td[2]);
+    if (rnd_fault[0] > 0.0 && tick % 10 == 0 && fault_u(fault_rng) < rnd_fault[0]) ctl.injectPlanFault(mpc::PlanFault::SolverFailure, 1);
+    if (rnd_fault[1] > 0.0 && fault_u(fault_rng) < rnd_fault[1]) ctl.wbc().injectSolverFailures(1);
+    if (rnd_td_delay > 0.0 && tick % 50 == 0)  // re-armed: each foot's next touchdown is detected late by a random delay
+      for (int side = 0; side < 2; ++side) ctl.injectTouchdownDelay(side, rnd_td_delay * fault_u(fault_rng));
     if (early_td[0] >= 0 && tick == std::lround(early_td[1] / dt)) ctl.injectEarlyTouchdown(static_cast<int>(early_td[0]));
     const auto gt = simulator.groundTruth();
     obs = simulator.observe();
@@ -340,6 +354,13 @@ int main(int argc, char** argv) {
       if (diffUs(done, deadline) > 2000.0) ++overruns;  // the next tick starts late
     }
     const auto g = simulator.groundTruth();
+    if (g.q(2) >= 0.4) {  // absolute pelvis tilt (angle of the base z axis from vertical), ground truth (D-046): the
+      // orientation error above is relative to the plan, which starts at the measured state, so it misses a drift
+      const Eigen::Quaterniond qt(g.q(6), g.q(3), g.q(4), g.q(5));  // Pinocchio (x, y, z, w)
+      const double tilt = std::acos(std::clamp(qt.normalized().toRotationMatrix()(2, 2), -1.0, 1.0));
+      max_tilt = std::max(max_tilt, tilt);
+      final_tilt = tilt;
+    }
     if (g.other_contacts > 0) {
       ++non_foot;
       for (const auto& pair : simulator.otherContactPairs()) ++other_pairs[pair];
@@ -388,6 +409,7 @@ int main(int argc, char** argv) {
   reg_stats.print();
   std::printf("tracking (after settle): max CoM error %.4f m, max pelvis orientation error %.3f rad | steps %d%s | non-foot contact ticks %ld",
               worst_com, worst_ori, s.steps, s.late_touchdown_timeout ? " (late touchdown timeout)" : "", non_foot);
+  std::printf(" | pelvis tilt (ground truth, before any fall): max %.3f rad, final %.3f rad", max_tilt, final_tilt);
   for (const auto& [p, n] : other_pairs) std::printf(" [%s: %d]", p.c_str(), n);
   const auto g = simulator.groundTruth();
   const Eigen::Quaterniond qb(g.q(6), g.q(3), g.q(4), g.q(5));  // Pinocchio (x, y, z, w)

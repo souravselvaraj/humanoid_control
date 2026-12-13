@@ -53,7 +53,28 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
     m_->body_ipos[3 * torso + 0] += opt_.torso_com_dx;
     m_->body_ipos[3 * torso + 1] += opt_.torso_com_dy;
   }
-  if (opt_.mass_scale != 1.0 || opt_.torso_com_dx != 0.0 || opt_.torso_com_dy != 0.0) mj_setConst(m_.get(), d_.get());
+  {
+    // Seeded plant mismatch and sensor biases (separate streams from the measurement noise).
+    std::mt19937_64 prng(opt_.seed * 0x9E3779B97F4A7C15ull + 17);
+    std::normal_distribution<double> n(0.0, 1.0);
+    if (opt_.link_mass_noise > 0.0)
+      for (int b = 1; b < m_->nbody; ++b) {
+        const double f = std::max(0.5, 1.0 + opt_.link_mass_noise * n(prng));
+        m_->body_mass[b] *= f;
+        for (int k = 0; k < 3; ++k) m_->body_inertia[3 * b + k] *= f;
+      }
+    bias_q_.setZero(kNj);
+    for (int j = 0; j < kNj; ++j) bias_q_(j) = opt_.bias_q * n(prng);
+    for (int i = 0; i < 3; ++i) {
+      bias_gyro_(i) = opt_.bias_gyro * n(prng);
+      bias_accel_(i) = opt_.bias_accel * n(prng);
+      bias_ori_(i) = opt_.bias_orientation * n(prng);
+    }
+  }
+  if (!(opt_.torque_scale > 0.0)) throw std::invalid_argument("Simulator: torque_scale must be > 0");
+  effort_ *= opt_.torque_scale;  // the plant's actuators (the controllers keep the URDF limits)
+  if (opt_.mass_scale != 1.0 || opt_.torso_com_dx != 0.0 || opt_.torso_com_dy != 0.0 || opt_.link_mass_noise > 0.0)
+    mj_setConst(m_.get(), d_.get());
   imu_site_ = mj_name2id(m_.get(), mjOBJ_SITE, "imu_in_pelvis");
   const int gyro = mj_name2id(m_.get(), mjOBJ_SENSOR, "imu-pelvis-angular-velocity");
   const int accel = mj_name2id(m_.get(), mjOBJ_SENSOR, "imu-pelvis-linear-acceleration");
@@ -90,6 +111,7 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   mju_mat2Quat(o.imu.quat_wxyz.data(), &d_->site_xmat[9 * imu_site_]);
   for (int i = 0; i < 3; ++i) o.imu.gyro(i) = d_->sensordata[gyro_adr_ + i];
   o.imu.accel = Eigen::Vector3d(0, 0, -m_->opt.gravity[2]);
+  applyBiases(o);  // a biased sensor is biased from the start
   for (auto& slot : obs_ring_) slot = o;
   obs_count_ = obs_ring_.size();
 }
@@ -142,11 +164,23 @@ void Simulator::step() {
     const Eigen::Quaterniond r = qn * qe;  // body-frame perturbation
     o.imu.quat_wxyz << r.w(), r.x(), r.y(), r.z();
   }
+  applyBiases(o);
   obs_next_ = (obs_next_ + 1) % obs_ring_.size();
   ++steps_;
   if (log_ && steps_ % log_decimation_ == 0) {
     std::fwrite(&d_->time, sizeof(double), 1, log_);
     std::fwrite(d_->qpos, sizeof(double), static_cast<std::size_t>(m_->nq), log_);
+  }
+}
+
+void Simulator::applyBiases(RobotObservation& o) const {
+  if (bias_q_.size() == o.joints.q.size()) o.joints.q += bias_q_;
+  o.imu.gyro += bias_gyro_;
+  o.imu.accel += bias_accel_;
+  if (bias_ori_.squaredNorm() > 0.0) {
+    const Eigen::Quaterniond qn(o.imu.quat_wxyz(0), o.imu.quat_wxyz(1), o.imu.quat_wxyz(2), o.imu.quat_wxyz(3));
+    const Eigen::Quaterniond r = qn * Eigen::Quaterniond(Eigen::AngleAxisd(bias_ori_.norm(), bias_ori_.normalized()));
+    o.imu.quat_wxyz << r.w(), r.x(), r.y(), r.z();
   }
 }
 
@@ -237,7 +271,9 @@ std::string Simulator::describe() const {
      << opt_.observation_delay << " s (" << obs_delay_steps_ << " steps; sensing adds one step); noise q " << opt_.noise_q << " dq "
      << opt_.noise_dq << " gyro " << opt_.noise_gyro << " accel " << opt_.noise_accel << " orientation " << opt_.noise_orientation
      << "; seed " << opt_.seed << "; total mass " << mj_getTotalmass(m_.get()) << " kg (mass scale " << opt_.mass_scale
-     << "), torso CoM shift (" << opt_.torso_com_dx << ", " << opt_.torso_com_dy << ") m";
+     << "), torso CoM shift (" << opt_.torso_com_dx << ", " << opt_.torso_com_dy << ") m, link mass noise " << opt_.link_mass_noise
+     << ", torque scale " << opt_.torque_scale << ", biases q " << opt_.bias_q << " gyro " << opt_.bias_gyro << " accel " << opt_.bias_accel
+     << " orientation " << opt_.bias_orientation;
   return os.str();
 }
 

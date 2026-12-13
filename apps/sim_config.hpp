@@ -29,6 +29,12 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   o.mass_scale = c.getDouble("simulation.mass_scale", 1.0);
   o.torso_com_dx = c.getDouble("simulation.torso_com_dx", 0.0);
   o.torso_com_dy = c.getDouble("simulation.torso_com_dy", 0.0);
+  o.link_mass_noise = c.getDouble("simulation.link_mass_noise", 0.0);
+  o.torque_scale = c.getDouble("simulation.torque_scale", 1.0);
+  o.bias_q = c.getDouble("simulation.bias_q", 0.0);
+  o.bias_gyro = c.getDouble("simulation.bias_gyro", 0.0);
+  o.bias_accel = c.getDouble("simulation.bias_accel", 0.0);
+  o.bias_orientation = c.getDouble("simulation.bias_orientation", 0.0);
   return o;
 }
 

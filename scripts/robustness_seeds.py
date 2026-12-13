@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Multi-seed robustness experiments (PLAN M10; review finding 9, D-046).
+
+Each axis perturbs the plant (or the sensors, the timing, the contacts, the solvers) with a parameter drawn per
+seed; every seed also sets simulation.seed (the noise realization, the bias and per-link mass draws, the fault
+times). Task: walk forward at 0.1 m/s for 12 s (--duration) with the MPC + weighted WBC (lockstep), supervisor on; ground truth
+except where an axis says KF. Outcome per run:
+  walk  - no fall, the gait still stepping at the end, x >= 0.5 x the nominal distance;
+  stop  - no fall, but stopped (bounded recovery / supervisor hold);
+  fall  - base height below 0.4 m.
+Usage: scripts/robustness_seeds.py OUT_DIR [--seeds 50] [--jobs 12] [--axes a,b,...]
+"""
+import argparse, concurrent.futures as cf, csv, math, os, random, re, subprocess, sys, zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(ROOT, 'build/release/apps/g1_mpc_sim')
+NOISE1 = dict(noise_q=0.001, noise_dq=0.02, noise_gyro=0.005, noise_accel=0.05, noise_orientation=0.002)
+
+def axis_params(axis, rng):
+    """-> (dict of simulation.* overrides, extra args, description of the draw)"""
+    s, extra = {}, []
+    if axis == 'mass':
+        s['mass_scale'] = rng.uniform(0.9, 1.1); s['link_mass_noise'] = 0.1
+    elif axis == 'com':
+        s['torso_com_dx'] = rng.uniform(-0.02, 0.02); s['torso_com_dy'] = rng.uniform(-0.02, 0.02)
+    elif axis == 'friction':
+        s['friction'] = rng.uniform(0.4, 1.0)
+    elif axis == 'torque':
+        s['torque_scale'] = rng.uniform(0.8, 1.0)
+    elif axis == 'noise':  # KF; twice the nominal noise, no biases (PLAN M10's sensor criterion)
+        s.update({k: 2 * v for k, v in NOISE1.items()})
+        extra += ['--estimator', 'kf']
+    elif axis == 'sensor':  # KF; biases (drawn from the seed) and twice the nominal noise
+        s.update({k: 2 * v for k, v in NOISE1.items()})
+        s.update(bias_q=0.002, bias_gyro=0.005, bias_accel=0.05, bias_orientation=0.005)
+        extra += ['--estimator', 'kf']
+    elif axis == 'delay':
+        s['command_delay'] = rng.uniform(0.002, 0.010); s['observation_delay'] = rng.uniform(0.0, 0.004)
+    elif axis == 'contact':
+        s['friction'] = rng.uniform(0.5, 1.0)
+        extra += ['--random-touchdown-delay', '0.06']
+    elif axis == 'solver':
+        extra += ['--random-faults', '0.01', '0.01']
+    elif axis == 'combined':  # KF; everything at moderate levels
+        s.update(mass_scale=rng.uniform(0.95, 1.05), link_mass_noise=0.05, torso_com_dx=rng.uniform(-0.01, 0.01),
+                 torso_com_dy=rng.uniform(-0.01, 0.01), friction=rng.uniform(0.5, 1.0), torque_scale=rng.uniform(0.9, 1.0),
+                 command_delay=rng.uniform(0.002, 0.006), bias_q=0.001, bias_gyro=0.002, bias_accel=0.02, bias_orientation=0.002)
+        s.update(NOISE1)
+        extra += ['--estimator', 'kf', '--random-faults', '0.005', '0.005', '--random-touchdown-delay', '0.03']
+    else:
+        raise ValueError(axis)
+    return s, extra
+
+def run(axis, seed, nominal_x, duration):
+    rng = random.Random(zlib.crc32(f'{axis}-{seed}'.encode()))  # deterministic (str hash() is salted per process)
+    s, extra = axis_params(axis, rng)
+    args = [BIN, '--gait', 'walk', '--vx', '0.1', '--duration', str(duration), '--set', f'simulation.seed={seed}'] + extra
+    for k, v in s.items(): args += ['--set', f'simulation.{k}={v:.6g}']
+    out = subprocess.run(args, cwd=ROOT, capture_output=True, text=True).stdout
+    fell = re.search(r'FALL detected at t = ([0-9.]+)', out)
+    x = float(re.search(r'\| base \(([-0-9.]+),', out).group(1)) if re.search(r'\| base \(', out) else float('nan')
+    stepping = 'planner mode stepping' in out
+    safety = re.search(r'safety: mode (\w+) \(latched faults (0x[0-9a-f]+)', out)
+    wbc = re.search(r'wbc: failures (\d+)', out)
+    rej = re.search(r'rejected (\d+)', out)
+    rec = re.search(r'recoveries (\d+)', out)
+    tilt = re.search(r'pelvis tilt \(ground truth, before any fall\): max ([0-9.]+) rad, final ([0-9.]+) rad', out)
+    outcome = 'fall' if fell else ('walk' if stepping and x >= 0.5 * nominal_x else 'stop')
+    return dict(axis=axis, seed=seed, outcome=outcome, t_fall=fell.group(1) if fell else '', x=f'{x:.3f}',
+                safety=safety.group(1) if safety else '?', faults=safety.group(2) if safety else '',
+                wbc_failures=wbc.group(1) if wbc else '', mpc_rejected=rej.group(1) if rej else '',
+                recoveries=rec.group(1) if rec else '', max_tilt=tilt.group(1) if tilt else '', final_tilt=tilt.group(2) if tilt else '',
+                params=';'.join(f'{k}={v:.4g}' for k, v in s.items()) + (' ' + ' '.join(extra) if extra else ''))
+
+def wilson(k, n, z=1.96):
+    if n == 0: return (float('nan'),) * 2
+    p = k / n; d = 1 + z * z / n; c = p + z * z / (2 * n); h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (c - h) / d, (c + h) / d
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('out'); ap.add_argument('--seeds', type=int, default=50); ap.add_argument('--jobs', type=int, default=12)
+    ap.add_argument('--duration', type=float, default=12.0)
+    ap.add_argument('--axes', default='mass,com,friction,torque,noise,sensor,delay,contact,solver,combined')
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    nominal = subprocess.run([BIN, '--gait', 'walk', '--vx', '0.1', '--duration', str(a.duration)], cwd=ROOT, capture_output=True, text=True).stdout
+    nominal_x = float(re.search(r'\| base \(([-0-9.]+),', nominal).group(1))
+    axes = a.axes.split(',')
+    jobs = [(ax, sd) for ax in axes for sd in range(1, a.seeds + 1)]
+    rows = []
+    with cf.ThreadPoolExecutor(a.jobs) as ex:
+        for r in ex.map(lambda j: run(j[0], j[1], nominal_x, a.duration), jobs):
+            rows.append(r)
+            print(f"{r['axis']:9s} seed {r['seed']:3d}: {r['outcome']:4s} x {r['x']:>7s} {r['safety']:8s} tilt {r['max_tilt']:>5s} {r['params']}", flush=True)
+    with open(os.path.join(a.out, 'runs.csv'), 'w', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
+    print(f'\nnominal distance {nominal_x:.3f} m ({a.duration:g} s at 0.1 m/s); outcome per axis ({a.seeds} seeds; Wilson 95 % interval of the walk rate):')
+    for ax in axes:
+        r = [x for x in rows if x['axis'] == ax]
+        k = {o: sum(x['outcome'] == o for x in r) for o in ('walk', 'stop', 'fall')}
+        lo, hi = wilson(k['walk'], len(r))
+        nf_lo, nf_hi = wilson(k['walk'] + k['stop'], len(r))
+        print(f"  {ax:9s} walk {k['walk']:3d}/{len(r)} ({100*k['walk']/len(r):5.1f} %, CI {100*lo:5.1f}-{100*hi:5.1f}) | stop {k['stop']:3d} | "
+              f"fall {k['fall']:3d} | no fall {100*(k['walk']+k['stop'])/len(r):5.1f} % (CI {100*nf_lo:5.1f}-{100*nf_hi:5.1f})")
+        tl = sorted(float(x['max_tilt']) for x in r if x['max_tilt'] and x['outcome'] != 'fall')
+        if tl:
+            print(f"            max pelvis tilt (ground truth) of the runs without a fall: median {tl[len(tl)//2]:.3f}, max {tl[-1]:.3f} rad")
+
+if __name__ == '__main__':
+    main()

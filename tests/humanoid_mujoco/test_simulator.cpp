@@ -294,3 +294,87 @@ TEST(Simulator, RobotIoAdapterReadsObservationsAndWritesCommands) {
   EXPECT_EQ(ob.joints.tau(5), 2.5);
   EXPECT_EQ(ob.joints.q.size(), 23);
 }
+
+// Robustness options (review finding 9, D-046): the plant's torque limit, per-link mass draws and constant sensor
+// biases are applied as documented and are a deterministic function of the seed.
+TEST(Simulator, PlantMismatchAndSensorBiasesFollowTheSeed) {
+  sim::SimulatorOptions o;
+  o.torque_scale = 0.8;
+  auto s = makeSim(o);
+  s->reset(standing(), Eigen::VectorXd::Zero(29));
+  MotorCommand c;
+  c.resize(23);
+  c.tau_ff(0) = 1e4;  // saturates
+  s->setCommand(c);
+  s->advance(0.002);
+  EXPECT_NEAR(s->observe().joints.tau(0), 0.8 * robot().limits().effort(0), 1e-9);
+  // Biases: constant, drawn from the seed (two simulators with the same seed agree; another seed differs).
+  sim::SimulatorOptions b;
+  b.bias_q = 0.01;
+  b.bias_gyro = 0.01;
+  b.link_mass_noise = 0.1;
+  b.seed = 3;
+  auto s1 = makeSim(b), s2 = makeSim(b);
+  b.seed = 4;
+  auto s3 = makeSim(b);
+  auto ref = makeSim(sim::SimulatorOptions{});
+  for (auto* x : {s1.get(), s2.get(), s3.get(), ref.get()}) x->reset(standing(), Eigen::VectorXd::Zero(29));
+  const Eigen::VectorXd dq1 = s1->observe().joints.q - ref->observe().joints.q, dq2 = s2->observe().joints.q - ref->observe().joints.q,
+                        dq3 = s3->observe().joints.q - ref->observe().joints.q;
+  EXPECT_GT(dq1.norm(), 1e-3);
+  EXPECT_LT((dq1 - dq2).norm(), 1e-15);  // same seed: same bias
+  EXPECT_GT((dq1 - dq3).norm(), 1e-3);   // another seed: another bias
+  EXPECT_NE(s1->describe(), "");
+  // Per-link mass draw: every body scaled by max(0.5, 1 + 0.1 N(0,1)), the same for the same seed.
+  double changed = 0.0;
+  for (int body = 1; body < ref->model().nbody; ++body) {
+    const double f = s1->model().body_mass[body] / ref->model().body_mass[body];
+    EXPECT_GE(f, 0.5 - 1e-12);
+    EXPECT_DOUBLE_EQ(s1->model().body_mass[body], s2->model().body_mass[body]);
+    changed = std::max(changed, std::abs(f - 1.0));
+  }
+  EXPECT_GT(changed, 0.01);
+}
+
+// IMU biases (D-046) are constant offsets applied once per sample: biased minus unbiased observation of the same
+// motion is the same vector (gyro, accelerometer) or the same body-frame rotation (orientation) at every sample.
+TEST(Simulator, ImuBiasesAreConstantAndAppliedOnce) {
+  sim::SimulatorOptions b;
+  b.bias_gyro = 0.01;
+  b.bias_accel = 0.1;
+  b.bias_orientation = 0.01;
+  b.seed = 5;
+  auto biased = makeSim(b);
+  sim::SimulatorOptions u;
+  u.seed = 5;
+  auto plain = makeSim(u);
+  for (auto* x : {biased.get(), plain.get()}) {
+    x->reset(standing(), Eigen::VectorXd::Zero(29));
+    x->setCommand(pdHold(standing()));
+  }
+  Eigen::Vector3d dg0, da0;
+  Eigen::Quaterniond dr0;
+  for (int k = 0; k < 4; ++k) {
+    biased->advance(0.05);
+    plain->advance(0.05);
+    const auto& ob = biased->observe();
+    const auto& op = plain->observe();
+    const Eigen::Vector3d dg = ob.imu.gyro - op.imu.gyro, da = ob.imu.accel - op.imu.accel;
+    const Eigen::Quaterniond qb(ob.imu.quat_wxyz(0), ob.imu.quat_wxyz(1), ob.imu.quat_wxyz(2), ob.imu.quat_wxyz(3));
+    const Eigen::Quaterniond qp(op.imu.quat_wxyz(0), op.imu.quat_wxyz(1), op.imu.quat_wxyz(2), op.imu.quat_wxyz(3));
+    const Eigen::Quaterniond dr = qp.conjugate() * qb;  // body-frame bias rotation
+    if (k == 0) {
+      dg0 = dg;
+      da0 = da;
+      dr0 = dr;
+      EXPECT_GT(dg.norm(), 1e-3);
+      EXPECT_GT(da.norm(), 1e-2);
+      EXPECT_GT(dr.angularDistance(Eigen::Quaterniond::Identity()), 1e-3);
+    } else {
+      EXPECT_LT((dg - dg0).norm(), 1e-12);  // the motion is identical: biases do not affect the physics
+      EXPECT_LT((da - da0).norm(), 1e-12);
+      EXPECT_LT(dr.angularDistance(dr0), 1e-9);
+    }
+    EXPECT_LT((biased->groundTruth().q - plain->groundTruth().q).norm(), 1e-12);
+  }
+}

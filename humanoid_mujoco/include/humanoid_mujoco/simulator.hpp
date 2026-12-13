@@ -48,6 +48,11 @@ struct SimulatorOptions {
   // Deliberate plant/model mismatch (robustness experiments; the controllers keep the URDF model):
   double mass_scale = 1.0;          // every body's mass AND inertia scaled by this (mj_setTotalmass)
   double torso_com_dx = 0.0, torso_com_dy = 0.0;  // torso_link CoM shift [m] (its inertia about its CoM unchanged)
+  double link_mass_noise = 0.0;     // per body: mass and inertia scaled by (1 + noise N(0,1)), drawn from the seed
+  double torque_scale = 1.0;        // the plant's motor torque limits = this x the URDF effort (the controllers keep the URDF's)
+  // Constant sensor biases, drawn once from the seed (standard deviations): encoders [rad], gyro [rad/s],
+  // accelerometer [m/s^2], orientation [rad] (a fixed body-frame rotation of the IMU quaternion).
+  double bias_q = 0.0, bias_gyro = 0.0, bias_accel = 0.0, bias_orientation = 0.0;
 };
 
 struct GroundTruth {
@@ -111,6 +116,9 @@ class Simulator {
   int obs_delay_steps_ = 0;
   uint64_t seq_ = 0;
   std::mt19937_64 rng_;
+  Eigen::VectorXd bias_q_;
+  Eigen::Vector3d bias_gyro_ = Eigen::Vector3d::Zero(), bias_accel_ = Eigen::Vector3d::Zero(), bias_ori_ = Eigen::Vector3d::Zero();
+  void applyBiases(common::RobotObservation& o) const;
   int imu_site_ = -1, gyro_adr_ = -1, accel_adr_ = -1;
   std::FILE* log_ = nullptr;
   int log_decimation_ = 1;

@@ -65,10 +65,12 @@ uv run --locked --group viz python tools/replay.py /tmp/walk.bin --video /tmp/wa
 #   --estimator kf      run on the Kalman-filter estimate (default: ground truth)
 #   --realtime          MPC on a worker thread, 500 Hz paced on the wall clock (default: lockstep)
 #   --push T0 DUR FX FY FZ   --inject-nan T   --inject-controller-failure T   --no-safety   --csv FILE
+#   --random-faults P_MPC P_WBC   --random-touchdown-delay MAX   (robustness; seeded by simulation.seed)
 #   --set key=value     any controller or plant key (e.g. --set simulation.friction=0.4 --set mpc.policy_delay=0.03)
 scripts/mpc_walk_matrix.sh [--estimator kf]       # stand, step, walk in every direction, turn, stop
 scripts/mpc_push_comparison.sh                    # push recovery, MPC + WBC vs WBC-only
-scripts/robustness_sweep.sh                       # friction, command delay, sensor noise
+scripts/robustness_sweep.sh                       # friction, command delay, sensor noise (one seed per cell)
+scripts/robustness_seeds.py bench_results/rob     # multi-seed robustness, 50 seeds per axis (D-046; --duration, --axes)
 ```
 **WBC demonstrations** (`g1_sim`; ground truth unless `--estimator kf`):
 ```bash
