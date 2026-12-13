@@ -10,6 +10,8 @@
 #include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
+#include "estimation_eval.hpp"
+#include "safety_app.hpp"
 #include "sim_config.hpp"
 
 #include <Eigen/Geometry>
@@ -26,7 +28,8 @@ using namespace hc;
 
 int main(int argc, char** argv) {
   std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", controller = "pd", log_path, csv_path, demo = "stand";
-  std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc.conf", mode_override, backend_override;
+  std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc.conf", mode_override, backend_override, estimator = "none";
+  bool use_safety = true;
   std::vector<std::string> overrides;  // --set section.key=value (WBC configuration), printed in the header
   double duration = 5.0;
   int log_every = 10;
@@ -49,6 +52,8 @@ int main(int argc, char** argv) {
     else if (a == "--backend") backend_override = next();
     else if (a == "--csv") csv_path = next();
     else if (a == "--set") overrides.push_back(next());
+    else if (a == "--estimator") estimator = next();
+    else if (a == "--no-safety") use_safety = false;
     else {
       std::fprintf(stderr, "usage: g1_sim [--config FILE] [--controller pd|wbc] [--demo NAME] [--wbc-config FILE] [--mode M] [--backend B] "
                            "[--duration S] [--log FILE] [--log-every N] [--csv FILE] [--push T0 DURATION FX FY FZ]\n");
@@ -93,9 +98,19 @@ int main(int argc, char** argv) {
     s0.valid = true;
     wbc->initialize(s0);
   }
+  if (estimator != "none" && estimator != "kf") throw std::runtime_error("unknown estimator " + estimator + " (none | kf)");
+  estimation::KinematicKf kf(robot, kfSettings(wcfg));
+  safety::SafetySupervisor supervisor(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max,
+                                      safetySettings(wcfg));
+  EstimationErrors est_err;
+  {  // initialization from ground truth (allowed: PLAN §6.8)
+    const auto g0 = simulator.groundTruth();
+    const Eigen::Quaterniond q0b(g0.q(6), g0.q(3), g0.q(4), g0.q(5));
+    kf.reset(g0.q.head<3>(), q0b.toRotationMatrix() * g0.v.head<3>(), simulator.observe());
+  }
   std::printf("# g1_sim: config %s, controller %s%s, duration %.2f s\n# plant: %s\n", config_path.c_str(), controller.c_str(),
               controller == "wbc" ? (" (demo " + demo + ", mode " + wcfg.getString("wbc.mode") + ", backend " + wcfg.getString("wbc.backend") +
-                                     ", state: GROUND TRUTH)").c_str() : "",
+                                     ", state: " + (estimator == "kf" ? std::string("ESTIMATED (KF)") : std::string("GROUND TRUTH")) + ")").c_str() : "",
               duration, simulator.describe().c_str());
   std::FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
   if (csv)
@@ -117,11 +132,18 @@ int main(int argc, char** argv) {
     const auto gt = simulator.groundTruth();
     if (wbc) {
       common::RobotState st;
-      st.q = gt.q;
-      st.v = gt.v;
+      if (estimator == "kf") {  // the controller sees only the estimate (sensors + its own contact set)
+        const auto& c = wbc->status().contact;
+        kf.update(simulator.observe(), {c[0], c[1]}, control_dt);
+        st = kf.state();
+        est_err.add(st, gt);
+      } else {
+        st.q = gt.q;
+        st.v = gt.v;
+        st.source = common::RobotState::Source::GroundTruth;
+        st.valid = true;
+      }
       st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
-      st.source = common::RobotState::Source::GroundTruth;
-      st.valid = true;
       const auto& out = wbc->update(t, st, cmd);
       const auto& ds = wbc->status();
       lat.push_back(out.total_us);
@@ -143,6 +165,19 @@ int main(int argc, char** argv) {
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_status : 0,
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_iterations : 0, out.lex.hard_infeasibility,
                      out.infeasible_group ? out.infeasible_group : "-", out.infeasible_index);
+    }
+    if (wbc && use_safety) {  // last stage before the motors (PLAN §9)
+      const auto& ds = wbc->status();
+      safety::ControllerHealth health;
+      health.ok = ds.wbc_ok;
+      health.double_support = ds.contact[0] && ds.contact[1];
+      common::RobotState sst;
+      if (estimator == "kf") sst = kf.state();
+      else {
+        sst.q = gt.q;
+        sst.v = gt.v;
+      }
+      supervisor.apply(gt.t, simulator.observe(), sst, health, cmd);
     }
     simulator.setCommand(cmd);
     simulator.advance(control_dt);
@@ -175,6 +210,8 @@ int main(int argc, char** argv) {
   const auto g = simulator.groundTruth();
   const Eigen::Quaterniond qb(g.q(6), g.q(3), g.q(4), g.q(5));
   const double tilt = std::acos(std::min(1.0, (qb.toRotationMatrix() * Eigen::Vector3d::UnitZ()).z()));
+  if (estimator == "kf") est_err.print();
+  if (wbc && use_safety) printSafety(supervisor);
   std::printf("t %.3f s | base (%.4f, %.4f, %.4f) m, tilt %.4f rad | foot normal forces %.1f + %.1f N (m g %.1f N) | %s\n", g.t,
               g.q(0), g.q(1), g.q(2), tilt, g.foot_wrench[0](2), g.foot_wrench[1](2), robot.mass() * 9.81, fell ? "FELL" : "standing");
   std::printf("wall %.3f s, real-time factor %.1fx (%lld physics steps)\n", wall, g.t / wall, static_cast<long long>(simulator.steps()));

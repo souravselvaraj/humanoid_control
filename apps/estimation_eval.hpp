@@ -1,0 +1,57 @@
+// Estimator in the simulation loop (shared by the simulation apps): the contact-aided KF fed from the
+// simulator's sensor observation (encoders, IMU; noise and delay per [simulation]) and the controller's
+// contact set; errors against ground truth for evaluation only (never fed back).
+#pragma once
+
+#include "humanoid_common/config.hpp"
+#include "humanoid_estimation/kinematic_kf.hpp"
+#include "humanoid_mujoco/simulator.hpp"
+
+#include <Eigen/Geometry>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace hc {
+
+inline estimation::KfSettings kfSettings(const common::Config& c) {
+  estimation::KfSettings s;
+  s.accel_noise = c.getDouble("estimation.accel_noise", s.accel_noise);
+  s.foot_noise_stance = c.getDouble("estimation.foot_noise_stance", s.foot_noise_stance);
+  s.foot_noise_swing = c.getDouble("estimation.foot_noise_swing", s.foot_noise_swing);
+  s.kin_pos_noise = c.getDouble("estimation.kin_pos_noise", s.kin_pos_noise);
+  s.kin_vel_noise = c.getDouble("estimation.kin_vel_noise", s.kin_vel_noise);
+  s.height_noise = c.getDouble("estimation.height_noise", s.height_noise);
+  return s;
+}
+
+struct EstimationErrors {
+  double max_pos_xy = 0, max_pos_z = 0, max_vel = 0, sum_vel2 = 0, max_ori = 0, max_ang_vel = 0, t_max_vel = 0;
+  double max_vel_after = 0, t_after = 1.0;  // velocity error after the initial drop and settling (t > t_after)
+  long n = 0;
+  void add(const common::RobotState& est, const sim::GroundTruth& gt) {
+    const Eigen::Quaterniond qe(est.q(6), est.q(3), est.q(4), est.q(5)), qg(gt.q(6), gt.q(3), gt.q(4), gt.q(5));
+    const Eigen::Matrix3d Re = qe.toRotationMatrix(), Rg = qg.toRotationMatrix();
+    max_pos_xy = std::max(max_pos_xy, (est.q.head<2>() - gt.q.head<2>()).norm());
+    max_pos_z = std::max(max_pos_z, std::abs(est.q(2) - gt.q(2)));
+    const double ev = (Re * est.v.head<3>() - Rg * gt.v.head<3>()).norm();  // world linear velocity
+    if (ev > max_vel) {
+      max_vel = ev;
+      t_max_vel = gt.t;
+    }
+    if (gt.t > t_after) max_vel_after = std::max(max_vel_after, ev);
+    sum_vel2 += ev * ev;
+    max_ori = std::max(max_ori, Eigen::AngleAxisd(Re.transpose() * Rg).angle());
+    max_ang_vel = std::max(max_ang_vel, (est.v.segment<3>(3) - gt.v.segment<3>(3)).norm());
+    ++n;
+  }
+  void print() const {
+    std::printf("estimation (vs ground truth): base position drift max xy %.4f m, z %.4f m | world velocity error max %.3f m/s (at t = %.3f "
+                "s; after %.1f s: %.3f), RMS %.3f m/s | orientation max %.4f rad | angular velocity max %.3f rad/s\n",
+                max_pos_xy, max_pos_z, max_vel, t_max_vel, t_after, max_vel_after, n ? std::sqrt(sum_vel2 / static_cast<double>(n)) : 0.0,
+                max_ori, max_ang_vel);
+  }
+};
+
+}  // namespace hc

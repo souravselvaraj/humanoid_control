@@ -486,3 +486,57 @@ Levels 1..p. For level k, with z = z̄_{k−1} + N_{k−1} y:
 3. *Implemented now:* the last valid torque is reused for at most 5 ticks (10 ms), then a joint PD hold takes over. Both are counted in the telemetry. The safety layer's bounded fallback (§ safety) will replace this.
 
 **Regularization actually used** (D-030): ε ‖Zᵀ y‖² on the directions the level leaves free (Z = null(X)), ε = 1e-7 in scaled variables. When hard inequalities couple a task to free directions, a level's own optimum is biased by O(ε). Preservation of the achieved rows is exact.
+
+## 12. State estimation: contact-aided linear Kalman filter (`humanoid_estimation`, M5)
+**Sensors** (G1: no foot force sensors, D-030):
+- joint encoders q_j, q̇_j;
+- the pelvis IMU `imu_in_pelvis` at r_imu = (0.04525, 0, −0.08339) m in `pelvis`, with no rotation (URDF). It provides:
+  - orientation quaternion (w, x, y, z) of the IMU frame in W;
+  - gyro ω_imu in the IMU frame;
+  - accelerometer specific force f_imu = R_imuᵀ(a_imu − g) in the IMU frame.
+- Contact comes from the controller's contact set (planned contacts plus kinematic touchdown).
+
+**Base orientation and rate** are not estimated; they are rotated from the IMU by its fixed mounting rotation R_bi:
+- R_b = R_imu R_biᵀ;
+- ω_b = R_bi ω_imu.
+
+**State.** x = (p_b, v_b, p_L, p_R) ∈ R¹², all in W.
+
+**Prediction over dt** (MuJoCo accelerometer convention checked in the test: at rest it reads +g along the vertical):
+- The IMU-point acceleration is a_imu = a_b + ω̇_b × r + ω_b × (ω_b × r), with r = R_b r_imu.
+- The ω̇ × r term is neglected (ω̇ is not measured) and absorbed in the process noise.
+- So a_b = R_b (f_b − ω_b × (ω_b × r_imu)) + g, with f_b = R_bi f_imu.
+- p_b ← p_b + dt v_b + ½ dt² a_b, v_b ← v_b + dt a_b, p_i ← p_i.
+- P ← A P Aᵀ + Q, with Q from the acceleration noise and a random walk on the feet (small in stance, large in swing).
+
+**Measurements of a stance foot i.** fk_i(q_j) and J_i(q_j) are the sole position and joint Jacobian with the base at identity (Pinocchio, base frame).
+- **Kinematics:** p_i − p_b = R_b fk_i.
+- **Foot at rest:** 0 = v_b + R_b (ω_b × fk_i + J_i q̇_j), so v_b = −R_b(ω_b × fk_i + J_i q̇_j).
+- **Flat ground:** p_i,z = ground height (D-034). This makes the height observable. It is an assumption of the baseline, not of the interface.
+
+**Update.**
+- K = P Hᵀ S⁻¹, computed as K = (S⁻¹(H P))ᵀ with a Cholesky solve (no inverse).
+- Joseph form for P.
+- At most 14 measurement rows, held in fixed-capacity matrices (no heap allocation).
+
+**Touchdown.** The foot's state restarts at p_b + R_b fk_i, with its cross-covariances zeroed, so its swing-phase estimate does not pull the base.
+
+**Output (Pinocchio conventions).**
+- q = (p_b, quaternion (x, y, z, w) of R_b, q_j).
+- v = (R_bᵀ v_b, ω_b, q̇_j), i.e. LOCAL base velocity.
+
+**Known limitations.**
+- Yaw and horizontal position are unobservable: they come from the IMU orientation and drift with it.
+- Contact confidence is binary (no force sensing).
+- Flat ground is assumed for the height measurement.
+- The ω̇ × r term is neglected.
+- The invariant EKF (PLAN §6.8) is deferred until these limitations are measured to matter.
+
+## 13. Safety supervisor (`humanoid_safety`)
+**Total motor torque.** The motor law is τ_j = τ_ff,j + kp_j(q_des,j − q_j) + kd_j(q̇_des,j − q̇_j), evaluated by the driver on its own fresh measurements. The supervisor evaluates it on the measured state it received. If |τ_j| > τ_max,j it sets τ_ff,j ← clamp(τ_j, ±τ_max,j) − PD_j, so the total equals the clamped value exactly (at the supervisor's measurement).
+
+**Rate limit.** |τ_ff,j(t) − τ_ff,j(t − T)| ≤ ρ T, with ρ = 5e4 N·m/s (D-035).
+
+**Tilt.** θ = arccos(R_b,zz) from the controller's base orientation (Pinocchio quaternion order (x, y, z, w)).
+
+**Modes.** Nominal and Degraded are recoverable per tick. Fallback (q_des = q at the transition, kp_hold, kd_hold, τ_ff = 0) and Damping (kp = 0, kd = kd_damp, q̇_des = 0, τ_ff = 0) are latched. Fallback is chosen only in double support; otherwise Damping.

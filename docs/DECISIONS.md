@@ -737,3 +737,65 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
   - stop on command: the step in progress finishes, then the robot comes to rest.
 - **Turning is approximate.** With wz = 0.2 rad/s the final heading is 2.80 rad, against about 3.6 rad commanded over the stepping time. The pelvis heading reference is the mean foot yaw, and the swing yaw has no angular-velocity feed-forward. Two plans were rejected (`stance_residual`) in each turning run.
 - **Not shown:** walking on the estimated state (M5), asynchronous execution (M8), and speeds or terrains beyond these.
+
+## D-034 State estimation baseline: contact-aided linear KF (M5, 2026-12-13)
+**Decision.** Implement the PLAN §6.8 "initial estimator" (MATHEMATICS §12; `humanoid_estimation::KinematicKf`).
+- **State:** base position and velocity plus both foot positions, all in W.
+- **Orientation and body rate** come directly from the pelvis IMU, rotated by its mounting (the URDF frame `imu_in_pelvis`).
+- **Prediction:** the accelerometer specific force, with ω × (ω × r_imu) compensated.
+- **Stance-foot measurements:** kinematic position, zero foot velocity, flat-ground height.
+- **Contact:** the controller's contact set. There is no force sensing.
+- Fixed-capacity matrices, Cholesky-solved gain, Joseph update.
+- **Ground truth** is used only for initialization (base position and velocity) and for evaluation.
+
+**Why this and not the invariant EKF first.** PLAN requires the KF's limitations to be measured before anything else is added. They have not shown up in these scenarios: drift ≤ 3.4 mm and velocity RMS ≤ 12 mm/s, even with sensor noise.
+
+**Assumptions, stated**
+- **Flat ground:** the height measurement assumes ground height 0.
+- **Contact:** binary.
+- **ω̇ × r_imu neglected.**
+- **Sensor noise values for the sensitivity runs:**
+  - gyro 5e-4 rad/s and accelerometer 1e-2 m/s² are the *MJCF sensor metadata* (Unitree model files), not hardware measurements;
+  - encoder 1e-4 rad, 1e-2 rad/s and orientation 1e-3 rad are *test values*.
+- **Filter noise settings** (`KfSettings`) are engineering choices, not identified.
+
+**Results** (BENCHMARKS "M5")
+- **Conventions:**
+  - orientation agrees with ground truth to 9e-7 rad and gyro to 1e-5 rad/s (no noise);
+  - 0.5 s of IMU-only integration at rest drifts 9e-5 m/s, which confirms the specific-force sign, frame and offset compensation (`test_kinematic_kf`).
+- **All 7 WBC demonstrations in both modes on the estimate, with no ground truth in the loop:** 0 failures and 0 non-foot contacts. Weighted results match ground truth within a millimetre (CoM error 0.6–7.9 mm).
+- **Hierarchical:**
+  - stand has a τ/τ_max = 0.49 transient in the first 24 ms. Velocity error during the initial 1 mm drop is up to 0.26 m/s.
+  - stepping keeps its known pelvis excursion (0.30 rad), with xy drift 3.4 cm.
+- **MPC + WBC stepping and walking on the estimate, with and without sensor noise:** the same steps and distances as on ground truth, 0 WBC failures (BENCHMARKS "M5").
+
+## D-035 Safety supervisor (PLAN §9, 2026-12-13)
+**Decision.** `humanoid_safety::SafetySupervisor` is the last stage before the motors (MATHEMATICS §13). It depends only on common types and the joint limits, not on the MPC, the WBC solver or the GPU. It is allocation-free.
+
+**Checks** (each tick):
+- sensor validity (finite values, unit IMU quaternion);
+- observation age (watchdog, 10 ms);
+- controller state validity;
+- base tilt (0.6 rad);
+- measured joint positions (URDF limit + 0.05 rad margin) and velocities (1.2 × v_max);
+- consecutive controller failures (25, i.e. 50 ms) and stale-policy ticks (50, i.e. 100 ms);
+- motor-command validity;
+- the total motor torque τ_ff + PD (clamped to the effort limit);
+- the feed-forward torque rate.
+
+**Modes.**
+- **Nominal / Degraded:** per tick and recoverable; clamps and non-critical faults are counted.
+- **Fallback:** joint hold around the posture at the transition. **Only from double support.**
+- **Damping:** kp = 0, kd = 5. Used for invalid or stale sensors, invalid state, tilt, and hold-type faults in single support.
+- Escalation is latched until an explicit `reset()`.
+- **No fallback is claimed safe.**
+  - Damping during walking ends in a fall in simulation (NaN injected at 5 s: damping at 5.000 s, fall at 5.7 s). It is an emergency stop, not a balance controller.
+  - None of these transitions has been validated on hardware.
+
+**Torque-rate limit: 5e4 N·m/s.** This is not a hardware value: it is 2× the largest rate measured in nominal MPC walking (2.5e4 N·m/s; about 50 N·m per tick at touchdown and lift-off). An initial 2e3 N·m/s would have altered nominal control. A hardware-justified value is an open item.
+
+**Results.**
+- **Fault injection** (`test_safety_supervisor`): each fault gives the documented transition and command in the tick it occurs.
+- **Supervisor in the loop:**
+  - all WBC demos and the MPC walking matrix give identical results, staying nominal throughout;
+  - **one exception:** hierarchical stepping, 1846 degraded ticks, where a joint goes slightly past its URDF position limit (within the margin) during the known pelvis excursions (D-031).

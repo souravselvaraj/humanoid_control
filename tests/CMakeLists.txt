@@ -102,3 +102,14 @@ target_link_libraries(test_gait_planner PRIVATE humanoid_planning)
 # humanoid_mpc: conventions against Pinocchio's dynamics, policy sampling, the runner.
 humanoid_add_test(test_mpc humanoid_mpc/test_mpc.cpp)
 target_link_libraries(test_mpc PRIVATE humanoid_mpc)
+
+# humanoid_estimation: the contact-aided KF on the MuJoCo plant (IMU conventions; WBC on the estimate).
+if(HC_WITH_MUJOCO)
+  humanoid_add_test(test_kinematic_kf humanoid_estimation/test_kinematic_kf.cpp)
+  target_link_libraries(test_kinematic_kf PRIVATE humanoid_estimation humanoid_controllers humanoid_mujoco)
+  target_compile_definitions(test_kinematic_kf PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
+endif()
+
+# humanoid_safety: fault injection on the supervisor.
+humanoid_add_test(test_safety_supervisor humanoid_safety/test_safety_supervisor.cpp)
+target_link_libraries(test_safety_supervisor PRIVATE humanoid_safety)

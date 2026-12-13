@@ -2,12 +2,15 @@
 // the estimator); the MPC solve does not advance simulated time, and its policy reaches the WBC
 // mpc.policy_delay after the state it was computed from.
 // Usage: g1_mpc_sim [--config simulation.conf] [--wbc-config wbc_weighted.conf] [--mpc-config mpc.conf]
-//                   [--gait stand|step|walk] [--vx V] [--vy V] [--wz W] [--stop-at T] [--shadow] [--duration S]
+//                   [--gait stand|step|walk] [--vx V] [--vy V] [--wz W] [--stop-at T] [--shadow] [--estimator none|kf]
+//                   [--duration S]
 //                   [--push T0 DURATION FX FY FZ] [--csv FILE] [--log FILE] [--log-every N] [--set key=value ...]
 #include "humanoid_common/config.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
+#include "estimation_eval.hpp"
+#include "safety_app.hpp"
 #include "sim_config.hpp"
 
 #include <Eigen/Geometry>
@@ -16,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -39,11 +43,12 @@ int main(int argc, char** argv) {
   std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf";
   std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf";
   std::string mpc_config = std::string(HC_G1_CONFIG_DIR) + "/mpc.conf";
-  std::string gait = "stand", csv_path, log_path;
+  std::string gait = "stand", csv_path, log_path, estimator = "none";
   double duration = 5.0, vx = 0.0, vy = 0.0, wz = 0.0, stop_at = -1.0;
   double push[5] = {-1, 0, 0, 0, 0};
   int log_every = 10;
-  bool shadow = false;
+  bool shadow = false, use_safety = true;
+  double inject_nan = -1.0;  // fault injection: a NaN joint velocity in the sensor stream from this time [s]
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -60,6 +65,9 @@ int main(int argc, char** argv) {
     else if (a == "--wz") wz = std::stod(next());
     else if (a == "--shadow") shadow = true;
     else if (a == "--stop-at") stop_at = std::stod(next());
+    else if (a == "--estimator") estimator = next();
+    else if (a == "--no-safety") use_safety = false;
+    else if (a == "--inject-nan") inject_nan = std::stod(next());
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--push") for (double& p : push) p = std::stod(next());
     else if (a == "--csv") csv_path = next();
@@ -101,17 +109,26 @@ int main(int argc, char** argv) {
   common::RobotState st;
   st.source = common::RobotState::Source::GroundTruth;
   st.valid = true;
+  if (estimator != "none" && estimator != "kf") throw std::runtime_error("unknown estimator " + estimator + " (none | kf)");
+  estimation::KinematicKf kf(robot, kfSettings(ccfg));
+  safety::SafetySupervisor supervisor(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max,
+                                      safetySettings(ccfg));
+  long stale_prev = 0;
+  EstimationErrors est_err;
   {
     const auto g0 = simulator.groundTruth();
     st.q = g0.q;
     st.v = g0.v;
     ctl.initialize(st);
+    // Initialization from ground truth (allowed: PLAN §6.8): base position and world velocity.
+    const Eigen::Quaterniond q0b(g0.q(6), g0.q(3), g0.q(4), g0.q(5));
+    kf.reset(g0.q.head<3>(), q0b.toRotationMatrix() * g0.v.head<3>(), simulator.observe());
   }
   std::printf("# g1_mpc_sim: gait %s (vx %.2f vy %.2f wz %.2f)%s, duration %.1f s, WBC mode %s, MPC N %s dt %s, policy delay %s s, "
-              "state: GROUND TRUTH\n# plant: %s\n",
+              "state: %s\n# plant: %s\n",
               gait.c_str(), vx, vy, wz, shadow ? ", SHADOW (MPC not applied)" : "", duration, ccfg.getString("wbc.mode").c_str(),
               ccfg.getString("mpc.horizon").c_str(), ccfg.getString("mpc.dt").c_str(), ccfg.getString("mpc.policy_delay").c_str(),
-              simulator.describe().c_str());
+              estimator == "kf" ? "ESTIMATED (contact-aided KF: encoders, IMU, kinematics)" : "GROUND TRUTH", simulator.describe().c_str());
   std::FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
   if (csv)
     std::fprintf(csv, "t,phase,ok,fallback,policy_ok,policy_age,stance_pl_l,stance_pl_r,contact_l,contact_r,com_ref_x,com_ref_y,com_ref_z,"
@@ -124,7 +141,8 @@ int main(int argc, char** argv) {
   Stats mpc_us, wbc_us, mpc_cold;
   std::map<std::string, int> reject;
   std::map<std::string, int> other_pairs;
-  double worst_com = 0.0, worst_ori = 0.0, worst_tau = 0.0, worst_fz_sum = 0.0, worst_split = 0.0, worst_stance_res = 0.0;
+  double worst_com = 0.0, worst_ori = 0.0, worst_tau = 0.0, worst_fz_sum = 0.0, worst_split = 0.0, worst_stance_res = 0.0, max_tau_rate = 0.0;
+  Eigen::VectorXd prev_tau_ff = Eigen::VectorXd::Zero(robot.kNj);
   long non_foot = 0;
   const auto wall0 = std::chrono::steady_clock::now();
   const long n_ticks = std::lround(duration / dt);
@@ -135,8 +153,16 @@ int main(int argc, char** argv) {
     if (push[0] >= 0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
     simulator.setExternalWrench("pelvis", w);
     const auto gt = simulator.groundTruth();
-    st.q = gt.q;
-    st.v = gt.v;
+    common::RobotObservation obs = simulator.observe();
+    if (inject_nan >= 0.0 && t >= inject_nan) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();
+    if (estimator == "kf") {  // the controller sees only the estimate (sensors + its own contact set)
+      kf.update(obs, ctl.status().contact, dt);
+      st = kf.state();
+      est_err.add(st, gt);
+    } else {
+      st.q = gt.q;
+      st.v = gt.v;
+    }
     st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
     common::MotorCommand cmd;
     cmd.resize(robot.kNj);
@@ -159,6 +185,8 @@ int main(int argc, char** argv) {
       worst_ori = std::max(worst_ori, s.orientation_error);
     }
     const double tr = out.ok ? (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff() : 0.0;
+    if (tick > 0 && std::string(s.phase) != "settle") max_tau_rate = std::max(max_tau_rate, (cmd.tau_ff - prev_tau_ff).cwiseAbs().maxCoeff() / dt);
+    prev_tau_ff = cmd.tau_ff;
     worst_tau = std::max(worst_tau, tr);
     if (csv)
       std::fprintf(csv, "%.4f,%s,%d,%d,%d,%.4f,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%d,%d,%s,%.0f,%.0f,%.3f,%d,%d\n",
@@ -168,6 +196,14 @@ int main(int argc, char** argv) {
                    s.swing_ref[1].z(), s.sole[0].z(), s.sole[1].z(), s.mpc_ticked, s.mpc_ticked && s.mpc_info.published,
                    s.mpc_ticked ? (s.mpc_info.published ? "-" : s.mpc_info.reason) : "", s.mpc_ticked ? s.mpc_info.total_us : 0.0, out.total_us, tr,
                    gt.other_contacts, s.steps);
+    if (use_safety) {  // last stage before the motors (PLAN §9)
+      safety::ControllerHealth health;
+      health.ok = out.ok;
+      health.policy_stale = s.stale_ticks > stale_prev;
+      health.double_support = s.contact[0] && s.contact[1];
+      stale_prev = s.stale_ticks;
+      supervisor.apply(gt.t, obs, st, health, cmd);
+    }
     simulator.setCommand(cmd);
     simulator.advance(dt);
     const auto g = simulator.groundTruth();
@@ -190,8 +226,11 @@ int main(int argc, char** argv) {
   std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
               "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
               s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);
-  std::printf("wbc: failures %ld, fallback ticks %ld | latency median %.0f us, P99 %.0f, max %.0f | max |tau|/effort %.2f\n", s.wbc_failures,
-              s.fallback_ticks, wbc_us.pct(0.5), wbc_us.pct(0.99), wbc_us.max(), worst_tau);
+  if (estimator == "kf") est_err.print();
+  if (use_safety) printSafety(supervisor);
+  else std::printf("safety: DISABLED (--no-safety)\n");
+  std::printf("wbc: failures %ld, fallback ticks %ld | latency median %.0f us, P99 %.0f, max %.0f | max |tau|/effort %.2f | max feed-forward torque rate %.0f N m/s\n",
+              s.wbc_failures, s.fallback_ticks, wbc_us.pct(0.5), wbc_us.pct(0.99), wbc_us.max(), worst_tau, max_tau_rate);
   std::printf("tracking (after settle): max CoM error %.4f m, max pelvis orientation error %.3f rad | steps %d%s | non-foot contact ticks %ld",
               worst_com, worst_ori, s.steps, s.late_touchdown_timeout ? " (late touchdown timeout)" : "", non_foot);
   for (const auto& [p, n] : other_pairs) std::printf(" [%s: %d]", p.c_str(), n);

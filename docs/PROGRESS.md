@@ -297,3 +297,26 @@ These are M11/M12 by design.
   - speeds beyond the 0.15 m stride limit;
   - robustness sweeps (M11).
 - **WBC-only stepping works** (M4 demos).
+
+## M5 — State estimation (2026-12-13; done for the baseline)
+**Done:** `humanoid_estimation::KinematicKf` (D-034, MATHEMATICS §12), using encoders, IMU, kinematics and the controller's contact set; no force sensors.
+- **Tests:** IMU conventions, and the WBC squat on the estimate.
+- **Apps:** `g1_sim` and `g1_mpc_sim` take `--estimator kf`. Errors against ground truth are reported for evaluation only.
+- **On the estimate:** all WBC demos and all MPC walking runs, including with sensor noise.
+
+**Open**
+- Invariant EKF (only if needed).
+- Terrain height.
+- Contact confidence.
+- Joint-torque (`tau_est`) study.
+
+## Safety supervisor (2026-12-13)
+**Done:** `humanoid_safety` (D-035, MATHEMATICS §13).
+- Fault-injection tests.
+- In the loop of both apps by default (`--no-safety` to disable).
+- NaN fault injection in `g1_mpc_sim` (`--inject-nan T`).
+
+**Open**
+- A hardware-justified torque-rate limit.
+- Fallback validation.
+- Ankle PR-mode limits.

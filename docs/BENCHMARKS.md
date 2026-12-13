@@ -921,3 +921,33 @@ The lateral pushes still show 12–62 ticks of non-foot contact in both modes. T
 | walk 0.1 m/s, stop at 10 s, 16 s | 750 / 750 | 7.3 / 10.1 ms | 0.82 m, at rest (speed 0.000 m/s) |
 
 **In every run:** 0 WBC failures, 0 stale ticks, 0 non-foot contacts. Max CoM error 2.0–2.5 mm, max pelvis error ≤ 0.025 rad, max τ/τ_max ≤ 0.68.
+
+## M5 — estimated state (contact-aided KF) and the safety supervisor (2026-12-13; D-034, D-035)
+**Setup**
+- **No ground truth in the control loop.** It is used only for initialization (base position and velocity) and for evaluation.
+- **Logs:**
+  - `benchmark_logs/m5_wbc_demos_kf.txt` (all WBC demos, both modes, on the estimate);
+  - `benchmark_logs/m5_mpc_walking_kf.txt` (MPC matrix on the estimate, without and with sensor noise).
+- **Noise run:**
+  - gyro 5e-4 rad/s and accelerometer 1e-2 m/s²: MJCF sensor metadata;
+  - encoders 1e-4 rad and 1e-2 rad/s, orientation 1e-3 rad: test values.
+
+**Estimator accuracy over the MPC matrix**
+
+| sensor noise | base drift xy / z | world-velocity error RMS | max after 1 s | orientation max |
+|---|---|---|---|---|
+| none | ≤ 5.4 mm / 2.1 mm | 6–11 mm/s | ≤ 0.107 m/s | ≤ 1.0 mrad |
+| as above | ≤ 6.1 mm / 2.2 mm | 8–12 mm/s | ≤ 0.113 m/s | ≤ 5.3 mrad |
+
+The 0.26 m/s maximum velocity error occurs at t = 0.010 s, during the initial 1 mm drop onto the floor.
+
+**Control on the estimate**
+- **MPC + WBC:** every run of the M9 matrix, with and without noise, gives the same steps, distances and headings as on ground truth (e.g. walk 0.1 m/s: 1.778 m / 20 s). 0 WBC failures, 0 non-foot contacts.
+- **WBC demos, all 7, both modes:** 0 failures. Weighted CoM errors are within 1 mm of the ground-truth runs.
+  - Hierarchical stand has a τ transient in the first 24 ms (initial drop).
+  - Hierarchical stepping drifts 3.4 cm in xy, with its known pelvis excursion (0.30 rad).
+
+**Safety supervisor in the loop**
+- Identical results everywhere, staying nominal.
+- Exception: hierarchical stepping, 1846 degraded ticks (a joint slightly past its URDF limit, within the margin).
+- Fault injection (NaN sensor at 5.000 s during walking): damping at 5.000 s.
