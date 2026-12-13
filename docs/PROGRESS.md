@@ -123,8 +123,54 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - Bench bugs: an HPIPM iteration cap below the requested `iter_max`, which invalidated the first synthetic run (discarded, documented); an unscaled x0 perturbation (the 7.9 %).
 
 ### Open
-- G1 standing comparison (next, owner-approved).
+- ~~G1 standing comparison~~: done (section below).
 - Elastic recovery into `src/` (prototype only).
 - NLP-level convergence on the poorly conditioned family (no option converges to the absolute tolerances).
 - Jetson: inspection, build, all benchmarks.
 
+## M2 / M3 (partial) — G1 model, contact wrench cone, kinematic-centroidal OCP; G1 solver comparison (2026-12-12/13)
+**Status:**
+- Model, cone and centroidal OCP are implemented and tested.
+- The G1 O1/O2/O3 comparison is done on the laptop (D-020, D-021).
+- **The solver decision is awaiting the owner** (D-021 recommends O1 with full-step RTI-1).
+- M2's Pinocchio–MuJoCo agreement and the Jetson measurements are not done.
+
+### Implemented (tested; 80 tests pass)
+- **`model::RobotModel`:**
+  - loads G1 rev_1_0 and asserts nq 30, nv 29, 23 joints;
+  - sole frames at (0.035, 0, −0.035) in `ankle_roll_link`;
+  - URDF limits;
+  - a flat-sole standing posture;
+  - quaternion converters (xyzw ↔ wxyz).
+- **`contact::rectangleWrenchCone`:** 16 rows. It is sound over 20 000 samples and complete in 300/300 ProxQP feasibility checks.
+- **`mpc::CentroidalOcp`:**
+  - x = (h/m, q), u = (two 6D sole wrenches, 23 joint velocities);
+  - Euler dynamics with v_b from an LU of A_b;
+  - stabilized stance rows, a swing vertical-velocity row, swing-wrench and joint-velocity boxes, hard joint-position boxes;
+  - Gauss–Newton cost with swing-foot pose tracking;
+  - analytic derivatives checked by finite differences on the manifold;
+  - the momentum rate checked against Pinocchio ABA with external forces.
+- **`bench_g1_standing`:**
+  - cold start, closed loop (quiet, pushes, step), part D diagnosis, part R push-tick trace, parallel evaluation;
+  - one publication gate in physical units for every option.
+
+### Errors found and fixed in this round
+- **Judge** (`soleState`): it reused one Jacobian for both feet, and `getFrameJacobian` fills only the support-chain columns. The first closed-loop run was discarded.
+- **Judge gate:** it tested sole velocity, but the stance rows are stabilized (J v = −K_c e). It rejected converged plans and the fallback compounded the error (D-020 amendment 1).
+- **Missing swing-foot tracking cost (PLAN §4):** the swing sole wandered 126 mm and landed 43 mm off its anchor.
+- **O3 transplanted barrier weights** were mis-scaled for this cost, moving even exact standing 144 N off equilibrium. A rescaled variant was added.
+
+### Findings (laptop; BENCHMARKS.md "G1 standing comparison")
+- **O1 full-step RTI-1:** 0 rejections over 525 ticks; P99 ≤ 12.0 ms.
+- **O2** is lost at every recoverable push: 239–265 warm iterations are needed to reach a publishable plan.
+- **The rescaled O3** is lost at every push (cone violation > 1 N in RTI).
+- **The x +0.6 m/s push needs a step,** which is a physical limit (ProxQP-confirmed infeasible).
+- **Derivative evaluation is 34–59 % of the tick.** It speeds up 3.13× on 4 threads (measured).
+
+### Open
+- **Owner decision on the MPC solver** (D-021).
+- **Heap allocations in `CentroidalOcp::evaluate`:** 411 per tick. Not allocation-free.
+- **O1 cold-start** stationarity plateau at 5.6e-6.
+- **M2 Pinocchio–MuJoCo agreement test**; the MuJoCo plant needs the WBC (M4/M5).
+- **μ = 0.4 sensitivity** (D-019), not run.
+- **Jetson:** inspection, build, benchmarks. The P99 < 16 ms target is not yet assessable.

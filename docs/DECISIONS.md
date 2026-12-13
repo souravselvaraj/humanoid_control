@@ -272,16 +272,140 @@ The reruns corrected these. **Read literally, D-017 gives no clear winner.** No 
 **Purpose.** Compare O1 / O2 / O3 on a physically representative problem (owner request, D-018). The formulation is MATHEMATICS.md §9.
 
 **Choices not fixed by PLAN.md**, each an assumption to verify:
-- **Friction coefficient μ = 0.6** (rubber on a hard floor; not measured). A sensitivity check with μ = 0.4 is part of the benchmark. The inscribed pyramid uses μ/√2.
+- **Friction coefficient μ = 0.6** (rubber on a hard floor; not measured). The inscribed pyramid uses μ/√2. *Correction 2026-12-13:* a sensitivity check with μ = 0.4 was planned here but has **not been run**.
 - **Sole rectangle:** PLAN §6.3 simulation geometry (X = 0.085, Y = 0.025, margin 0.85). Not measured on the robot.
 - **Standing posture:**
   - hip pitch −0.25, knee 0.5, ankle pitch solved by forward kinematics so that each sole is flat; all other joints 0;
   - base height from the sole height;
   - a reference choice, not a robot parameter.
 - **Stance stabilization gain:** K_c = 10 s⁻¹.
-- **Cost tolerances** σ: momentum 0.05 m/s and 0.05 m²/s, base position 0.01 m, base orientation 0.05 rad, joints 0.2 rad, forces 50 N, torques 5 N m, joint velocities 1 rad/s.
+- **Cost tolerances** σ: momentum 0.05 m/s and 0.05 m²/s, base position 0.01 m, base orientation 0.05 rad, joints 0.2 rad, forces 50 N, torques 5 N m, joint velocities 1 rad/s. Swing-foot pose (added 2026-12-13, D-020 amendment 1): 5 mm and 0.02 rad.
 
 **Deviations from PLAN.md**, temporary and for this comparison only:
 1. **Joint position limits are hard** for all options. PLAN §6.4 specifies exact-ℓ1 softening, but O2 has no soft rows. In standing the limits are far from active; the benchmark reports their distance.
 2. **The closed-loop "plant" is the centroidal model itself** (Euler, 10 substeps per MPC step) with injected disturbances. MuJoCo needs the WBC to apply centroidal plans (M4/M5). Disturbance-recovery and contact-transition results are therefore model-based only.
 3. **No Pinocchio–MuJoCo agreement test yet** (M2 acceptance). Pending.
+
+## D-020 G1 standing comparison: protocol, fixed before the runs (2026-12-12)
+**Additional choices (D-019).** dt = 0.02 s, N = 25 (0.5 s), and terminal-cost factor 10 are choices, not requirements.
+
+**Options and budgets** (small grid):
+- **O1:** RTI-1, RTI-2, and adaptive (≤ 4 iterations; residual trigger primal 1e-6, stationarity 1e-3).
+- **O2:** 1, 3 and 10 Newton iterations, μ kept between ticks.
+- **O3:** RTI-1 with per-group relaxed-barrier parameters taken from wb_humanoid_mpc's G1 centroidal `task.info`:
+  - friction μ_b 0.2, δ 5 N;
+  - contact moment μ_b 0.6, δ 0.03 N m, also used for the torsion rows;
+  - joint limits μ_b 1200, δ 0.1 rad, also used for the velocity limits, which OCS2 has no counterpart for;
+  - δ divided by m g for our scaled cone rows; μ_b unchanged.
+  
+  The mapping is approximate, because the two cost scalings differ. One extra run uses μ_b × 0.1.
+
+**Reference.** The converged O1 closed loop (≤ 50 SQP iterations per tick) in every scenario. If it does not recover, that is a formulation finding and the scenario is not used to compare solvers. The other options are scored by their deviation from it (CoM trajectory RMS), not by final error.
+
+**Plant.** The centroidal model integrated with 10 Euler substeps per MPC step, with the applied input held over the step (D-019 deviation 2). Disturbances are added to h̄.
+
+**Scenarios.**
+1. **Cold start:** base offset (2 cm, 1 cm), CoM velocity 0.1 m/s, from the standing reference trajectory.
+2. **Quiet standing:** 2 s.
+3. **Pushes:** CoM velocity +0.3 and +0.6 m/s along x, and +0.3 m/s along y, at t = 0.2 s; 3 s runs.
+4. **Contact transition:**
+   - double support for 0–1.0 s;
+   - left-foot swing for 1.0–1.4 s (z_ref = 3 cm · sin(π τ/0.4));
+   - double support for 1.4–2.5 s.
+   
+   Mode-consistent per-stage references: in single support, m g on the stance foot with zero torque, and the base-y reference shifted so that the CoM is over the stance foot.
+
+When a stage's contact mode changes between ticks, its wrench guess is reset to that stage's reference, for every option alike.
+
+**Publication gate** (identical for O1, O2, O3, applied to the published plan's stage-0 input and its stages 0–2). A plan is published only if the solver status is usable and all of the following hold:
+- stance wrench cone rows violated by ≤ 1 N or 1 N m, i.e. CoP ≤ 1 mm outside the conservative rectangle;
+- friction use |f_t| / (μ f_z) ≤ 1, the true Coulomb cone;
+- swing wrench ≤ 1 N and 1 N m;
+- planned stance-sole velocity at stage 0 ≤ 1 cm/s and 0.05 rad/s;
+- joint position limits violated by ≤ 1 mrad, joint velocity limits by ≤ 1e-3 rad/s.
+
+Otherwise the tick counts as **rejected**, and the previous plan's shifted input is applied (PLAN.md fallback).
+
+**Metrics.** Reported separately for the applied input, plan stages 0–2, the full horizon, and the plant:
+- dynamics defects by group, in m/s, m²/s, mm, mrad and mrad;
+- plant sole drift from the anchor in mm and sole velocity in mm/s, including the first stance stage after the swing;
+- CoP margin in mm and friction use;
+- joint-limit margin;
+- rejections;
+- latency median / P95 / P99 / max, including evaluation;
+- heap allocations per tick;
+- the per-phase timing breakdown.
+
+**Parallelization question.**
+- *Measured:* evaluating all stages with 1, 2 and 4 `std::thread`s on distinct P-cores (bench only; no threads in `src/`).
+- *Inferred:* the Amdahl bound of each option from the measured serial fraction.
+
+**No winner rule this time.** The owner decides from the physically representative results.
+
+### D-020 amendment 1 (2026-12-13): judge and formulation corrections after the first valid run
+These changes were made **after** seeing results, so they are listed here rather than folded into the protocol above. Each applies to every option identically. The evidence is bench parts D and R, in `docs/benchmark_logs/g1_standing_160735b.txt`. The run they correct is kept as `g1_standing_1b27294_gate_defect.txt`.
+
+1. **The stance gate tested the wrong quantity.**
+   - *Old rule:* planned stage-0 sole velocity J v ≤ 1 cm/s.
+   - *Why it was wrong:* the formulation's stance rows are stabilized, J v + K_c e = 0. With plant drift e, a consistent plan commands J v = −K_c e.
+   - *Evidence:* after the y push, every plan from tick 11 on converged with all QPs solved and stance residual ≤ 2e-16 m/s. Its sole velocity was K_c × drift (2.75 mm → 27.5 mm/s), so the gate rejected feasible plans. The open-loop fallback then let the drift grow: 139 of 150 ticks rejected, and the 106 QP failures of the reference all came after that.
+   - *Ungated check:* with the plans applied regardless of the gate, the same reference recovered, with drift going from 2.9 mm to 0.03 mm.
+   - **New rule:** the stage-0 stance-row residual |J v + K_c e| ≤ 1 cm/s and 0.05 rad/s. Commanded sole velocity and drift are still reported, as metrics.
+2. **Lost runs.** A run stops after 10 consecutive rejections (0.2 s on the fallback) and is reported as lost. Beyond that point the open-loop fallback on the centroidal plant produces meaningless states (metre-scale "drift").
+3. **Swing-foot pose tracking cost added** (MATHEMATICS §9). PLAN §4 specified it, but it was missing.
+   - *Without it:* the swing sole wandered 126 mm and 0.30 rad and landed 43 mm and 125 mrad off its anchor.
+   - *With it:* 8 mm and 15 mrad at touchdown.
+4. **O3 joint-limit barrier weight.**
+   - The transplanted μ_b = 1200 moves the problem off its own equilibrium. At exact standing, from gravity compensation, it ends at IterationLimit 200 with:
+     - u₀ 144 N and 6.1 rad/s away from u_ds;
+     - friction use 0.98;
+     - cone violation 2.2 N.
+   - The barrier gradient μ/h ≈ 10³ per rad dwarfs the posture weight 1/σ_q² = 25 per rad².
+   - **Replacement:** the μ_b × 0.1 sweep is replaced by a *rescaled* variant, μ = (0.01/σ_q²) / max_j |1/(q_j − q_min) − 1/(q_max − q_j)| at the standing posture, which gives 0.159. The barrier gradient at standing is then at most the posture-cost gradient of a 0.01 rad deviation.
+   - *Check:* at exact standing the rescaled variant converges in 4 iterations to within 1.0 N, 0.22 N m and 9e-3 rad/s of u_ds.
+   - Both variants are reported. The transplanted one is not evidence about relaxed barriers in general.
+5. **Findings that do not change the protocol.**
+   - **Drift source:** with 10 plant substeps the drift is 2.9 mm; with 1 substep, 0.25 mm. It is mostly the zero-order-hold mismatch of the plant (D-019 deviation 2), not a controller property.
+   - **x +0.6 m/s push:**
+     - The linear-inverted-pendulum capture offset is 158 mm against a forward support margin of 83 mm, so recovery needs a step.
+     - The reference's QP at tick 30 is primal infeasible, independently confirmed: HPIPM reaches MaxIterations, and ProxQP dense detects primal infeasibility.
+     - By the protocol this scenario is excluded from the solver comparison. It is a physical limit of a no-step controller.
+   - **x +0.3 m/s push:** marginal (79 mm against 83 mm).
+6. **Options added after the results** (existing solver settings; no solver change):
+   - "RTI-1 full step" for O1 and for the rescaled O3, using `SqpSettings::line_search = false`, which is standard SQP-RTI.
+   - *Reason:* part R shows that O1 RTI-1's only failure at the push tick is the merit backtrack. α = 0.5 leaves (1 − α) of the stage-0 stance residual, 0.15 m/s. With two iterations the plan is publishable.
+   - O2 with `resetDuals()` at the push tick appears in part R only (restart from μ₀ = 1e-2). It is a diagnostic, not a closed-loop option.
+
+## D-021 Outcome of the G1 standing comparison (2026-12-13; awaiting the owner's decision)
+**Evidence.** BENCHMARKS.md "G1 standing comparison"; log `g1_standing_160735b.txt`; protocol D-020 with amendment 1. All results are from the laptop with the centroidal plant (no MuJoCo, no WBC). The Jetson is unmeasured.
+
+**Measured, by option**
+- **O1** (SQP + projected HPIPM) is the only option that recovers from the recoverable pushes (x +0.3, y +0.3 m/s) and passes every scenario.
+  - **RTI-1 with full steps** (standard SQP-RTI, `line_search = false`) has:
+    - 0 rejections in all 525 ticks;
+    - laptop P99 of 7.6 ms (quiet), 12.0 / 10.4 ms (pushes) and 8.4 ms (step);
+    - published-plan stance residual ≤ 8e-5 m/s, cone violation ≤ 3e-13 N, joint-limit violation 0;
+    - full-horizon defects ≤ 0.46 mm and 0.82 mrad.
+  - **With the merit line search,** RTI-1 rejects 1 tick per push (a backtrack to α = 0.5 leaves half of the stage-0 stance residual) and leaves joint defects up to 15 mrad later in the horizon.
+  - **RTI-2** has 0 rejections at P99 ≤ 17.5 ms. **Adaptive ≤ 4** has 0 rejections but P99 up to 32.8 ms.
+- **O2** (experimental NLP interior point) is the cheapest per tick only marginally on this problem: 1.13× median against O1 full step in quiet standing, not the 2.4–2.9× of the synthetic study. HPIPM is only 29 % of O1's tick; derivative evaluation dominates.
+  - It is **lost at every recoverable push for 1, 3 and 10 iterations**. Warm, it needs 239–265 iterations to produce a publishable plan, because μ ≈ 1e-9 leaves the slacks at the boundary and the fraction-to-boundary steps become 1e-3…1e-6. After `resetDuals()` it still needs 18–31.
+  - It rejects 1–3 plans at contact transitions, and its published transition plans carry stance residuals up to 2.1e-3 m/s and cone violations up to 1.3e-2 N.
+  - Fixing the warm start would be solver development, which the owner has excluded.
+- **O3, transplanted parameters:** unusable on this problem. It is mis-scaled; see amendment 1, item 4.
+- **O3, rescaled** (relaxed barrier):
+  - the cheapest per tick (P99 5.7 ms quiet);
+  - 0 rejections in quiet standing and the step, with 5.6–7.3 mm of CoP margin;
+  - lost at every push: its RTI iterate violates the cone by more than 1 N, and it needs 4–5 iterations.
+  - It is a reference for a different (relaxed) problem.
+- **Parallelization:**
+  - *Measured:* evaluation speeds up 3.13× on 4 threads.
+  - *Inferred:* about 1.9× per tick for O1 (HPIPM sequential) and about 2.9× for O2 and O3 (one Riccati sequential).
+  - O2's stage-wise structure is the better parallel or GPU target. Its algorithm is not ready.
+
+**Recommendation (Claude's, for the owner to accept or reject):**
+- **O1 with full-step RTI-1** as the MPC solver for M7. Keep the adaptive budget as an option, not the default, because its P99 exceeds the 16 ms target already on the laptop.
+- **Freeze O2** as experimental and do not develop it further.
+- **Keep O3 (rescaled) as a test-only reference.**
+- **Next performance lever:** parallel stage evaluation on CPU threads. It helps every option, and evaluation is the largest cost. Do it before any GPU work.
+- **Risk to watch:** full steps without globalization have no descent safeguard. The publication gate and the fallback are the protection. Disturbances near the capture limit were not tested on a real plant.

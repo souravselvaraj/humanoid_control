@@ -21,6 +21,8 @@ Unedited outputs. Interpretation and caveats are in `docs/BENCHMARKS.md`. All ru
 | `m1_options_S2_97fbf49.txt` | `bench_m1_options 2 S 100 "35:25:d 35:50:d 35:25:s 35:50:s"` (moving schedule, converged start) | `97fbf49` |
 | `m1_options_C2.txt` | `bench_m1_options 2 C` (poorly conditioned, status counts, ProxQP verdict off) | `97fbf49` + `g_proxqp_verdict` switch (next commit) |
 | `m1_options_S_diagnosis_a1ad13a.txt` | `bench_m1_options 2 S 100 24:25:s` and `… 24:50:d` (ProxQP verdict on every O1 QP failure; O2 step lengths) | `a1ad13a` |
+| `g1_standing_1b27294_gate_defect.txt` | `bench_g1_standing 2 CQPTE` (G1 standing comparison, first valid judge). **Its push and step tables are invalid:** the stance gate tested sole velocity instead of the stabilized stance-row residual (DECISIONS D-020 amendment 1). Kept as the record of that defect. Cold start, quiet standing (O1, O2) and parallel evaluation are unaffected | `1b27294` |
+| `g1_standing_160735b.txt` | `bench_g1_standing 2 CDRQPTE`: cold start, diagnosis (ungated traces, capture points, ProxQP verdict, O3 at standing), push tick per iteration, closed loop (quiet, three pushes, step), parallel evaluation | `160735b` |
 
 **Superseded runs, not included:**
 - An earlier part-B run whose nonlinear synthetic problem was infeasible: constraints were built around the linear nominal trajectory.
@@ -30,3 +32,4 @@ Both were benchmark-design errors and are described in the M1 section of `docs/B
 
 - **Discarded:** a first `bench_m1_options 2 SC` run. The O1/O3 solvers were built with an HPIPM iteration cap of 100, below the requested `iter_max` of 200, so the wrapper rejected every O1/O3 QP as invalid input. Fixed in `3803fd7`.
 - **Superseded reading:** the seed-11 rows in `m1_scaling_c79d4da.txt` and the "7.9 %" row in `m1_ocp_qp_partial.txt` are infeasible QPs, not numerical failures. The diagnosis is in `m1_scaling_diagnosis_c4c3f89.txt`.
+- **Discarded (G1):** the first `bench_g1_standing` closed-loop run. The judge's `soleState` reused one Jacobian for both feet, and `getFrameJacobian` writes only the columns of the frame's support chain, so stale columns corrupted the sole velocities. Fixed in `1b27294`. A later intermediate run at `55c3881` is superseded by `g1_standing_160735b.txt`, which repeats it and adds variants.

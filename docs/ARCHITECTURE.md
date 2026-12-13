@@ -35,6 +35,18 @@ bench/                          M0 micro-benchmarks; M1 QP sweep, profile (A/B/C
 Library dependencies: `hc_ocp` (Eigen) ← `hc_qp_hpipm` (HPIPM, BLASFEO) ← `hc_sqp` ← `hc_nlp_ipm` (experimental).
 The QP backends share one interface, `qp::OcpQpBackend` (two real implementations plus the scaling decorator); they return the solution of the full QP, so the independent KKT check is identical for all. None of them depends on Pinocchio or MuJoCo. Further modules are created when first needed (PLAN.md §11).
 
+## Current state (M2/M3, partial): G1 model, contact, centroidal MPC problem
+```
+src/model/conventions.hpp        quaternion order converters (Pinocchio xyzw <-> MuJoCo/IMU wxyz)
+src/model/robot_model.*          RobotModel: G1 rev_1_0 URDF, dimension asserts, sole frames, URDF limits,
+                                 standing configuration (hc_model -> Pinocchio)
+src/contact/wrench_cone.*        16-row rectangular-sole wrench cone (friction pyramid, CoP, torsion) (hc_contact)
+src/mpc/centroidal_ocp.*         CentroidalOcp : NonlinearOcp -- kinematic-centroidal G1 problem, one
+                                 pinocchio::Data per stage (stage evaluation is thread-safe across stages) (hc_mpc)
+bench/bench_g1_standing.cpp      O1/O2/O3 comparison on the G1 problem (centroidal plant; bench only)
+```
+`hc_mpc` → `hc_model`, `hc_contact`, `hc_ocp`. The solvers stay robot-agnostic and know the G1 only through `NonlinearOcp`. No control library links MuJoCo.
+
 ## Build configuration rules
 - **C++17 only** (D-003). CUDA is optional and off by default.
 - **No `-march=native`** (D-007): the prebuilt libpinocchio is compiled for the baseline ISA.

@@ -477,3 +477,151 @@ O2's cost is dominated by stage-wise work: evaluation, projection, condensing, l
   - truncated steps after contact-schedule changes;
   - small but nonzero inequality violations in RTI;
   - no elastic mode.
+
+## G1 standing comparison: O1 / O2 / O3 on the minimal kinematic-centroidal problem (2026-12-13, laptop)
+**Setup**
+- **Problem:** MATHEMATICS §9 and D-019:
+  - full 23-joint G1 rev_1_0 (32.11 kg), N = 25, dt = 0.02 s;
+  - two 6D sole wrenches with 16-row cones (μ = 0.6, pyramid μ/√2; sole 0.145 × 0.043 m);
+  - stabilized stance rows, K_c = 10 s⁻¹;
+  - URDF joint position limits (hard) and velocity limits;
+  - swing-foot tracking cost.
+- **Plant:** the same centroidal model with 10 Euler substeps and the input held (D-019 deviation 2). **No MuJoCo, no WBC.**
+- **Gate:** D-020 with amendment 1.
+- **Hardware:** laptop CPU 2 pinned, governor and EPP `performance`, AC power, Release build, gcc 11.4, kernel 7.1.1.
+- **Log:** `benchmark_logs/g1_standing_160735b.txt`, commit `160735b`. **The Jetson is unmeasured; every latency here is preliminary.**
+
+**Invalid runs, not used.**
+- The first run had stale Jacobian columns in the judge (fixed in `1b27294`).
+- The second run's push and step tables came from a gate that tested sole velocity instead of the stance-row residual (D-020 amendment 1). That log is kept as `g1_standing_1b27294_gate_defect.txt`.
+
+### 1. Cold start
+Base offset (2, 1) cm and CoM velocity 0.1 m/s, from the standing reference trajectory.
+
+| option | status | iterations | time | NLP stationarity | gate |
+|---|---|---|---|---|---|
+| O1 | IterationLimit | 100 | 699 ms | 5.6e-6 (plateau; primal 3e-15) | pass |
+| O2 | Converged | 223 | 851 ms | 2.9e-7 | pass |
+| O3, transplanted (wb) | IterationLimit | 100 | 357 ms | 3.2e-3 | pass (CoP margin 0.4 mm) |
+| O3, rescaled | Converged | 13 | 45 ms | 4.0e-7 | pass (CoP margin 16.9 mm) |
+
+The rescaled O3 converges to its *relaxed* problem, which is a different problem from the one O1 and O2 solve.
+
+### 2 and 10. Warm-started latency per MPC tick: median / P99 / max, ms
+The "push" columns are the scenarios with a recoverable push (x +0.3, y +0.3). Everything includes derivative evaluation.
+
+| option | quiet standing | push x +0.3 | push y +0.3 | step in place | step, transition window P99 |
+|---|---|---|---|---|---|
+| O1 converged (≤ 50 it, reference) | 5.9 / 7.2 / 7.3 | 10.7 / 84.5 / 108 | 10.3 / 69.6 / 82.8 | 15.7 / 289 / 337 | 289 |
+| **O1 RTI-1 full step** | 6.1 / 7.6 / 7.8 | 6.1 / 12.0 / 12.3 | 6.3 / 10.4 / 10.6 | 6.5 / 8.4 / 8.4 | 8.4 |
+| O1 RTI-1 (line search) | 6.8 / 8.1 / 8.4 | 6.2 / 9.0 / 9.1 | 6.7 / 9.5 / 9.6 | 6.5 / 9.0 / 9.1 | 9.1 |
+| O1 RTI-2 | 5.9 / 6.9 / 7.1 | 11.1 / 15.8 / 16.4 | 10.4 / 17.4 / 17.5 | 11.3 / 15.4 / 16.0 | 16.0 |
+| O1 adaptive ≤ 4 | 6.7 / 8.1 / 8.4 | 6.6 / 30.4 / 30.8 | 6.2 / 32.7 / 32.8 | 10.8 / 30.3 / 30.8 | 30.8 |
+| O2, 1 iteration | 5.4 / 6.5 / 6.8 | lost | lost | 5.3 / 6.2 / 6.2 | 6.2 |
+| O2, 3 iterations | 8.7 / 10.9 / 11.1 | lost | lost | 11.9 / 14.2 / 14.6 | 14.6 |
+| O2, 10 iterations | 8.5 / 10.7 / 10.9 | lost | lost | 12.2 / 42.8 / 43.4 | 43.3 |
+| O3 RTI-1, transplanted | lost at tick 0 | lost | lost | lost | — |
+| O3 RTI-1, rescaled | 5.0 / 5.7 / 5.9 | lost | lost | 5.2 / 6.0 / 6.0 | 6.0 |
+| O3 RTI-1 full step, rescaled | 5.2 / 6.7 / 6.7 | lost | lost | 5.2 / 6.3 / 6.6 | 6.6 |
+
+"Lost" means 10 consecutive rejected plans; for O2 and O3 this happens at the push tick.
+
+**Median per-tick phases in quiet standing, µs**
+
+| option | eval | linearize | project | condense | HPIPM | pack+recover | checks | line search |
+|---|---|---|---|---|---|---|---|---|
+| O1 RTI-1 full step | 2100 | 656 | 1076 | — | 1759 | 255 | 236 | 34 |
+| O2, 1 iteration | 2230 | 694 | 1026 | 605 | 169 | 184 | 434 | 68 |
+| O3 rescaled | 2929 | 629 | 888 | — | 154 | 130 | 193 | 25 |
+
+- **Derivative evaluation is the largest single cost for every option**, at 34–59 %.
+- O1's HPIPM interior-point solve is 29 % of its tick, which is why O2's per-tick advantage on this problem is only 1.13× (median) and 1.17× (P99) in quiet standing. On the synthetic problems it was 2.4–2.9×.
+- O3's evaluation includes the test-support barrier decorator, which is unoptimized.
+
+### 3. Nonlinear dynamics defects of published plans: maxima over the full horizon
+| option | step in place: h̄ (m/s), base position (mm), base orientation (mrad), joints (mrad) | push x +0.3: h̄, position, orientation |
+|---|---|---|
+| O1 RTI-1 full step | 4.8e-15, 0.46, 0.82, 0 | 2.2e-15, 0.26, 0.10 |
+| O1 RTI-1 (line search) | 2.6e-2, 0.29, 2.28, **14.8** | 3.3e-15, 0.48, 0.14 |
+| O1 RTI-2 | 3.2e-12, 0.13, 0.21, 0 | 4.1e-17, 0.06, 0.03 |
+| O2, 1 iteration | 7.0e-2, 4.31, 5.47, **31.7** | lost |
+| O3 RTI-1, rescaled | 2.6e-2, 0.28, 2.43, **15.9** | lost |
+| O3 RTI-1 full step, rescaled | 5.6e-17, 0.47, 0.80, 0 | lost |
+
+- On stages 0–2, in the recoverable scenarios, every option's base-position defect is ≤ 0.33 mm and its joint defect is 0. In the excluded x +0.6 push, O1 full step reaches 30 mm.
+- **A partial first step leaves large joint defects later in the horizon.** This happens with the merit backtrack, and in O2's fraction-to-boundary step.
+
+### 4. Contact residuals
+- **Published plans, stage-0 stance rows |J v + K_c e|** (recoverable scenarios):
+  - O1 full step: ≤ 8.0e-5 m/s and 3.9e-5 rad/s;
+  - O1 RTI-2 and adaptive: ≤ 3e-7 m/s;
+  - O2 in the step scenario: up to 2.1e-3 m/s and 8.9e-3 rad/s;
+  - rescaled O3: ≤ 2.7e-4 m/s and 1.7e-3 rad/s.
+- **Plant sole drift from the anchor** (a ZOH plant artifact: 2.9 mm with 10 substeps, 0.25 mm with 1; part D):
+  - push x +0.3: 4.7–6.0 mm;
+  - push y +0.3: 2.9–6.0 mm;
+  - step: 7.3–8.5 mm, of which 5.7–6.7 mm after touchdown.
+- **Commanded corrective sole velocity** K_c e: up to 60 mm/s (pushes) and 85 mm/s (step).
+
+### 5. Contact wrench feasibility, published plans, stages 0–2
+- **Cone violation** (U w; N or N m):
+  - O1: ≤ 3e-13;
+  - O2: ≤ 1.3e-2 in the step scenario;
+  - O3: the RTI iterate violates by more than 1 N after the push, so it was rejected. In part R it reaches 0.82 N; converged, it reaches 0.
+- **CoP:** O1 and O2 put the CoP on the conservative sole rectangle (margin 0.0 mm) during the push and the single-support phase. The rescaled O3 keeps 5.6–7.3 mm of margin in the step, which is the barrier's effect.
+- **Friction:** use reaches 0.71 (x push, one pyramid face) and 1.00 (y push, pyramid corner = the true cone). No unloaded stance foot carries a tangential force; the cone forbids it.
+
+### 6. Joint limits
+- **Published plans:** 0 violation of joint position and velocity limits for every option.
+- **Plant:** the minimum joint margin is 0.135 rad (step) and 0.228 rad (y push).
+
+### 7. Disturbance recovery (centroidal plant)
+**Scenario status**
+- **x +0.6 m/s is not used to compare solvers.** It needs a step: the capture offset is 158 mm against a support margin of 83 mm. The converged reference becomes QP-infeasible at t = 0.60 s, confirmed by ProxQP.
+- **x +0.3 m/s:** every O1 variant recovers. CoM excursion is 35.2 mm for the reference and 35.2–41.6 mm for the RTI variants; final CoM speed is 0.
+- **y +0.3 m/s:** every O1 variant recovers. Excursion is 19.8–24.9 mm.
+- **O2 and both O3 variants are lost in both recoverable pushes.**
+
+**Push tick, iterations to the first publishable plan** (part R; each call continues from the previous iterate)
+
+| option | push y +0.3 | push x +0.3 | what fails before |
+|---|---|---|---|
+| O1 | 2 | 2 | iteration 1 backtracks to α = 0.5 and leaves a 0.15 m/s stage-0 stance residual; the full step removes it |
+| O2, warm (μ ≈ 1e-9 kept) | 265 | 239 | fraction-to-boundary α = 1e-3…1e-6; stance residual 0.25 → 0.0096 m/s |
+| O2, `resetDuals()` at the push (μ₀ = 1e-2) | 18 | 31 | α = 0.02–0.16; re-initialized slacks sit near the boundary |
+| O3, rescaled | 4 | 5 | partial steps (α 0.25–0.5); cone violation up to 0.82 N |
+
+### 8. Policy rejection frequency (rejected / ticks)
+| option | quiet | push x +0.3 | push y +0.3 | step |
+|---|---|---|---|---|
+| O1 RTI-1 full step | 0/100 | 0/150 | 0/150 | 0/125 |
+| O1 RTI-1 (line search) | 0 | 1 | 1 | 0 |
+| O1 RTI-2, adaptive | 0 | 0 | 0 | 0 |
+| O2 (1 / 3 / 10 iterations) | 0 | lost | lost | 3 / 3 / 1 (all in the transition window) |
+| O3, rescaled (line search / full step) | 0 / 0 | lost | lost | 0 / 0 |
+
+### 9. Contact transitions (left step, 1.0–1.4 s)
+- **O1 RTI-1 full step:** 0 rejections; transition-window P99 8.4 ms; full-horizon defects ≤ 0.46 mm and 0.82 mrad.
+- **O2:** rejects 1–3 plans at the transitions (stage-0 stance residual > 1 cm/s). Its published plans there carry residuals up to 2.1e-3 m/s.
+- **Rescaled O3:** 0 rejections, with more CoP margin.
+
+### Parallelization (measured: evaluation only; the rest inferred)
+**Measured.** Evaluating all 26 stages with derivatives (Pinocchio, one `pinocchio::Data` per stage, threads on distinct P-cores; bench only): 848 µs serial, 1.85× on 2 threads, 3.13× on 4.
+
+**Inferred, not measured.** Stage-local phases:
+- In O2: evaluation, linearization, projection and recovery, condensing, and checks. Each loop body reads stage k data only (`equality_projection.cpp`, `NlpIpmSolver::condense`). The only sequential part is one Riccati solve (169 µs).
+- In O1: the same, except that the HPIPM interior-point solve (1759 µs) is sequential.
+
+Assuming every stage-local phase reaches the measured 3.13× on 4 threads:
+- O1 full step: 6.1 → 3.2 ms (1.9×), bounded at 3.5× by HPIPM;
+- O2, 1 iteration: 5.4 → 1.9 ms (2.9×), bounded at about 29×;
+- O3, rescaled: 5.0 → 1.7 ms (2.9×).
+
+O2's structure is therefore the better GPU or many-core target. Its algorithmic weakness after disturbances (above) comes first.
+
+### Open
+- **Heap allocations:** 411 per tick, in every option, all from problem evaluation. Not yet allocation-free.
+- **O1 cold start** plateaus at stationarity 5.6e-6 (100 iterations).
+- **No MuJoCo agreement** test or WBC yet, so recovery numbers are model-based only.
+- **The μ = 0.4 sensitivity check listed in D-019 was not run.**
+- **The Jetson is unmeasured.**
