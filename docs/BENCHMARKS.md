@@ -968,3 +968,23 @@ The 0.26 m/s maximum velocity error occurs at t = 0.010 s, during the initial 1 
 | walk 0.1 m/s on the KF estimate | 2.79 m | 491 µs / 1.45 ms / 2.28 ms | 18 | 12 / 16 / 36 ms | 2 |
 
 ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed loop are race-free, with MuJoCo internals suppressed.
+
+## M11 (subset) — robustness smoke test (2026-12-13)
+`scripts/robustness_sweep.sh`; log `benchmark_logs/m11_robustness_subset.txt`. MPC + WBC, lockstep, policy delay 20 ms, supervisor in the loop. Controllers assume μ = 0.6. **One seed per cell: a smoke test, not a success rate** (PLAN M11 asks for ≥ 50 seeds per axis; not done).
+
+| perturbation | walk 0.1 m/s, ground truth | step in place, ground truth | walk 0.1 m/s, KF + sensor noise |
+|---|---|---|---|
+| plant friction 0.4 | 17 steps, 1.778 m | 17 steps | 17 steps, 1.774 m |
+| plant friction 0.6 | 17 steps | 17 steps | 17 steps |
+| plant friction 1.0 | 17 steps | 17 steps | 17 steps |
+| command delay 2 ms | 17 steps | — | 17 steps |
+| command delay 4 ms | 17 steps | — | 17 steps |
+
+**In every cell:** 950/950 plans published, 0 WBC failures, 0 non-foot contacts, CoM error ≤ 2.9 mm, supervisor nominal throughout.
+
+**Not covered:**
+- mass and CoM errors;
+- τ_max −20 %;
+- solver-failure injection;
+- multiple seeds;
+- larger speeds.

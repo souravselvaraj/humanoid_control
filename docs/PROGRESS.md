@@ -331,3 +331,13 @@ These are M11/M12 by design.
 - Jetson timing (needs authorization).
 - RT priority, affinity and CPU isolation (need approval).
 - Allocation on contact-mode changes.
+
+## M11 — Robustness (2026-12-13; smoke subset only)
+**Done:** one-seed sweep over plant friction 0.4 / 0.6 / 1.0, command delay 2 / 4 ms, and KF with sensor noise. Every cell passes (BENCHMARKS "M11 subset").
+
+**Open**
+- ≥ 50 seeds per axis.
+- Mass and CoM errors.
+- Torque-limit reduction.
+- Solver-failure injection rates.
+- Push recovery with stepping (D-037).
