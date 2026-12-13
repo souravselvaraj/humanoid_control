@@ -76,6 +76,24 @@ TEST(GaitPlanner, StepInPlaceScheduleAndSwingKinematics) {
     EXPECT_LE((fd_v - b.foot[0].vel).norm(), 1e-6) << ph;
     EXPECT_LE((fd_a - b.foot[0].acc).norm(), 1e-3) << ph;
   }
+  // Heading rate of a turning swing (walking with wz): yaw rate and acceleration match differences.
+  {
+    GaitPlanner q = standing(gs);
+    q.setMode(GaitMode::Walk);
+    q.setVelocity(0.0, 0.0, 0.3);
+    IdealFeet f2;
+    tick(q, 0.0, f2);
+    const double t = gs.t_start + 0.4 * gs.t_swing, h = 1e-5;
+    auto yaw = [&](double tt) {
+      const auto R = q.sample(tt).foot[0].pose.rotation();
+      return std::atan2(R(1, 0), R(0, 0));
+    };
+    const PlanSample m = q.sample(t);
+    ASSERT_FALSE(m.foot[0].stance);
+    EXPECT_GT(std::abs(m.foot[0].yaw_rate), 0.1);
+    EXPECT_NEAR((yaw(t + h) - yaw(t - h)) / (2 * h), m.foot[0].yaw_rate, 1e-6);
+    EXPECT_NEAR((yaw(t + h) - 2 * yaw(t) + yaw(t - h)) / (h * h), m.foot[0].yaw_acc, 1e-3);
+  }
   // Run with ideal feet: alternating steps, every touchdown accepted, footholds unchanged (in place).
   int liftoffs[2] = {0, 0}, touchdowns[2] = {0, 0};
   // (Ideal feet touch down at phase ~0.97 and every accepted touchdown starts double support at once, so the

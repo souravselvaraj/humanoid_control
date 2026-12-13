@@ -47,7 +47,8 @@ int main(int argc, char** argv) {
   double duration = 5.0, vx = 0.0, vy = 0.0, wz = 0.0, stop_at = -1.0;
   double push[5] = {-1, 0, 0, 0, 0};
   int log_every = 10;
-  bool shadow = false, use_safety = true;
+  bool shadow = false, use_safety = true, print_footholds = false;
+  int steps_prev = 0;
   double inject_nan = -1.0;   // fault injection: a NaN joint velocity in the sensor stream from this time [s]
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
   std::vector<std::string> overrides;
@@ -70,6 +71,7 @@ int main(int argc, char** argv) {
     else if (a == "--no-safety") use_safety = false;
     else if (a == "--inject-nan") inject_nan = std::stod(next());
     else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
+    else if (a == "--print-footholds") print_footholds = true;
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--push") for (double& p : push) p = std::stod(next());
     else if (a == "--csv") csv_path = next();
@@ -206,6 +208,15 @@ int main(int argc, char** argv) {
     if (tick > 0 && std::string(s.phase) != "settle") max_tau_rate = std::max(max_tau_rate, (cmd.tau_ff - prev_tau_ff).cwiseAbs().maxCoeff() / dt);
     prev_tau_ff = cmd.tau_ff;
     worst_tau = std::max(worst_tau, tr);
+    if (print_footholds && s.steps > steps_prev) {  // diagnostics: landed foothold yaw vs the plan (other foot + wz cycle)
+      const auto yawOf = [](const pinocchio::SE3& X) { return std::atan2(X.rotation()(1, 0), X.rotation()(0, 0)); };
+      const int i = (s.steps - 1) % 2;  // left lands on odd step counts (left swings first)
+      const double planned = yawOf(ctl.planner().foothold(1 - i)) + wz * (ccfg.getDouble("gait.t_swing") + ccfg.getDouble("gait.t_double"));
+      std::printf("touchdown %d (%s): landed yaw %.3f, planned %.3f, error %.3f rad; base yaw %.3f\n", s.steps, i == 0 ? "left" : "right",
+                  yawOf(ctl.planner().foothold(i)), planned, yawOf(ctl.planner().foothold(i)) - planned,
+                  std::atan2(2 * (gt.q(6) * gt.q(5) + gt.q(3) * gt.q(4)), 1 - 2 * (gt.q(4) * gt.q(4) + gt.q(5) * gt.q(5))));
+    }
+    steps_prev = s.steps;
     if (csv)
       std::fprintf(csv, "%.4f,%s,%d,%d,%d,%.4f,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.4f,%d,%d,%s,%.0f,%.0f,%.3f,%d,%d\n",
                    t, s.phase, out.ok, s.fallback, s.policy_ok, s.policy_age, s.sample.stance[0], s.sample.stance[1], s.contact[0], s.contact[1],

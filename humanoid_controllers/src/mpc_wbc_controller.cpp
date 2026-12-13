@@ -267,6 +267,8 @@ void MpcWbcController::setSwingReferences(double t) {
     swing_pos_[ii]->a_ref = f.stance ? Eigen::Vector3d::Zero() : f.acc;
     if (f.stance) swing_pos_[ii]->p_ref.z() -= planner_.settings().touchdown_depth;  // keep descending
     swing_ori_[ii]->R_ref = f.pose.rotation();
+    swing_ori_[ii]->w_ref = Eigen::Vector3d(0.0, 0.0, f.stance ? 0.0 : f.yaw_rate);  // heading feed-forward (world z)
+    swing_ori_[ii]->dw_ref = Eigen::Vector3d(0.0, 0.0, f.stance ? 0.0 : f.yaw_acc);
     st_.swing_ref[ii] = swing_pos_[ii]->p_ref;
   }
   // Unload a stance foot before its planned lift-off; otherwise track the MPC wrench.

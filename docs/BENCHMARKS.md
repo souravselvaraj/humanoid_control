@@ -916,8 +916,8 @@ The lateral pushes still show 12–62 ticks of non-foot contact in both modes. T
 | walk forward, 0.2 m/s commanded | 950 / 950 | 8.2 / 10.7 ms | 2.42 m (stride limit 0.136 m/s) |
 | walk backward −0.05 m/s | 950 / 950 | 8.2 / 10.4 ms | −0.89 m |
 | walk lateral 0.05 m/s | 950 / 950 | 8.2 / 10.6 ms | +0.84 m in y |
-| turn 0.2 rad/s | 948 / 950 | 8.0 / 10.3 ms | yaw 2.80 rad (≈ 3.6 commanded) |
-| forward 0.1 + turn 0.15 rad/s | 948 / 950 | 7.5 / 9.9 ms | arc to (0.75, 1.32) m, yaw 2.10 rad |
+| turn 0.2 rad/s | 948 / 950 | 8.0 / 10.3 ms | first run: yaw 2.80 rad (≈ 3.6 commanded). **Fixed (D-033 follow-up): 3.656 rad** |
+| forward 0.1 + turn 0.15 rad/s | 948 / 950 | 7.5 / 9.9 ms | first run: arc, yaw 2.10 rad. **Fixed: (0.30, 1.30) m, yaw 2.74 rad (≈ 2.75)** |
 | walk 0.1 m/s, stop at 10 s, 16 s | 750 / 750 | 7.3 / 10.1 ms | 0.82 m, at rest (speed 0.000 m/s) |
 
 **In every run:** 0 WBC failures, 0 stale ticks, 0 non-foot contacts. Max CoM error 2.0–2.5 mm, max pelvis error ≤ 0.025 rad, max τ/τ_max ≤ 0.68.
@@ -940,6 +940,8 @@ The lateral pushes still show 12–62 ticks of non-foot contact in both modes. T
 | as above | ≤ 6.1 mm / 2.2 mm | 8–12 mm/s | ≤ 0.113 m/s | ≤ 5.3 mrad |
 
 The 0.26 m/s maximum velocity error occurs at t = 0.010 s, during the initial 1 mm drop onto the floor.
+
+**Caveat on these numbers:** the simulated IMU orientation is the true orientation plus white noise, with no bias or yaw drift. The drift values are therefore lower bounds for hardware.
 
 **Control on the estimate**
 - **MPC + WBC:** every run of the M9 matrix, with and without noise, gives the same steps, distances and headings as on ground truth (e.g. walk 0.1 m/s: 1.778 m / 20 s). 0 WBC failures, 0 non-foot contacts.

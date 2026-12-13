@@ -735,7 +735,10 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
   - backward −0.05 m/s: −0.89 m;
   - lateral 0.05 m/s: 0.84 m;
   - stop on command: the step in progress finishes, then the robot comes to rest.
-- **Turning is approximate.** With wz = 0.2 rad/s the final heading is 2.80 rad, against about 3.6 rad commanded over the stepping time. The pelvis heading reference is the mean foot yaw, and the swing yaw has no angular-velocity feed-forward. Two plans were rejected (`stance_residual`) in each turning run.
+- **Turning (corrected follow-up).** The first runs reached only about 75 % of the commanded heading (2.80 against about 3.6 rad).
+  - **Measured cause:** every landed foot was 0.055 rad short of its planned yaw (0.165 of the 0.22 rad step increment), because the WBC swing-orientation task had a moving yaw reference but zero angular-velocity feed-forward. The measured foothold seeds the next step, so the shortfall compounded.
+  - **Fix:** the planner now provides the swing yaw rate and acceleration (FD-tested), and the controller feeds them forward. Landed yaw now matches the plan to 0.001 rad.
+  - **Result:** turning 0.2 rad/s gives 3.656 rad in 20 s (expected ≈ 3.66), and the arc gives 2.74 rad (expected ≈ 2.75).
 - **Not shown:** walking on the estimated state (M5), asynchronous execution (M8), and speeds or terrains beyond these.
 
 ## D-034 State estimation baseline: contact-aided linear KF (M5, 2026-12-13)
@@ -762,7 +765,10 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 **Results** (BENCHMARKS "M5")
 - **Conventions:**
   - orientation agrees with ground truth to 9e-7 rad and gyro to 1e-5 rad/s (no noise);
-  - 0.5 s of IMU-only integration at rest drifts 9e-5 m/s, which confirms the specific-force sign, frame and offset compensation (`test_kinematic_kf`).
+  - 0.5 s of IMU-only integration at rest drifts 9e-5 m/s, which confirms the specific-force *sign* and the gravity convention (`test_kinematic_kf`). At rest ω ≈ 0, so this does **not** test the offset term or the frame (narrowed after review).
+  - **Frame evidence:** the KF runs while turning up to 3.7 rad of yaw, with world-velocity RMS of 10–12 mm/s. A frame error would scale with the rotation.
+  - **Offset term:** ω²·r_imu ≈ 0.004 m/s² in these runs. It is not separately verified.
+- **Simulated IMU orientation:** true orientation plus white noise (no bias, no drift, no magnetometer model). The drift numbers below are bounded by that idealization; a real IMU's yaw drift would add to them.
 - **All 7 WBC demonstrations in both modes on the estimate, with no ground truth in the loop:** 0 failures and 0 non-foot contacts. Weighted results match ground truth within a millimetre (CoM error 0.6–7.9 mm).
 - **Hierarchical:**
   - stand has a τ/τ_max = 0.49 transient in the first 24 ms. Velocity error during the initial 1 mm drop is up to 0.26 m/s.

@@ -313,6 +313,8 @@ PlanSample GaitPlanner::sample(double t) const {
     f.acc.z() -= s_.step_height * w * w * sn;
     const double ya = yawOf(st.from.rotation()), dyaw = wrap(yawOf(st.to.rotation()) - ya);
     f.pose = flatPose(p.x(), p.y(), p.z(), wrap(ya + dyaw * b.s));
+    f.yaw_rate = dyaw * b.ds;
+    f.yaw_acc = dyaw * b.dds;
     // The swinging foot enters the midpoint and heading by its horizontal progress.
     const Eigen::Vector2d fi = A.head<2>() + (B.head<2>() - A.head<2>()) * b.s;
     mid = 0.5 * (fi + fh[static_cast<std::size_t>(1 - i)].translation().head<2>());

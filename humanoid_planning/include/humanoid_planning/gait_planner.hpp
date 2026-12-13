@@ -52,6 +52,7 @@ struct FootPlan {
   bool stance = true;
   pinocchio::SE3 pose = pinocchio::SE3::Identity();        // stance: foothold; swing: swing target at this time
   Eigen::Vector3d vel = Eigen::Vector3d::Zero(), acc = Eigen::Vector3d::Zero();  // swing target (world)
+  double yaw_rate = 0.0, yaw_acc = 0.0;                    // swing target heading rate and acceleration (world z)
   double phase = 0.0;                                      // swing phase in [0, 1] (swing only)
   pinocchio::SE3 foothold = pinocchio::SE3::Identity();    // where this foot stands / will land
 };
