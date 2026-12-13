@@ -93,6 +93,8 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
   foothold_.assign(static_cast<std::size_t>(s_.N + 1), {pinocchio::SE3::Identity(), pinocchio::SE3::Identity()});
   swing_ = foothold_;
   swing_vel_.assign(static_cast<std::size_t>(s_.N + 1), {Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()});
+  swing_dz_.assign(static_cast<std::size_t>(s_.N + 1), {0.0, 0.0});
+  swing_relative_.assign(static_cast<std::size_t>(s_.N + 1), {true, true});
   x_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNxq));
   u_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNu));
   wx_ = VectorXd::Zero(kNx);
@@ -120,20 +122,31 @@ void CentroidalOcp::setFoothold(int k, Side side, const pinocchio::SE3& pose) {
   foothold_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)] = pose;
 }
 void CentroidalOcp::setSwingTarget(int k, Side side, const pinocchio::SE3& pose, const Eigen::Vector3d& velocity) {
-  swing_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)] = pose;
-  swing_vel_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)] = velocity;
+  const auto kk = static_cast<std::size_t>(k), i = static_cast<std::size_t>(side);
+  swing_.at(kk)[i] = pose;
+  swing_vel_.at(kk)[i] = velocity;
+  swing_relative_.at(kk)[i] = false;
 }
 void CentroidalOcp::setSwingReference(int k, Side side, double z_ref, double zdot_ref) {
-  pinocchio::SE3 T = foothold(k, side);
-  T.translation().z() += z_ref;
-  setSwingTarget(k, side, T, Eigen::Vector3d(0.0, 0.0, zdot_ref));
+  const auto kk = static_cast<std::size_t>(k), i = static_cast<std::size_t>(side);
+  swing_dz_.at(kk)[i] = z_ref;
+  swing_vel_.at(kk)[i] = Eigen::Vector3d(0.0, 0.0, zdot_ref);
+  swing_relative_.at(kk)[i] = true;
 }
 const pinocchio::SE3& CentroidalOcp::anchor(Side side) const { return foothold(0, side); }
 const pinocchio::SE3& CentroidalOcp::foothold(int k, Side side) const {
   return foothold_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)];
 }
-const pinocchio::SE3& CentroidalOcp::footTarget(int k, Side side) const {
-  return stance(k, side) ? foothold(k, side) : swing_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)];
+pinocchio::SE3 CentroidalOcp::footTarget(int k, Side side) const {
+  const auto kk = static_cast<std::size_t>(k), i = static_cast<std::size_t>(side);
+  if (stance(k, side)) return foothold(k, side);
+  if (!swing_relative_.at(kk)[i]) return swing_[kk][i];
+  pinocchio::SE3 T = foothold(k, side);
+  T.translation().z() += swing_dz_[kk][i];
+  return T;
+}
+Eigen::Vector3d CentroidalOcp::swingVelocity(int k, Side side) const {
+  return swing_vel_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)];
 }
 void CentroidalOcp::setStateReference(const VectorXd& x_ref) {
   for (auto& x : x_ref_) x = x_ref;
@@ -312,7 +325,7 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL_WORLD_ALIGNED, w.Jw[i]);
     }
     for (int i = 0; i < 2; ++i) {
-      const pinocchio::SE3& A = footTarget(k, static_cast<Side>(i));  // foothold (stance) or swing target
+      const pinocchio::SE3 A = footTarget(k, static_cast<Side>(i));  // foothold (stance) or swing target
       // Cone (rows in the anchor's axes; world wrench rotated by R_A^T), scaled by 1/(m g).
       Eigen::Matrix<double, 6, 1> wl;
       wl.head<3>() = A.rotation().transpose() * u.segment<3>(6 * i);

@@ -246,7 +246,7 @@ void wrenchMetrics(const mpc::CentroidalOcp& ocp, int k, const VectorXd& u, Gate
       g.swing_wrench = std::max({g.swing_wrench, f.lpNorm<Eigen::Infinity>(), tq.lpNorm<Eigen::Infinity>()});
       continue;
     }
-    const Eigen::Matrix3d RA = ocp.anchor(static_cast<Side>(i)).rotation();
+    const Eigen::Matrix3d RA = ocp.foothold(k, static_cast<Side>(i)).rotation();  // the stage's own foothold
     Eigen::Matrix<double, 6, 1> wl;
     wl.head<3>() = RA.transpose() * f;
     wl.tail<3>() = RA.transpose() * tq;

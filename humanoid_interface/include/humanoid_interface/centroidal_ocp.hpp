@@ -67,11 +67,14 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   void setAnchor(model::Side side, const pinocchio::SE3& pose);            // foothold of every stage
   void setFoothold(int k, model::Side side, const pinocchio::SE3& pose);   // foothold of stage k
   void setSwingTarget(int k, model::Side side, const pinocchio::SE3& pose, const Eigen::Vector3d& velocity);
-  // Convenience (standing/stepping in place): swing target = stage-k foothold raised by z_ref, velocity zdot_ref e_z.
+  // Convenience (standing/stepping in place): swing target = stage-k foothold raised by z_ref, velocity
+  // zdot_ref e_z. Resolved when used (footTarget), so it follows later setFoothold/setAnchor calls; a later
+  // setSwingTarget on the same stage and side replaces it.
   void setSwingReference(int k, model::Side side, double z_ref, double zdot_ref);
   const pinocchio::SE3& anchor(model::Side side) const;        // stage-0 foothold
   const pinocchio::SE3& foothold(int k, model::Side side) const;
-  const pinocchio::SE3& footTarget(int k, model::Side side) const;  // foothold if stance at k, else swing target
+  pinocchio::SE3 footTarget(int k, model::Side side) const;    // foothold if stance at k, else swing target
+  Eigen::Vector3d swingVelocity(int k, model::Side side) const;
   void setStateReference(const Eigen::VectorXd& x_ref);           // all stages
   void setStateReference(int k, const Eigen::VectorXd& x_ref);    // one stage
   void setInputReference(const Eigen::VectorXd& u_ref);           // all stages
@@ -109,8 +112,12 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   std::vector<ocp::NlpStageStructure> structure_;
   std::vector<std::unique_ptr<Work>> work_;  // one per stage (thread-safe across stages)
   std::vector<std::array<bool, 2>> stance_;
-  std::vector<std::array<pinocchio::SE3, 2>> foothold_, swing_;  // per stage, per side
+  // Per stage, per side. A swing target is either absolute (swing_) or relative to the stage's foothold
+  // (raised by swing_dz_; setSwingReference), selected by swing_relative_.
+  std::vector<std::array<pinocchio::SE3, 2>> foothold_, swing_;
   std::vector<std::array<Eigen::Vector3d, 2>> swing_vel_;
+  std::vector<std::array<double, 2>> swing_dz_;
+  std::vector<std::array<bool, 2>> swing_relative_;
   Eigen::VectorXd wx_, wu_;
   std::vector<Eigen::VectorXd> x_ref_, u_ref_;
 };
