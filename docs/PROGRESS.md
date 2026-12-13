@@ -208,3 +208,45 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 These are M11/M12 by design.
 
 **Next:** M3, the MuJoCo runtime.
+
+## M3 — MuJoCo simulation runtime (2026-12-13; done)
+**Done**
+- **`humanoid_common`** (canonical types, `RobotIO`, motor law, configuration files).
+- **`humanoid_mujoco::Simulator`:**
+  - deterministic lockstep, headless;
+  - motor-law emulation per 1 ms physics step;
+  - command and observation delays;
+  - seeded sensor noise;
+  - IMU, encoders, torque;
+  - ground truth with foot contact wrenches;
+  - pushes;
+  - reset;
+  - plant overrides for armature, damping, friction, timestep and integrator;
+  - qpos log.
+- **`MujocoRobotIO`.**
+- **`apps/g1_sim`:** standalone launcher, 46–50× real time.
+- **`tools/replay.py`:** optional offscreen video and frames, or a viewer.
+- **Armature assumption (D-025):** shared by the plant and the controllers.
+
+**Tests** (`test_simulator`, 9; `test_config`, 4; 101 in total, all passing):
+- determinism (bitwise logs);
+- motor law and saturation;
+- exact delays;
+- IMU, encoder and torque conventions, including that MuJoCo adds no MJCF noise;
+- PD standing, with ground force = m g;
+- reset and simulated time;
+- external wrench impulse;
+- plant overrides by name;
+- RobotIO adapter.
+
+**Acceptance (PLAN M3):**
+- direct MuJoCo RobotIO ✓;
+- bitwise-identical logs ✓;
+- headless with optional visualization ✓;
+- motor emulation and hardware-equivalent sensors ✓;
+- ≥ 5× real time ✓ (46×);
+- PD standing ✓.
+
+**Not done:** a live C++ viewer (needs GL development packages; D-027).
+
+**Next:** M4, the weighted and hierarchical WBC.

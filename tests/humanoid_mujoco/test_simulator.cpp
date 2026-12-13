@@ -1,0 +1,276 @@
+// M3: the lockstep MuJoCo plant (humanoid_mujoco::Simulator): determinism, motor-law emulation, delays,
+// hardware-equivalent sensors and their conventions, ground-truth contact wrenches, PD standing.
+#include "humanoid_model/robot_model.hpp"
+#include "humanoid_mujoco/simulator.hpp"
+
+#include <gtest/gtest.h>
+
+#include <Eigen/Geometry>
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <algorithm>
+#include <string>
+#include <vector>
+
+using namespace hc;
+using common::MotorCommand;
+
+namespace {
+
+const std::string kUrdf = std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.urdf";
+const std::string kMjcf = std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.xml";
+
+const model::RobotModel& robot() {
+  static const model::RobotModel r(kUrdf, model::kAssumedG1Armature);
+  return r;
+}
+
+std::unique_ptr<sim::Simulator> makeSim(const sim::SimulatorOptions& o) {
+  return std::make_unique<sim::Simulator>(kMjcf, HC_G1_MESH_DIR, robot().model(), robot().limits().effort, o);
+}
+
+// Standing configuration with the soles 1 mm above the floor (settles onto the spheres).
+Eigen::VectorXd standing() {
+  Eigen::VectorXd q = robot().standingConfiguration();
+  q(2) += 0.001;
+  return q;
+}
+
+// Joint PD hold of q_des: a test fixture, not a balance controller. kp = 300 N m/rad on every joint: a
+// stiff posture is statically stable only if the chain's toppling stiffness about the ankles exceeds
+// m g h_CoM ~ 315 N x 0.68 m ~ 214 N m/rad (kp 150 everywhere falls). kd = 5 N m s/rad: with armature
+// 0.01 kg m^2 the explicit damping number kd dt / I <= 0.5 at dt = 1 ms.
+MotorCommand pdHold(const Eigen::VectorXd& q) {
+  MotorCommand c;
+  c.resize(23);
+  c.q_des = q.tail(23);
+  c.kp.setConstant(300.0);
+  c.kd.setConstant(5.0);
+  return c;
+}
+
+std::string readFile(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace
+
+TEST(Simulator, IdenticalSeedsGiveBitwiseIdenticalLogsAndObservations) {
+  sim::SimulatorOptions o;
+  o.noise_q = 1e-4;
+  o.noise_dq = 1e-3;
+  o.noise_gyro = 5e-4;
+  o.noise_accel = 1e-2;
+  o.noise_orientation = 1e-3;
+  o.command_delay = 0.004;
+  o.observation_delay = 0.002;
+  o.seed = 7;
+  std::vector<std::string> logs;
+  std::vector<std::vector<double>> obs;
+  for (int run = 0; run < 2; ++run) {
+    auto s = makeSim(o);
+    s->reset(standing(), Eigen::VectorXd::Zero(29));
+    const std::string path = std::string(::testing::TempDir()) + "/hc_det_" + std::to_string(run) + ".bin";
+    s->openLog(path, 5);
+    obs.emplace_back();
+    for (int k = 0; k < 1000; ++k) {  // 1 s; the command depends on the (noisy) observation
+      const auto ob = s->observe();
+      MotorCommand c = pdHold(standing());
+      c.tau_ff = -0.1 * ob.joints.dq;
+      s->setCommand(c);
+      s->advance(0.002);
+      for (int j = 0; j < 23; ++j) obs.back().push_back(ob.joints.q(j) + ob.imu.gyro(j % 3));
+    }
+    s->closeLog();
+    logs.push_back(readFile(path));
+  }
+  ASSERT_EQ(logs[0].size(), 12u + 400u * 8u * 31u);  // header + 2000 steps / 5 records of (t, qpos[30])
+  EXPECT_TRUE(logs[0] == logs[1]) << "logs differ";
+  EXPECT_TRUE(obs[0] == obs[1]) << "observations differ";
+}
+
+TEST(Simulator, MotorLawIsAppliedAndClampedEveryStep) {
+  sim::SimulatorOptions o;
+  auto s = makeSim(o);
+  s->reset(standing(), Eigen::VectorXd::Zero(29));
+  MotorCommand c = pdHold(standing());
+  c.q_des.array() += 0.05;
+  c.tau_ff(0) = 1e4;   // far above the effort limit: must be clamped
+  c.tau_ff(1) = -1e4;  // and in the negative direction
+  s->setCommand(c);
+  s->step();
+  const auto ob = s->observe();  // sampled at the start of the step, with the torque applied over it
+  Eigen::VectorXd expected;
+  common::motorTorque(c, ob.joints.q, ob.joints.dq, robot().limits().effort, expected);
+  EXPECT_LE((ob.joints.tau - expected).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_DOUBLE_EQ(ob.joints.tau(0), robot().limits().effort(0));
+  EXPECT_DOUBLE_EQ(ob.joints.tau(1), -robot().limits().effort(1));
+  for (int j = 0; j < 23; ++j) EXPECT_DOUBLE_EQ(s->data().ctrl[s->stateMap().mjActuator(j)], expected(j));
+}
+
+TEST(Simulator, CommandAndObservationDelaysAreExact) {
+  sim::SimulatorOptions o;
+  o.command_delay = 0.010;
+  o.observation_delay = 0.005;
+  auto s = makeSim(o);
+  s->reset(standing(), Eigen::VectorXd::Zero(29));
+  MotorCommand c;
+  c.resize(23);
+  c.tau_ff(3) = 5.0;
+  s->setCommand(c);  // at t = 0, takes effect at t = 0.010
+  int first_step = -1;
+  for (int k = 0; k < 20; ++k) {
+    if (first_step < 0 && s->data().ctrl[s->stateMap().mjActuator(3)] != 0.0) first_step = k;  // ctrl of the previous step
+    s->step();
+  }
+  // ctrl is written in step k when t_k = k * dt >= 0.010, i.e. k = 10; it is visible after that step.
+  EXPECT_EQ(first_step, 11);
+  // Observations: the newest sample is stamped t - dt; the delayed one t - dt - 0.005.
+  const auto ob = s->observe();
+  EXPECT_EQ(ob.t_ns, std::llround((s->time() - 0.001 - 0.005) * 1e9));
+}
+
+TEST(Simulator, ImuAndJointObservationsFollowTheDocumentedConventions) {
+  sim::SimulatorOptions o;  // no noise: also checks that MuJoCo 3.17 adds none of the MJCF noise="..."
+  auto s = makeSim(o);
+  Eigen::VectorXd q = standing(), v = Eigen::VectorXd::Zero(29);
+  q.segment<4>(3) = Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d(0.2, 1.0, 0.1).normalized())).coeffs();  // xyzw
+  q(2) += 0.5;  // in the air
+  v.segment<3>(3) << 0.4, -0.7, 0.2;
+  v.tail(23).setConstant(0.3);
+  s->reset(q, v);
+  s->step();
+  const auto ob = s->observe();  // the state at t = 0
+  // Quaternion (w, x, y, z) of the IMU frame = base orientation (the pelvis IMU site is not rotated).
+  const Eigen::Vector4d expect(q(6), q(3), q(4), q(5));
+  EXPECT_LE(std::min((ob.imu.quat_wxyz - expect).norm(), (ob.imu.quat_wxyz + expect).norm()), 1e-12);
+  EXPECT_LE((ob.imu.gyro - v.segment<3>(3)).norm(), 1e-12);  // body angular velocity, IMU frame
+  EXPECT_LE((ob.joints.q - q.tail(23)).norm(), 1e-12);
+  EXPECT_LE((ob.joints.dq - v.tail(23)).norm(), 1e-12);
+  // Free fall with zero torque: the accelerometer reads (near) zero specific force, not g. The residual is
+  // the centripetal/Euler acceleration of the offset IMU site plus joint-reaction effects (bounded check).
+  EXPECT_LE(ob.imu.accel.norm(), 2.0);
+  // At rest on the ground: +g along the IMU's up axis.
+  auto r = makeSim(o);
+  r->reset(standing(), Eigen::VectorXd::Zero(29));
+  for (int k = 0; k < 1500; ++k) {
+    r->setCommand(pdHold(standing()));
+    r->step();
+  }
+  const auto ob2 = r->observe();
+  const Eigen::Quaterniond qb(ob2.imu.quat_wxyz(0), ob2.imu.quat_wxyz(1), ob2.imu.quat_wxyz(2), ob2.imu.quat_wxyz(3));
+  const Eigen::Vector3d up_in_imu = qb.toRotationMatrix().transpose() * Eigen::Vector3d::UnitZ();
+  EXPECT_LE((ob2.imu.accel - 9.81 * up_in_imu).norm(), 0.1);
+}
+
+TEST(Simulator, PdStandingHoldsAndFootWrenchesCarryTheWeight) {
+  sim::SimulatorOptions o;
+  auto s = makeSim(o);
+  const Eigen::VectorXd q0 = standing();
+  s->reset(q0, Eigen::VectorXd::Zero(29));
+  std::printf("  [plant] %s\n", s->describe().c_str());
+  for (int k = 0; k < 2500; ++k) {  // 5 s at 500 Hz command rate
+    s->setCommand(pdHold(q0));
+    s->advance(0.002);
+  }
+  const auto g = s->groundTruth();
+  const Eigen::Quaterniond qb(g.q(6), g.q(3), g.q(4), g.q(5));
+  const double tilt = std::acos(std::clamp((qb.toRotationMatrix() * Eigen::Vector3d::UnitZ()).z(), -1.0, 1.0));
+  const double fz = g.foot_wrench[0](2) + g.foot_wrench[1](2);
+  const double mg = robot().mass() * 9.81;
+  std::printf("  [pd standing] after 5 s: base height %.4f m (start %.4f), tilt %.4f rad, base speed %.2e m/s; foot normal "
+              "forces %.1f + %.1f N (m g = %.1f N), contacts %d + %d\n", g.q(2), q0(2), tilt, g.v.head<3>().norm(),
+              g.foot_wrench[0](2), g.foot_wrench[1](2), mg, g.foot_contacts[0], g.foot_contacts[1]);
+  EXPECT_GT(g.q(2), q0(2) - 0.05);
+  EXPECT_LT(tilt, 0.1);
+  EXPECT_LT(g.v.head<3>().norm(), 1e-2);
+  EXPECT_NEAR(fz, mg, 0.01 * mg);  // static: the ground carries the weight (checks the force sign)
+  EXPECT_EQ(g.foot_contacts[0], 4);
+  EXPECT_EQ(g.foot_contacts[1], 4);
+}
+
+TEST(Simulator, ResetRestartsTimeAndReproducesTheTrajectory) {
+  sim::SimulatorOptions o;
+  auto s = makeSim(o);
+  std::vector<double> first;
+  for (int run = 0; run < 2; ++run) {
+    s->reset(standing(), Eigen::VectorXd::Zero(29));
+    EXPECT_EQ(s->time(), 0.0);
+    EXPECT_EQ(s->steps(), 0);
+    for (int k = 0; k < 200; ++k) {
+      s->setCommand(pdHold(standing()));
+      s->advance(0.002);
+    }
+    EXPECT_NEAR(s->time(), 0.4, 1e-12);  // 400 steps of exactly 1 ms
+    EXPECT_EQ(s->steps(), 400);
+    const auto g = s->groundTruth();
+    if (run == 0) first.assign(g.q.data(), g.q.data() + g.q.size());
+    else EXPECT_TRUE(std::equal(first.begin(), first.end(), g.q.data())) << "reset did not reproduce the trajectory";
+  }
+}
+
+TEST(Simulator, ExternalWrenchChangesMomentumByItsImpulse) {
+  // Floating robot, zero torque, no contact: d(m v_G)/dt = m g + F exactly, so over T the CoM velocity
+  // changes by (g + F/m) T. The pelvis force acts at the pelvis CoM (MuJoCo xfrc_applied semantics).
+  sim::SimulatorOptions o;
+  auto s = makeSim(o);
+  Eigen::VectorXd q = standing();
+  q(2) += 1.0;
+  s->reset(q, Eigen::VectorXd::Zero(29));
+  Eigen::Matrix<double, 6, 1> w;
+  w << 40.0, -25.0, 10.0, 0.0, 0.0, 0.0;
+  s->setExternalWrench("pelvis", w);
+  const int steps = 100;
+  for (int k = 0; k < steps; ++k) s->step();
+  mjData& d = const_cast<mjData&>(s->data());
+  mj_subtreeVel(&s->model(), &d);
+  const double m = s->model().body_subtreemass[1], T = steps * s->model().opt.timestep;
+  const Eigen::Vector3d vg(d.subtree_linvel[3], d.subtree_linvel[4], d.subtree_linvel[5]);
+  const Eigen::Vector3d expect = (Eigen::Vector3d(0, 0, -9.81) + w.head<3>() / m) * T;
+  std::printf("  [disturbance] CoM velocity after %.2f s: (%.4f, %.4f, %.4f), expected (%.4f, %.4f, %.4f)\n", T, vg.x(), vg.y(), vg.z(),
+              expect.x(), expect.y(), expect.z());
+  // Semi-implicit Euler with velocity sampled one step behind: agreement to one step's worth.
+  EXPECT_LE((vg - expect).norm(), (9.81 + w.head<3>().norm() / m) * s->model().opt.timestep * 1.01);
+  s->setExternalWrench("pelvis", Eigen::Matrix<double, 6, 1>::Zero());
+  EXPECT_THROW(s->setExternalWrench("no_such_body", w), std::runtime_error);
+}
+
+TEST(Simulator, PlantOverridesAreAppliedByJointName) {
+  sim::SimulatorOptions o;
+  o.joint_damping = 0.7;
+  o.armature = 0.02;  // deliberate plant/model mismatch (robustness experiments)
+  o.friction = 0.4;
+  auto s = makeSim(o);
+  for (int j = 0; j < 23; ++j) {
+    EXPECT_EQ(s->model().dof_damping[s->stateMap().mjDof(j)], 0.7);
+    EXPECT_EQ(s->model().dof_armature[s->stateMap().mjDof(j)], 0.02);
+  }
+  for (int i = 0; i < 6; ++i) EXPECT_EQ(s->model().dof_armature[i], 0.0);
+  EXPECT_EQ(s->model().geom_friction[3 * mj_name2id(&s->model(), mjOBJ_GEOM, "floor")], 0.4);
+  // Default: the plant takes the controllers' armature (D-025).
+  auto d = makeSim(sim::SimulatorOptions{});
+  EXPECT_EQ(d->model().dof_armature[d->stateMap().mjDof(5)], model::kAssumedG1Armature);
+}
+
+TEST(Simulator, RobotIoAdapterReadsObservationsAndWritesCommands) {
+  sim::SimulatorOptions o;
+  auto s = makeSim(o);
+  s->reset(standing(), Eigen::VectorXd::Zero(29));
+  sim::MujocoRobotIO io(*s);
+  common::RobotIO& robot_io = io;  // controllers see only the interface
+  ASSERT_EQ(robot_io.jointNames().size(), 23u);
+  EXPECT_EQ(robot_io.jointNames()[3], robot().jointNames()[3]);
+  MotorCommand c;
+  c.resize(23);
+  c.tau_ff(5) = 2.5;
+  robot_io.write(c);
+  s->step();
+  common::RobotObservation ob;
+  ASSERT_TRUE(robot_io.read(ob));
+  EXPECT_EQ(ob.joints.tau(5), 2.5);
+  EXPECT_EQ(ob.joints.q.size(), 23);
+}

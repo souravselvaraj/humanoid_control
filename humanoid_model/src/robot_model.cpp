@@ -12,7 +12,7 @@
 
 namespace hc::model {
 
-RobotModel::RobotModel(const std::string& urdf_path) {
+RobotModel::RobotModel(const std::string& urdf_path, double armature) {
   pinocchio::urdf::buildModel(urdf_path, pinocchio::JointModelFreeFlyer(), model_);
   if (model_.nq != kNq || model_.nv != kNv || model_.njoints != 2 + kNj)
     throw std::runtime_error("RobotModel: expected nq = 30, nv = 29, 23 actuated joints in " + urdf_path);
@@ -25,7 +25,9 @@ RobotModel::RobotModel(const std::string& urdf_path) {
     sole_[s] = model_.addFrame(pinocchio::Frame(s == 0 ? "left_sole" : "right_sole", f.parentJoint, body,
                                                 f.placement * offset, pinocchio::OP_FRAME));
   }
-  pinocchio::Data data(model_);
+  if (armature < 0.0) throw std::invalid_argument("RobotModel: armature must be >= 0");
+  model_.armature.setZero();
+  model_.armature.tail(kNj).setConstant(armature);
   mass_ = pinocchio::computeTotalMass(model_);
   limits_.q_min = model_.lowerPositionLimit.tail(kNj);
   limits_.q_max = model_.upperPositionLimit.tail(kNj);

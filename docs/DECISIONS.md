@@ -526,3 +526,44 @@ The URDF (Pinocchio, authoritative) and the MJCF (MuJoCo plant) agree within tol
 - 2 ms Euler step, pyramidal cone, condim 3.
 - Sliding friction **μ = 1.0** on feet and floor. The MPC assumes 0.6 and the WBC will assume ≤ 0.6, which is conservative relative to the plant. A sensitivity run with plant μ = 0.4 belongs to the D-022 validation.
 - No armature, no damping.
+
+## D-025 Joint armature: assumed 0.01 kg m² on every G1 joint (2026-12-13)
+**Problem.** The URDF and the upstream MJCF have no armature (reflected rotor inertia). A plant without armature is also *numerically* unsuitable for an explicitly evaluated motor PD.
+- The light distal joints have link inertia of order 1e-4 kg m², so kd Δt / I ≫ 2.
+- *Measured:* with kp 300 and kd 5, PD standing falls at Δt = 0.5 ms and sits in a torque limit cycle at 1 ms.
+- *With 0.01 kg m²:* stable at 0.5, 1 and 2 ms, with smooth torques (max 8.3 N m).
+
+**Decision.**
+- **Value:** 0.01 kg m² on every actuated joint, `model::kAssumedG1Armature`. This is the uniform value of the MuJoCo Menagerie G1 model (`unitree_g1/g1.xml`, default class `g1`, which states no derivation) and of unitree_mujoco. **It is an assumption, not identified on hardware.**
+- **Single source:** `RobotModel(urdf, armature)` sets Pinocchio's `model.armature`, which CRBA and ABA use. The Simulator copies it into MuJoCo by joint name (`StateMap::copyArmature`), so plant and controllers agree (test: M 2.5e-7, forward dynamics 1.4e-6 relative).
+- **Mismatch experiments:** `SimulatorOptions::armature` overrides the plant only.
+- **Not adopted:** Menagerie's `frictionloss = 0.3`. It is a separate assumption with no basis yet; plant damping and friction loss are robustness parameters (`joint_damping`).
+
+## D-026 Configuration files: minimal INI-style, no dependency (2026-12-13)
+**Decision.** PLAN.md §11 anticipated YAML via yaml-cpp. The owner asked for a simple mechanism without a large framework.
+- **Format:** `[section]` and `key = value`, holding numbers, booleans, strings and whitespace-separated vectors, with `#` and `;` comments (`humanoid_common/config.hpp`).
+- **Validation:**
+  - missing keys throw;
+  - malformed values throw;
+  - unread keys are reported (`unusedKeys()`), which catches misspellings;
+  - `dump()` gives the verbatim configuration for run logs.
+- **Location:** robot-specific files live in `humanoid_examples/humanoid_g1/config/`.
+
+**Rejected:** yaml-cpp. It adds a pinned dependency for features (nesting, anchors) that we do not need now. Revisit if nesting becomes necessary.
+
+## D-027 Visualization: optional Python replay with the same MuJoCo version (2026-12-13)
+- **Problem:** no GL, GLFW or X11 development headers are installed, and installing them needs sudo. A C++ viewer is therefore not buildable now.
+- **Decision:**
+  - The C++ plant writes a binary qpos log (`HCQPOS1`).
+  - `tools/replay.py` renders videos and single frames offscreen (EGL; OSMesa as the fallback), or opens MuJoCo's passive viewer.
+  - It uses the PyPI wheel `mujoco==3.17.0`, the same engine version, in the **optional** uv dependency group `viz` (`uv sync --group viz`). That group is locked for x86_64 and aarch64, and the default sync does not install it.
+- **Unaffected:** controllers and the simulator never need Python (PLAN §1).
+- **Later option:** a live C++ viewer, if the GL development packages are installed with the owner's approval.
+
+## D-028 MuJoCo runtime design (M3, 2026-12-13)
+- **Physics step:** 1 ms by default. The motor law τ = clamp(τ_ff + kp (q_des − q) + kd (q̇_des − q̇), ±effort) is evaluated *every physics step* with the true joint state, like a motor driver with its own encoders. Commands arrive at the controller rate.
+- **Sampling:** `mj_step1`/`mj_step2` split. The observation is sampled at the start of a step (kinematics, gyro, encoders), and the accelerometer at the same instant with that step's torque. The newest observation is therefore one physics step old; delays add to this.
+- **Delays:** command and observation delays are fixed-capacity delay lines in simulation time. Lockstep is deterministic: identical seeds give bitwise-identical logs and observations (tested).
+- **Ground truth** is a separate accessor (Pinocchio q, v; per-foot contact wrench about the sole point), never part of `RobotObservation`. Its contact-force sign and magnitude are tested: the time-averaged normal force equals m g.
+- **Plant overrides** (armature, damping, friction, timestep, integrator) are applied to the compiled model and printed by `describe()`. The MJCF stays byte-identical.
+- **Interfaces:** `MujocoRobotIO` implements `common::RobotIO`, so controllers see only the canonical types.

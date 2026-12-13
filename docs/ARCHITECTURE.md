@@ -16,6 +16,9 @@ cmake/Dependencies.cmake            pinned FetchContent: BLASFEO, HPIPM, MuJoCo 
 cmake/Cuda.cmake                    optional CUDA (HC_WITH_CUDA), sm_120 laptop / sm_87 Orin, no fast-math
 scripts/fetch_cuda_redist.sh        user-space CUDA 12.9.1 for the laptop (SHA-256 verified)
 
+humanoid_common/                    header-only, robot-independent: types.hpp (JointState, ImuMeasurement, RobotObservation,
+                                    MotorCommand, RobotState [estimated | ground truth], ContactState), robot_io.hpp
+                                    (RobotIO interface), motor_law.hpp, config.hpp (INI-style files, D-026)
 humanoid_optimization/              robot-independent numerical optimization (Eigen, HPIPM; no Pinocchio, no MuJoCo)
   include/humanoid_optimization/ocp/  ocp_qp.hpp            OcpQp (structured QP, masks, soft rows, eliminated x0),
                                                             OcpQpSolution, StageView/SolutionView, KktChecker
@@ -35,9 +38,14 @@ humanoid_contact/                   wrench_cone: 16-row rectangular-sole cone (f
 humanoid_interface/                 centroidal_ocp: CentroidalOcp : NonlinearOcp, the kinematic-centroidal G1 problem
                                     (one pinocchio::Data per stage; MATHEMATICS §9)
 humanoid_mujoco/                    SIMULATION ONLY (links MuJoCo): mujoco_model (load the MJCF with the fetched meshes),
-                                    state_map (Pinocchio <-> MuJoCo coordinates by joint name; T(q); MATHEMATICS §10)
+                                    state_map (Pinocchio <-> MuJoCo coordinates by joint name; T(q); armature copy;
+                                    MATHEMATICS §10), simulator (lockstep plant: motor law per physics step, delays,
+                                    noise, ground truth, pushes, qpos log; D-028), MujocoRobotIO : common::RobotIO
+apps/g1_sim.cpp                     headless G1 simulation launcher (config file, disturbances, replay log)
 humanoid_examples/humanoid_g1/
   description/                      rev_1_0 URDF + MJCF (byte-identical to upstream), SOURCE.md provenance, license
+  config/simulation.conf            robot, standing posture, plant options, PD fixture gains
+tools/replay.py                     OPTIONAL (uv group viz): render/view qpos logs with MuJoCo 3.17.0 (D-027)
 
 tests/                              one GoogleTest executable per file, by module:
   smoke/                            dependency smoke tests (Pinocchio, HPIPM vs ProxQP + KKT certificate, MuJoCo)
@@ -54,7 +62,8 @@ humanoid_optimization_nlp_ipm    -> humanoid_optimization          (experimental
 humanoid_model                   PUBLIC Pinocchio, Eigen
 humanoid_contact                 PUBLIC Eigen
 humanoid_interface               -> humanoid_model, humanoid_contact, humanoid_optimization
-humanoid_mujoco                  PUBLIC MuJoCo, Pinocchio, Eigen      (HC_WITH_MUJOCO; never linked by control libraries)
+humanoid_common                  INTERFACE Eigen (header-only)
+humanoid_mujoco                  PUBLIC humanoid_common, MuJoCo, Pinocchio, Eigen (HC_WITH_MUJOCO; never linked by control libraries)
 humanoid_warnings                INTERFACE: warning flags for our own targets only
 humanoid_test_support            (tests and benchmarks only) -> humanoid_optimization
 ```

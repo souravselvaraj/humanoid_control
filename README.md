@@ -32,6 +32,16 @@ uv run --locked cmake --preset release-cuda && uv run --locked cmake --build --p
 
 Microbenchmarks: `build/release-cuda/bench/bench_m0_cpu [cpu]` and `build/release-cuda/bench/bench_m0_gpu`.
 
+## Simulation
+```bash
+uv run --locked cmake --preset release && uv run --locked cmake --build --preset release
+build/release/apps/g1_sim --duration 5 --log /tmp/g1.bin                  # headless G1 in MuJoCo (PD stance fixture)
+build/release/apps/g1_sim --duration 3 --push 1.0 0.1 80 0 0               # 80 N push on the pelvis at t = 1 s for 0.1 s
+uv sync --locked --group viz                                               # optional: replay/visualization tools
+uv run --locked --group viz python tools/replay.py /tmp/g1.bin --video /tmp/g1.mp4
+```
+Configuration: `humanoid_examples/humanoid_g1/config/*.conf` (INI-style; `--config FILE`).
+
 ## Documentation
 | File | Contents |
 |---|---|

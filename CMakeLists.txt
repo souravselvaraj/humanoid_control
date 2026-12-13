@@ -34,18 +34,21 @@ target_compile_options(humanoid_warnings INTERFACE
 
 # Robot description files (URDF, MJCF, provenance) of the G1 example.
 set(HC_G1_DESCRIPTION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/humanoid_examples/humanoid_g1/description")
+set(HC_G1_CONFIG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/humanoid_examples/humanoid_g1/config")
 
 if(HC_WITH_CUDA)
   include(cmake/Cuda.cmake)
 endif()
 
 # Modules (one library each; see docs/ARCHITECTURE.md). Order follows the dependency graph.
+add_subdirectory(humanoid_common)
 add_subdirectory(humanoid_optimization)
 add_subdirectory(humanoid_model)
 add_subdirectory(humanoid_contact)
 add_subdirectory(humanoid_interface)
 if(HC_WITH_MUJOCO)
   add_subdirectory(humanoid_mujoco)
+  add_subdirectory(apps)
 endif()
 
 if(HC_BUILD_TESTS)

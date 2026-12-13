@@ -19,6 +19,11 @@ dependencies = [
     "cmeel-cereal==1.3.2",
 ]
 
+[dependency-groups]
+# OPTIONAL, development only (never needed to build or run the controllers): replay and render
+# simulation logs (tools/replay.py). Same MuJoCo version as the C++ plant. Install: uv sync --group viz
+viz = ["mujoco==3.17.0"]
+
 [tool.uv]
 package = false
 # Lock for the two platforms we build on: dev laptop (x86_64) and the G1 Jetson (aarch64).

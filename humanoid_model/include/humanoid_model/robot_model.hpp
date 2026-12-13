@@ -16,6 +16,11 @@ namespace hc::model {
 
 enum class Side { Left = 0, Right = 1 };
 
+// Joint armature (reflected rotor inertia) of the G1 is NOT identified: the URDF has none. 0.01 kg m^2 on
+// every joint is the value of the MuJoCo Menagerie G1 model (uniform, no stated derivation) and of
+// unitree_mujoco; an ASSUMPTION (D-025), used identically by the controllers (Pinocchio) and the plant.
+constexpr double kAssumedG1Armature = 0.01;
+
 struct JointLimits {   // actuated joints, Pinocchio order (size 23), from the URDF
   Eigen::VectorXd q_min, q_max, v_max, effort;
 };
@@ -24,8 +29,9 @@ class RobotModel {
  public:
   static constexpr int kNq = 30, kNv = 29, kNj = 23;
 
-  // Throws std::runtime_error if the URDF does not give the expected 23-DoF structure.
-  explicit RobotModel(const std::string& urdf_path);
+  // Throws std::runtime_error if the URDF does not give the expected 23-DoF structure. `armature` [kg m^2]
+  // is set on every actuated joint in model().armature (used by CRBA/ABA); default 0 (URDF).
+  explicit RobotModel(const std::string& urdf_path, double armature = 0.0);
 
   const pinocchio::Model& model() const { return model_; }
   pinocchio::FrameIndex soleFrame(Side s) const { return sole_[static_cast<int>(s)]; }

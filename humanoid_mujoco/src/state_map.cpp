@@ -73,6 +73,11 @@ void StateMap::toPinocchio(const double* qpos, const double* qvel, Eigen::Vector
   }
 }
 
+void StateMap::copyArmature(const pinocchio::Model& pm, mjModel& m) const {
+  for (int i = 0; i < 6; ++i) m.dof_armature[i] = 0.0;
+  for (int j = 0; j < kNj; ++j) m.dof_armature[mjDof(j)] = pm.armature(6 + j);
+}
+
 Eigen::MatrixXd StateMap::velocityMap(const Eigen::VectorXd& q) const {
   Eigen::MatrixXd T = Eigen::MatrixXd::Zero(29, 29);
   T.topLeftCorner<3, 3>() = baseRotationXyzw(q);

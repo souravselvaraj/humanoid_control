@@ -309,6 +309,48 @@ TEST(ModelAgreement, ActuatorTorquesAndForwardDynamicsAgree) {
   EXPECT_LE(acc.rel, 1e-5);
 }
 
+// ---- joint armature (D-025): the plant receives the controllers' value by name ------------------------------
+TEST(ModelAgreement, ArmatureCopiedByNameKeepsMassMatrixAndDynamicsInAgreement) {
+  const model::RobotModel robot(kUrdf, model::kAssumedG1Armature);
+  sim::MjModelPtr m = sim::loadModel(kMjcf, HC_G1_MESH_DIR);
+  sim::MjDataPtr d(mj_makeData(m.get()));
+  const sim::StateMap map(*m, robot.model());
+  map.copyArmature(robot.model(), *m);
+  m->opt.disableflags |= mjDSBL_CONTACT | mjDSBL_LIMIT;
+  pinocchio::Data pd(robot.model());
+  std::mt19937_64 rng(5);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  Worst M, acc;
+  for (int s = 0; s < 200; ++s) {
+    VectorXd q = pinocchio::randomConfiguration(robot.model(), -VectorXd::Ones(30), VectorXd::Ones(30));
+    for (int j = 0; j < 23; ++j) q(7 + j) = robot.limits().q_min(j) + 0.5 * (u(rng) + 1.0) * (robot.limits().q_max(j) - robot.limits().q_min(j));
+    VectorXd v(29), tau = VectorXd::Zero(29);
+    for (int i = 0; i < 29; ++i) v(i) = u(rng);
+    for (int j = 0; j < 23; ++j) {
+      tau(6 + j) = 0.5 * robot.limits().effort(j) * u(rng);
+      d->ctrl[map.mjActuator(j)] = tau(6 + j);
+    }
+    map.toMujoco(q, v, d->qpos, d->qvel);
+    mj_forward(m.get(), d.get());
+    std::vector<mjtNum> dense(29 * 29);
+    mj_fullM(m.get(), d.get(), dense.data());
+    const MatrixXd Mmj = Eigen::Map<Eigen::Matrix<double, 29, 29, Eigen::RowMajor>>(dense.data());
+    pinocchio::crba(robot.model(), pd, q);
+    MatrixXd Mp = pd.M;
+    Mp.triangularView<Eigen::StrictlyLower>() = Mp.transpose().triangularView<Eigen::StrictlyLower>();
+    const MatrixXd T = map.velocityMap(q);
+    M.add((T.transpose() * Mmj * T - Mp).cwiseAbs().maxCoeff(), Mp.cwiseAbs().maxCoeff(), 1e-6);
+    VectorXd tdv = VectorXd::Zero(29);
+    tdv.head<3>() = T.topLeftCorner<3, 3>() * v.segment<3>(3).cross(v.head<3>());
+    const VectorXd vdot_mj = T.transpose() * (Eigen::Map<const VectorXd>(d->qacc, 29) - tdv);
+    const VectorXd vdot_pin = pinocchio::aba(robot.model(), pd, q, v, tau);
+    acc.add((vdot_mj - vdot_pin).lpNorm<Eigen::Infinity>(), vdot_pin.lpNorm<Eigen::Infinity>(), 1.0);
+  }
+  std::printf("  [armature %.3g] M rel %.2e, forward dynamics rel %.2e\n", model::kAssumedG1Armature, M.rel, acc.rel);
+  EXPECT_LE(M.rel, 2e-6);
+  EXPECT_LE(acc.rel, 1e-5);
+}
+
 // ---- IMU frames (model side; hardware axes and signs are M11/M12) -----------------------------------------
 TEST(ModelAgreement, ImuSitesMatchTheUrdfImuLinks) {
   Fixture f;

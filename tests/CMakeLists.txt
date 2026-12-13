@@ -19,6 +19,10 @@ if(HC_WITH_MUJOCO)
   target_compile_definitions(test_smoke_mujoco PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
 endif()
 
+# humanoid_common: configuration files and the motor law.
+humanoid_add_test(test_config humanoid_common/test_config.cpp)
+target_link_libraries(test_config PRIVATE humanoid_common)
+
 # humanoid_optimization (robot-independent solvers) and the shared test support library.
 add_library(humanoid_test_support STATIC support/dense_qp.cpp support/random_ocp_qp.cpp support/qp_transforms.cpp)
 target_include_directories(humanoid_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -68,9 +72,12 @@ target_link_libraries(test_robot_model PRIVATE humanoid_model)
 humanoid_add_test(test_centroidal_ocp humanoid_interface/test_centroidal_ocp.cpp)
 target_link_libraries(test_centroidal_ocp PRIVATE humanoid_interface humanoid_optimization humanoid_test_support)
 
-# humanoid_mujoco: Pinocchio vs MuJoCo model agreement (M2).
+# humanoid_mujoco: Pinocchio vs MuJoCo model agreement (M2) and the lockstep plant (M3).
 if(HC_WITH_MUJOCO)
   humanoid_add_test(test_model_agreement humanoid_mujoco/test_model_agreement.cpp)
   target_link_libraries(test_model_agreement PRIVATE humanoid_mujoco humanoid_model)
   target_compile_definitions(test_model_agreement PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
+  humanoid_add_test(test_simulator humanoid_mujoco/test_simulator.cpp)
+  target_link_libraries(test_simulator PRIVATE humanoid_mujoco humanoid_model)
+  target_compile_definitions(test_simulator PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
 endif()

@@ -1,0 +1,129 @@
+// Direct MuJoCo plant (M3): deterministic, headless, lockstep. SIMULATION ONLY.
+//
+// Per physics step (dt = options.timestep, default 1 ms):
+//   1. the command due at this time becomes active (commands are delayed by options.command_delay);
+//   2. the motor law (common::motorTorque, with the TRUE joint state, as a motor driver with its own
+//      encoders) gives the joint torques, clamped to the URDF effort limits, written to ctrl;
+//   3. mj_step;
+//   4. a hardware-equivalent observation is sampled (joint encoders, applied torque, pelvis IMU) with
+//      optional seeded noise and queued; observe() returns the one options.observation_delay old.
+// Ground truth (Pinocchio coordinates, foot contact wrenches) is a separate accessor, for evaluation,
+// initialization and ground-truth controller development only.
+// Plant overrides (joint armature from the Pinocchio model, timestep, integrator, friction) are applied to
+// the compiled model and reported by describe(); the committed MJCF is never edited. Armature matters
+// numerically too: the motor law's damping is explicit, so kd dt / (link inertia + armature) must stay
+// well below 2; without armature the light distal joints violate this (D-025).
+#pragma once
+
+#include "humanoid_common/robot_io.hpp"
+#include "humanoid_common/motor_law.hpp"
+#include "humanoid_common/types.hpp"
+#include "humanoid_mujoco/mujoco_model.hpp"
+#include "humanoid_mujoco/state_map.hpp"
+
+#include <pinocchio/multibody/model.hpp>
+
+#include <Eigen/Core>
+
+#include <cstdint>
+#include <cstdio>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace hc::sim {
+
+struct SimulatorOptions {
+  double timestep = 0.001;          // physics step and motor-law rate [s] (MJCF default 0.002 is overridden)
+  int integrator = mjINT_EULER;     // MJCF default
+  double friction = -1.0;           // sliding friction of feet and floor; < 0 keeps the MJCF value (1.0)
+  double joint_damping = 0.0;       // plant-only viscous joint damping [N m s/rad] (MJCF: none)
+  double armature = -1.0;           // plant joint armature [kg m^2]; < 0: the controllers' value from the
+                                    // Pinocchio model (D-025); >= 0: deliberate plant/model mismatch
+  double command_delay = 0.0;       // command -> motor, includes computation if the caller models it [s]
+  double observation_delay = 0.0;   // sensor -> controller [s]
+  // Noise standard deviations (0 = off). The MJCF's documented sensor noise is gyro 5e-4, accel 1e-2.
+  double noise_q = 0.0, noise_dq = 0.0, noise_gyro = 0.0, noise_accel = 0.0, noise_orientation = 0.0;
+  uint64_t seed = 1;
+};
+
+struct GroundTruth {
+  double t = 0.0;
+  Eigen::VectorXd q, v;                          // Pinocchio coordinates (nq 30, nv 29)
+  Eigen::Matrix<double, 6, 1> foot_wrench[2];    // [f; tau] on each foot from the ground, world axes,
+                                                 // about that foot's sole reference point (RobotModel)
+  int foot_contacts[2] = {0, 0};                 // active sphere contacts per foot
+};
+
+class Simulator {
+ public:
+  // `pm` must be the Pinocchio model of the same robot (joint order of all common:: arrays) with the
+  // frames "left_sole"/"right_sole" (model::RobotModel adds them); `effort` its URDF effort limits.
+  Simulator(const std::string& mjcf, const std::string& mesh_dir, const pinocchio::Model& pm,
+            const Eigen::VectorXd& effort, const SimulatorOptions& options);
+  ~Simulator() { closeLog(); }
+  Simulator(const Simulator&) = delete;
+  Simulator& operator=(const Simulator&) = delete;
+
+  void reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v);  // Pinocchio coordinates; time 0
+  void setCommand(const common::MotorCommand& cmd);                // takes effect after command_delay
+  void step();                                                     // one physics step
+  void advance(double duration);                                   // steps until time + duration
+  // External wrench on a body's CoM in world axes [f; tau] (pushes), held until changed.
+  void setExternalWrench(const std::string& body, const Eigen::Matrix<double, 6, 1>& wrench);
+
+  const common::RobotObservation& observe() const;  // delayed, noisy, hardware-equivalent
+  GroundTruth groundTruth() const;
+  double time() const { return d_->time; }
+  int64_t steps() const { return steps_; }
+  const mjModel& model() const { return *m_; }
+  const mjData& data() const { return *d_; }
+  const StateMap& stateMap() const { return map_; }
+  std::string describe() const;                // plant options in effect (for logs)
+
+  // Replay log: every `decimation` steps, the time and qpos as float64 (binary, header "HCQPOS1").
+  void openLog(const std::string& path, int decimation);
+  void closeLog();
+
+ private:
+  void sample();  // queue an observation at the current time
+  MjModelPtr m_;
+  MjDataPtr d_;
+  StateMap map_;
+  Eigen::VectorXd effort_, q_meas_, dq_meas_, tau_;
+  SimulatorOptions opt_;
+  int64_t steps_ = 0;
+  int foot_body_[2] = {-1, -1};
+  Eigen::Vector3d sole_offset_[2];  // sole reference point in the ankle_roll body frame (from pm)
+  // Delay lines (fixed capacity, allocated in the constructor).
+  struct TimedCommand { double t_apply; common::MotorCommand cmd; };
+  std::vector<TimedCommand> cmd_queue_;
+  std::size_t cmd_head_ = 0, cmd_count_ = 0;
+  common::MotorCommand active_;
+  std::vector<common::RobotObservation> obs_ring_;
+  std::size_t obs_next_ = 0, obs_count_ = 0;
+  int obs_delay_steps_ = 0;
+  uint64_t seq_ = 0;
+  std::mt19937_64 rng_;
+  int imu_site_ = -1, gyro_adr_ = -1, accel_adr_ = -1;
+  std::FILE* log_ = nullptr;
+  int log_decimation_ = 1;
+};
+
+// RobotIO over the lockstep Simulator (the caller advances simulated time): read() returns the delayed
+// hardware-equivalent observation, write() queues the command with the simulator's actuation delay.
+class MujocoRobotIO final : public common::RobotIO {
+ public:
+  explicit MujocoRobotIO(Simulator& sim) : sim_(sim) {}
+  bool read(common::RobotObservation& o) override {
+    o = sim_.observe();
+    return true;
+  }
+  void write(const common::MotorCommand& c) override { sim_.setCommand(c); }
+  const std::vector<std::string>& jointNames() const override { return sim_.stateMap().jointNames(); }
+
+ private:
+  Simulator& sim_;
+};
+
+}  // namespace hc::sim

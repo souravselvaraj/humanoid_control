@@ -42,6 +42,10 @@ class StateMap {
   int mjActuator(int j) const { return mj_actuator_[static_cast<std::size_t>(j)]; }
   const std::vector<std::string>& jointNames() const { return names_; }
 
+  // Copies the joint armature of the Pinocchio model (authoritative) to the MuJoCo model by joint name,
+  // so that the plant's and the controllers' mass matrices agree (free-joint DoFs: 0).
+  void copyArmature(const pinocchio::Model& pm, mjModel& m) const;
+
  private:
   std::vector<int> mj_joint_, mj_qpos_, mj_dof_, mj_actuator_;
   std::vector<std::string> names_;

@@ -684,3 +684,21 @@ O2's structure is therefore the better GPU or many-core target. Its algorithmic 
 - foot and floor friction (1, 0.005, 1e-4), so the plant's sliding μ is **1.0**, above the MPC's assumed 0.6 (D-019);
 - 4 spheres (r = 5 mm) per foot at x ∈ {−0.05, 0.12}, y = ±0.025 (heel) and ±0.03 (toe), z = −0.03;
 - no armature, no joint damping.
+
+## M3 — MuJoCo runtime (2026-12-13, laptop)
+**Real-time factor, headless** (`build/release/apps/g1_sim`; Release; CPU not pinned):
+- 1 ms physics step and 500 Hz commands with the PD stance fixture;
+- 45.8× for 5 s and 49.5× for 3 s with a push. The M3 target is ≥ 5×.
+- Includes ground-truth extraction every control tick.
+
+**PD stance fixture** (kp 300, kd 5 on all joints, armature 0.01; `test_simulator`):
+- *After 5 s:* base height 0.7691 m (start 0.7731), tilt 0.0147 rad, base speed 4.3e-3 m/s.
+- *Normal forces:* 157.6 + 157.4 N = 315.0 N = m g. Contacts 4 + 4 spheres.
+- *Push:* 80 N for 0.1 s on the pelvis is absorbed.
+
+**Finding (D-025).** Without armature the explicit motor PD is numerically unstable on the light distal joints.
+- kp 300 and kd 5 fall at Δt = 0.5 ms, and sit in a 25 N m torque limit cycle at 1 ms.
+- With 0.01 kg m² the stance is stable at 0.5, 1 and 2 ms, with max torque 8.3 N m.
+- Separately, kp 150 on all joints falls with armature too: the chain's toppling stiffness about the ankles falls below m g h ≈ 214 N m/rad. That is physics, not numerics.
+
+**External wrench test.** In free fall, the CoM velocity change after 0.1 s matches (g + F/m) T within one physics step.
