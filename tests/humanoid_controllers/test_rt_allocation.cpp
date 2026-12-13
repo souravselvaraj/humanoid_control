@@ -57,6 +57,7 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     const common::RobotObservation obs = sim.observe();
     const auto contact = ctl.status().contact;
     const bool measure = t > 4.0 && !ctl.status().mpc_ticked;  // warm (several steps done); skip lockstep MPC ticks
@@ -72,11 +73,11 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
       (void)sampler.sample(ctl.activePolicy(), t, sample);
       a_sample += test::stopCountingAllocations();
       test::startCountingAllocations();
-      kf.update(obs, contact, 0.002);
+      kf.update(obs, ctl.contactConfidence());
       a_kf += test::stopCountingAllocations();
       ++measured;
     } else {
-      kf.update(obs, contact, 0.002);
+      kf.update(obs, ctl.contactConfidence());
     }
     // The controller tick (lockstep MPC inside on MPC ticks): count only its WBC part on non-MPC ticks.
     const bool mode_change = contact != prev_contact;
@@ -159,6 +160,7 @@ TEST(RealTimePath, RealtimeSchedulerHandoffDoesNotAllocate) {
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     const auto contact = ctl.status().contact;
     const bool measure = t > 3.0;
     if (measure) test::startCountingAllocations();

@@ -546,18 +546,42 @@ Write y = (u, w) with w = Zᵀy; f depends on u only. With the value function φ
 
 **Touchdown.** The foot's state restarts at p_b + R_b fk_i, with its cross-covariances zeroed, so its swing-phase estimate does not pull the base.
 
+**Robustness** (review finding 6, D-040).
+- *Time.* dt = t_k − t_{k−1} comes from the observations' own time stamps; the caller's clock is never used. The published state carries the time stamp of the last observation the filter **accepted**. The state's age is therefore visible downstream (safety checkpoint 2).
+- *Input checks.* An observation with wrong sizes, NaN/Inf or a non-unit IMU quaternion is not used. So is one not newer than the last accepted, or one arriving more than `max_dt` (20 ms) after it. After such a gap the estimate is invalid until re-initialized: a prediction across an unobserved interval is not trusted.
+- *Decompositions.* Every Cholesky factorization (per-foot gate and joint update) is checked. A failure skips the update (the prediction stands) and is counted.
+- *Rollback.* A non-finite x or P after the update restores the pre-update values, and the observation is counted as rejected. A non-finite estimate is never published or kept.
+- *Innovation gate, per stance foot.* With the foot's 7 rows r_f, H_f and R_f: NIS = r_fᵀ S_f⁻¹ r_f, where S_f = H_f P H_fᵀ + R_f. A foot block with NIS > χ²₇(0.999) = 24.32 is not used this tick. This catches a slipping foot, an encoder fault, or a contact the kinematics contradict. Each tick is gated afresh (no latching), and a gated foot is counted.
+- *Contact confidence* c_i ∈ [0, 1], from the controller (no force sensing):
+  - 0 off the contact set;
+  - a linear ramp to 1 over 20 ms after an activation;
+  - scaled by the remaining fraction of the unload window before a planned lift-off.
+
+  R_i ← R_i / c_i; below c_min = 0.1 the foot is treated as swinging.
+- *Validity:* initialized, finite, no gap, and every base-velocity standard deviation ≤ 0.5 m/s.
+
 **Output (Pinocchio conventions).**
 - q = (p_b, quaternion (x, y, z, w) of R_b, q_j).
 - v = (R_bᵀ v_b, ω_b, q̇_j), i.e. LOCAL base velocity.
 
 **Known limitations.**
 - Yaw and horizontal position are unobservable: they come from the IMU orientation and drift with it.
-- Contact confidence is binary (no force sensing).
+- Contact confidence comes from the contact set and the schedule; there is no force sensing.
 - Flat ground is assumed for the height measurement.
 - The ω̇ × r term is neglected.
 - The invariant EKF (PLAN §6.8) is deferred until these limitations are measured to matter.
 
 ## 13. Safety supervisor (`humanoid_safety`)
+**Three checkpoints per tick** (review finding 3, D-040; `controllers::ControlLoop` is the one implementation of the order):
+1. *Observation*, before the estimator: joint arrays of the model's size, finite values, |q_imu| within 1e-3 of 1, and the time stamp. The stamp may be at most `max_observation_age` (10 ms) old, not in the future, and not older than the previous tick's.
+2. *State*, before Pinocchio, the planner, the MPC and the WBC: `valid`, sizes nq and nv, finite values, |q_base| within 1e-6 of 1, and the time stamp (at most `max_state_age` (10 ms) old and not in the future). For an estimate, the stamp is its last accepted observation's.
+3. *Command*, before the motors: `apply()` repeats 1 and 2 (the verdict is the supervisor's), checks the controller's health, then the command:
+   - sizes;
+   - finite values;
+   - PD gains in [0, kp_max] × [0, kd_max]. These are software sanity bounds (500 N·m/rad, 20 N·m·s/rad), not hardware values.
+
+A tick that fails 1 or 2 runs no estimator update (for 1) and no controller (for 1 or 2). Failing either is an emergency (Damping, D-035). The controllers and the MPC also refuse an unusable state themselves (defense in depth).
+
 **Total motor torque.** The motor law is τ_j = τ_ff,j + kp_j(q_des,j − q_j) + kd_j(q̇_des,j − q̇_j), evaluated by the driver on its own fresh measurements. The supervisor evaluates it on the measured state it received. If |τ_j| > τ_max,j it sets τ_ff,j ← clamp(τ_j, ±τ_max,j) − PD_j, so the total equals the clamped value exactly (at the supervisor's measurement).
 
 **Rate limit.** |τ_ff,j(t) − τ_ff,j(t − T)| ≤ ρ T, with ρ = 5e4 N·m/s (D-035).

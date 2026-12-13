@@ -7,6 +7,10 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
 namespace hc::estimation {
 
 namespace {
@@ -47,8 +51,10 @@ void KinematicKf::kinematics(const common::RobotObservation& obs) {
 }
 
 void KinematicKf::reset(const Eigen::Vector3d& p_b, const Eigen::Vector3d& v_b, const common::RobotObservation& obs) {
+  if (!observationValid(obs) || !p_b.allFinite() || !v_b.allFinite())
+    throw std::invalid_argument("KinematicKf::reset: invalid observation or initial state");
   const Eigen::Quaterniond qi(obs.imu.quat_wxyz(0), obs.imu.quat_wxyz(1), obs.imu.quat_wxyz(2), obs.imu.quat_wxyz(3));
-  R_ = qi.toRotationMatrix() * R_bi_.transpose();
+  R_ = qi.normalized().toRotationMatrix() * R_bi_.transpose();
   w_ = R_bi_ * obs.imu.gyro;
   kinematics(obs);
   x_.segment<3>(0) = p_b;
@@ -59,13 +65,52 @@ void KinematicKf::reset(const Eigen::Vector3d& p_b, const Eigen::Vector3d& v_b, 
   P_.diagonal().segment<3>(3).setConstant(1e-4);
   P_.diagonal().segment<6>(6).setConstant(1e-6);
   contact_prev_ = {true, true};
+  status_ = KfStatus{};
+  status_.initialized = true;
+  gap_ = false;
+  last_t_ns_ = obs.t_ns;
   publish(obs);
 }
 
-void KinematicKf::update(const common::RobotObservation& obs, const std::array<bool, 2>& contact, double dt) {
+bool KinematicKf::observationValid(const common::RobotObservation& obs) const {
+  const Eigen::Index nj = model::RobotModel::kNj;
+  return obs.joints.q.size() == nj && obs.joints.dq.size() == nj && obs.joints.q.allFinite() && obs.joints.dq.allFinite() &&
+         obs.imu.quat_wxyz.allFinite() && obs.imu.gyro.allFinite() && obs.imu.accel.allFinite() &&
+         std::abs(obs.imu.quat_wxyz.norm() - 1.0) <= 1e-3;
+}
+
+void KinematicKf::reject(const char* why) {
+  status_.rejected = why;
+  ++status_.rejected_count;
+  st_.valid = st_.valid && !gap_;  // the state (and its time stamp) stays; it ages
+  status_.valid = st_.valid;
+}
+
+void KinematicKf::update(const common::RobotObservation& obs, const std::array<double, 2>& confidence) {
+  // ---- input checks: an invalid observation never touches the filter -------------------------------------
+  if (!status_.initialized) return reject("not initialized");
+  if (!observationValid(obs)) return reject("invalid observation");
+  if (obs.t_ns <= last_t_ns_) return reject("non-increasing time stamp");
+  const double dt = 1e-9 * static_cast<double>(obs.t_ns - last_t_ns_);
+  if (dt > s_.max_dt) {
+    gap_ = true;  // the prediction over an unobserved interval is not trusted: invalid until reset()
+    st_.valid = false;
+    return reject("observation gap");
+  }
+  x_backup_ = x_;
+  P_backup_ = P_;
+  status_.rejected = "";
+  std::array<bool, 2> contact{};
+  std::array<double, 2> conf{};
+  for (int i = 0; i < 2; ++i) {
+    const double c = std::isfinite(confidence[static_cast<std::size_t>(i)]) ? std::clamp(confidence[static_cast<std::size_t>(i)], 0.0, 1.0) : 0.0;
+    contact[static_cast<std::size_t>(i)] = c >= s_.min_confidence;
+    conf[static_cast<std::size_t>(i)] = c;
+  }
+
   // ---- IMU: orientation, angular velocity, base acceleration ----------------------------------------------
   const Eigen::Quaterniond qi(obs.imu.quat_wxyz(0), obs.imu.quat_wxyz(1), obs.imu.quat_wxyz(2), obs.imu.quat_wxyz(3));
-  R_ = qi.toRotationMatrix() * R_bi_.transpose();
+  R_ = qi.normalized().toRotationMatrix() * R_bi_.transpose();
   w_ = R_bi_ * obs.imu.gyro;
   const Eigen::Vector3d f_b = R_bi_ * obs.imu.accel;  // specific force at the IMU point, base axes
   const Eigen::Vector3d a = R_ * (f_b - w_.cross(w_.cross(r_imu_))) + Eigen::Vector3d(0.0, 0.0, -9.81);
@@ -93,54 +138,102 @@ void KinematicKf::update(const common::RobotObservation& obs, const std::array<b
   }
   contact_prev_ = contact;
 
-  // ---- update with the stance feet -------------------------------------------------------------------------
-  MeasMatrix H(0, 12);
-  MeasVector r(0), noise(0);
-  int m = 0;
-  H.resize(kMaxMeas, 12);
-  r.resize(kMaxMeas);
-  noise.resize(kMaxMeas);
+  // ---- measurement rows of the stance feet (7 per foot: position 3, base velocity 3, height 1) --------------
+  MeasMatrix H(kMaxMeas, 12);
+  MeasVector r(kMaxMeas), noise(kMaxMeas);
   H.setZero();
+  std::array<int, 2> row0{{-1, -1}};
+  int m = 0;
   for (int i = 0; i < 2; ++i) {
+    status_.nis[static_cast<std::size_t>(i)] = 0.0;
     if (!contact[static_cast<std::size_t>(i)]) continue;
     const auto ii = static_cast<std::size_t>(i);
+    const double scale = 1.0 / conf[ii];  // low confidence: larger measurement noise
+    row0[ii] = m;
     // p_i - p_b = R fk_i
     H.block<3, 3>(m, 0) = -Eigen::Matrix3d::Identity();
     H.block<3, 3>(m, 6 + 3 * i) = Eigen::Matrix3d::Identity();
     r.segment<3>(m) = R_ * fk_[ii] - (x_.segment<3>(6 + 3 * i) - x_.segment<3>(0));
-    noise.segment<3>(m).setConstant(s_.kin_pos_noise * s_.kin_pos_noise);
+    noise.segment<3>(m).setConstant(scale * s_.kin_pos_noise * s_.kin_pos_noise);
     m += 3;
     // v_b = -R (w x fk_i + J_i dq)  (stance foot at rest)
     H.block<3, 3>(m, 3) = Eigen::Matrix3d::Identity();
     r.segment<3>(m) = -R_ * (w_.cross(fk_[ii]) + vrel_[ii]) - x_.segment<3>(3);
-    noise.segment<3>(m).setConstant(s_.kin_vel_noise * s_.kin_vel_noise);
+    noise.segment<3>(m).setConstant(scale * s_.kin_vel_noise * s_.kin_vel_noise);
     m += 3;
     // p_i,z = ground
     H(m, 6 + 3 * i + 2) = 1.0;
     r(m) = s_.ground_height - x_(6 + 3 * i + 2);
-    noise(m) = s_.height_noise * s_.height_noise;
+    noise(m) = scale * s_.height_noise * s_.height_noise;
     m += 1;
   }
-  if (m > 0) {
-    const auto Hm = H.topRows(m);
+  // ---- per-foot innovation gate: NIS = r_f^T S_ff^-1 r_f against chi^2(7) (a foot that slips, or a contact the
+  //      kinematics contradict, is not used this tick; evaluated afresh every tick: no latching) ---------------
+  std::array<bool, 2> use{{false, false}};
+  for (int i = 0; i < 2; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    if (row0[ii] < 0) continue;
+    const auto Hf = H.middleRows(row0[ii], 7);
+    Eigen::Matrix<double, 7, 7> Sf = Hf * P_ * Hf.transpose();
+    Sf.diagonal() += noise.segment(row0[ii], 7);
+    const Eigen::LLT<Eigen::Matrix<double, 7, 7>> lf(Sf);
+    if (lf.info() != Eigen::Success) {
+      ++status_.decomposition_failures;
+      continue;
+    }
+    const Eigen::Matrix<double, 7, 1> rf = r.segment(row0[ii], 7);
+    const double nis = rf.dot(lf.solve(rf));
+    status_.nis[ii] = nis;
+    status_.max_nis = std::max(status_.max_nis, nis);
+    if (!(nis <= s_.gate_chi2)) {
+      ++status_.gated[ii];
+      continue;
+    }
+    use[ii] = true;
+  }
+  // Compact the accepted rows (fixed capacity: no allocation).
+  int mu = 0;
+  for (int i = 0; i < 2; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    if (!use[ii]) continue;
+    if (row0[ii] != mu) {
+      H.middleRows(mu, 7) = H.middleRows(row0[ii], 7);
+      r.segment(mu, 7) = r.segment(row0[ii], 7);
+      noise.segment(mu, 7) = noise.segment(row0[ii], 7);
+    }
+    mu += 7;
+  }
+  if (mu > 0) {
+    const auto Hm = H.topRows(mu);
     MeasSquare S = Hm * P_ * Hm.transpose();
-    S.diagonal() += noise.head(m);
+    S.diagonal() += noise.head(mu);
     // K = P H^T S^-1 via a Cholesky solve (no explicit inverse): K^T = S^-1 (H P).
     const Eigen::LLT<MeasSquare> llt(S);
-    const GainMatrix K = llt.solve(Hm * P_).transpose();
-    x_ += K * r.head(m);
-    const Eigen::Matrix<double, 12, 12> IKH = Eigen::Matrix<double, 12, 12>::Identity() - K * Hm;
-    // Joseph form (keeps P symmetric positive semi-definite).
-    MeasSquare Rm = MeasSquare::Zero(m, m);
-    Rm.diagonal() = noise.head(m);
-    P_ = IKH * P_ * IKH.transpose() + K * Rm * K.transpose();
+    if (llt.info() != Eigen::Success) {
+      ++status_.decomposition_failures;  // update skipped: the prediction stands
+    } else {
+      const GainMatrix K = llt.solve(Hm * P_).transpose();
+      x_ += K * r.head(mu);
+      const Eigen::Matrix<double, 12, 12> IKH = Eigen::Matrix<double, 12, 12>::Identity() - K * Hm;
+      // Joseph form (keeps P symmetric positive semi-definite).
+      MeasSquare Rm = MeasSquare::Zero(mu, mu);
+      Rm.diagonal() = noise.head(mu);
+      P_ = IKH * P_ * IKH.transpose() + K * Rm * K.transpose();
+    }
+  }
+  if (!x_.allFinite() || !P_.allFinite()) {  // roll back: never publish (or keep) a non-finite estimate
+    x_ = x_backup_;
+    P_ = P_backup_;
+    return reject("non-finite update");
   }
   for (int i = 0; i < 2; ++i) foot_[static_cast<std::size_t>(i)] = x_.segment<3>(6 + 3 * i);
+  last_t_ns_ = obs.t_ns;
+  ++status_.accepted;
   publish(obs);
 }
 
 void KinematicKf::publish(const common::RobotObservation& obs) {
-  st_.t_ns = obs.t_ns;
+  st_.t_ns = obs.t_ns;  // the measurement's time stamp (never overwritten by a caller's clock)
   st_.q.head<3>() = x_.segment<3>(0);
   const Eigen::Quaterniond qb(R_);
   st_.q.segment<4>(3) << qb.x(), qb.y(), qb.z(), qb.w();  // Pinocchio (x, y, z, w)
@@ -148,7 +241,9 @@ void KinematicKf::publish(const common::RobotObservation& obs) {
   st_.v.head<3>() = R_.transpose() * x_.segment<3>(3);  // LOCAL linear
   st_.v.segment<3>(3) = w_;                              // LOCAL angular
   st_.v.tail(model::RobotModel::kNj) = obs.joints.dq;
-  st_.valid = true;
+  const double vstd = std::sqrt(P_.diagonal().segment<3>(3).maxCoeff());
+  st_.valid = status_.initialized && !gap_ && st_.q.allFinite() && st_.v.allFinite() && vstd <= s_.max_velocity_std;
+  status_.valid = st_.valid;
 }
 
 }  // namespace hc::estimation

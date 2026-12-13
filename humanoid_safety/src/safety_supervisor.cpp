@@ -21,6 +21,28 @@ namespace {
 bool finite(const Eigen::VectorXd& v) { return v.allFinite(); }
 }  // namespace
 
+std::uint32_t SafetySupervisor::checkObservation(double now, const common::RobotObservation& obs) const {
+  const Eigen::Index nj = effort_.size();
+  std::uint32_t f = 0;
+  const bool sizes = obs.joints.q.size() == nj && obs.joints.dq.size() == nj;
+  if (!sizes || !finite(obs.joints.q) || !finite(obs.joints.dq) || !obs.imu.quat_wxyz.allFinite() || !obs.imu.gyro.allFinite() ||
+      !obs.imu.accel.allFinite() || !(std::abs(obs.imu.quat_wxyz.norm() - 1.0) <= s_.imu_quat_tol))
+    f |= kSensorInvalid;
+  const double age = now - 1e-9 * static_cast<double>(obs.t_ns);
+  // Stale (watchdog), from the future (clock error), or older than the previous tick's (out of order).
+  if (!(age <= s_.max_observation_age) || age < -1e-6 || (have_obs_ && obs.t_ns < last_obs_t_ns_)) f |= kSensorStale;
+  return f;
+}
+
+std::uint32_t SafetySupervisor::checkState(double now, const common::RobotState& state) const {
+  const Eigen::Index nj = effort_.size();
+  if (!state.valid || state.q.size() != 7 + nj || state.v.size() != 6 + nj || !finite(state.q) || !finite(state.v)) return kStateInvalid;
+  if (!(std::abs(state.q.segment<4>(3).norm() - 1.0) <= s_.state_quat_tol)) return kStateInvalid;
+  const double age = now - 1e-9 * static_cast<double>(state.t_ns);
+  if (!(age <= s_.max_state_age) || age < -1e-6) return kStateInvalid;
+  return 0;
+}
+
 SafetySupervisor::SafetySupervisor(const Eigen::VectorXd& effort, const Eigen::VectorXd& q_min, const Eigen::VectorXd& q_max,
                                    const Eigen::VectorXd& v_max, SafetySettings settings)
     : effort_(effort), q_min_(q_min), q_max_(q_max), v_max_(v_max), s_(settings) {
@@ -31,6 +53,8 @@ SafetySupervisor::SafetySupervisor(const Eigen::VectorXd& effort, const Eigen::V
 void SafetySupervisor::reset() {
   st_ = SafetyStatus{};
   have_last_ = false;
+  have_obs_ = false;
+  last_obs_t_ns_ = 0;
 }
 
 void SafetySupervisor::escalate(double now, Mode m, std::uint32_t cause, const common::RobotObservation& obs) {
@@ -46,15 +70,13 @@ void SafetySupervisor::escalate(double now, Mode m, std::uint32_t cause, const c
 
 void SafetySupervisor::apply(double now, const common::RobotObservation& obs, const common::RobotState& state,
                              const ControllerHealth& health, common::MotorCommand& cmd) {
-  std::uint32_t f = 0;
-  // ---- sensors -------------------------------------------------------------------------------------------
-  const bool sensors_ok = finite(obs.joints.q) && finite(obs.joints.dq) && obs.imu.quat_wxyz.allFinite() && obs.imu.gyro.allFinite() &&
-                          obs.imu.accel.allFinite() && std::abs(obs.imu.quat_wxyz.norm() - 1.0) < 1e-3;
-  if (!sensors_ok) f |= kSensorInvalid;
-  if (now - 1e-9 * static_cast<double>(obs.t_ns) > s_.max_observation_age) f |= kSensorStale;
-  // ---- state ---------------------------------------------------------------------------------------------
-  const bool state_ok = state.q.size() >= 7 && finite(state.q) && finite(state.v);
-  if (!state_ok) f |= kStateInvalid;
+  // ---- checkpoints 1 and 2 (repeated: the verdict is the supervisor's) --------------------------------------
+  std::uint32_t f = checkObservation(now, obs);
+  const bool sensors_ok = (f & kSensorInvalid) == 0;
+  f |= checkState(now, state);
+  const bool state_ok = (f & kStateInvalid) == 0;
+  last_obs_t_ns_ = sensors_ok ? obs.t_ns : last_obs_t_ns_;
+  have_obs_ = have_obs_ || sensors_ok;
   st_.tilt = 0.0;
   if (state_ok) {
     const Eigen::Quaterniond qb(state.q(6), state.q(3), state.q(4), state.q(5));  // Pinocchio (x, y, z, w)
@@ -78,7 +100,15 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
   if (st_.stale_policy > s_.max_stale_policy) f |= kPolicyStale;
   st_.viability_conflict = health.viability_conflicts > 0 ? st_.viability_conflict + 1 : 0;
   if (st_.viability_conflict > s_.max_viability_conflict) f |= kViabilityConflict;
-  if (!finite(cmd.tau_ff) || !finite(cmd.q_des) || !finite(cmd.dq_des) || !finite(cmd.kp) || !finite(cmd.kd)) f |= kCommandInvalid;
+  {
+    const Eigen::Index nj = effort_.size();
+    const bool sizes = cmd.tau_ff.size() == nj && cmd.q_des.size() == nj && cmd.dq_des.size() == nj && cmd.kp.size() == nj &&
+                       cmd.kd.size() == nj;
+    // Gains: finite and within [0, max] (NaN fails every comparison).
+    const bool gains = sizes && (cmd.kp.array() >= 0.0).all() && (cmd.kp.array() <= s_.kp_max).all() && (cmd.kd.array() >= 0.0).all() &&
+                       (cmd.kd.array() <= s_.kd_max).all();
+    if (!sizes || !gains || !finite(cmd.tau_ff) || !finite(cmd.q_des) || !finite(cmd.dq_des)) f |= kCommandInvalid;
+  }
 
   // ---- transitions ---------------------------------------------------------------------------------------
   // Emergency (Damping): invalid or stale sensors, invalid state, excessive tilt.

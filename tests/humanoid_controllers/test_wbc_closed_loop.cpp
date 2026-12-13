@@ -1,6 +1,7 @@
 // Closed-loop regression on the MuJoCo plant (ground-truth state): the WBC demos must keep working while
 // the MPC integration changes the controller code. Weighted stand and one step; hierarchical stand.
 #include "humanoid_common/config.hpp"
+#include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
@@ -13,6 +14,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 using namespace hc;
@@ -51,6 +53,7 @@ LoopResult runLoop(const std::string& wbc_config, controllers::Demo demo, double
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     ctl.update(t, st, cmd);
     sim.setCommand(cmd);
     sim.advance(0.002);
@@ -135,6 +138,7 @@ MpcRun runMpc(planning::GaitMode mode, double vx, double duration) {
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     ctl.update(t, st, cmd);
     sim.setCommand(cmd);
     sim.advance(0.002);
@@ -205,6 +209,7 @@ TEST(MpcWbcClosedLoop, StandsOnMpcPlansWithOnePeriodPolicyDelay) {
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     ctl.update(t, st, cmd);
     sim.setCommand(cmd);
     sim.advance(0.002);
@@ -256,6 +261,7 @@ TEST(SafetyClosedLoop, JointHoldFallbackKeepsAStandingRobotUp) {
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     const auto& out = ctl.update(t, st, cmd);
     safety::ControllerHealth h;
     h.ok = out.ok && t < 1.5;
@@ -274,4 +280,120 @@ TEST(SafetyClosedLoop, JointHoldFallbackKeepsAStandingRobotUp) {
   EXPECT_EQ(sup.status().mode, safety::Mode::Fallback);
   EXPECT_GT(g.q(2), 0.7);
   EXPECT_LT(tilt, 0.05);
+}
+
+// ---- Validation order of the operational tick (review findings 3 and 6, D-040) ---------------------------------
+namespace {
+struct KfRig {
+  model::RobotModel robot{std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature};
+  sim::Simulator sim{std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort,
+                     sim::SimulatorOptions{}};
+  controllers::WbcDemoController ctl{robot, common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf"),
+                                     controllers::Demo::Stand};
+  estimation::KinematicKf kf{robot};
+  safety::SafetySupervisor sup{robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max};
+  controllers::ControlLoop<controllers::WbcDemoController> loop{ctl, &kf, &sup, robot.model().nq, robot.model().nv, robot.kNj};
+  common::MotorCommand cmd;
+  KfRig() {
+    const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+    Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                     sim_cfg.getDouble("standing.shoulder_roll"));
+    q0(2) += 0.001;
+    sim.reset(q0, Eigen::VectorXd::Zero(29));
+    const auto g = sim.groundTruth();
+    kf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
+    ctl.initialize(kf.state());
+    ctl.own_fallback = false;
+    cmd.resize(robot.kNj);
+  }
+  void step(double t, const common::RobotObservation& obs) {
+    loop.tick(t, sim.groundTruth().t, obs, nullptr, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+  }
+};
+}  // namespace
+
+TEST(SafetyClosedLoop, AnInvalidObservationReachesNeitherTheEstimatorNorTheController) {
+  KfRig r;
+  for (int k = 0; k < 250; ++k) r.step(0.002 * k, r.sim.observe());
+  ASSERT_EQ(r.sup.status().mode, safety::Mode::Nominal);
+  // (rejected_count is 1 here: the first tick repeats the observation the filter was initialized with.)
+  const long accepted = r.kf.status().accepted, rejected = r.kf.status().rejected_count, failures = r.ctl.status().wbc_failures;
+  common::RobotObservation bad = r.sim.observe();
+  bad.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();
+  r.step(0.5, bad);
+  EXPECT_FALSE(r.loop.observationOk());
+  EXPECT_EQ(r.loop.skippedTicks(), 1);
+  EXPECT_EQ(r.kf.status().accepted, accepted);       // the estimator never saw it ...
+  EXPECT_EQ(r.kf.status().rejected_count, rejected);  // ... not even to reject it
+  EXPECT_EQ(r.ctl.status().wbc_failures, failures);  // the controller did not run on it
+  EXPECT_TRUE(r.kf.state().q.allFinite() && r.kf.state().valid);
+  EXPECT_EQ(r.sup.status().mode, safety::Mode::Damping);  // D-035: invalid sensors are an emergency
+  EXPECT_TRUE(r.sup.status().latched & safety::kSensorInvalid);
+  EXPECT_EQ(r.cmd.tau_ff.norm(), 0.0);
+}
+
+TEST(SafetyClosedLoop, AnEstimateInvalidatedByAnObservationGapNeverReachesTheController) {
+  KfRig r;
+  for (int k = 0; k < 250; ++k) r.step(0.002 * k, r.sim.observe());
+  // 30 ms without observations (the plant keeps running on the last command): the next observation is fresh
+  // (checkpoint 1 passes) but the estimator refuses to predict across the gap and invalidates its state.
+  for (int k = 0; k < 15; ++k) {
+    r.sim.setCommand(r.cmd);
+    r.sim.advance(0.002);
+  }
+  const long failures = r.ctl.status().wbc_failures;
+  r.step(0.53, r.sim.observe());
+  EXPECT_TRUE(r.loop.observationOk());
+  EXPECT_STREQ(r.kf.status().rejected, "observation gap");
+  EXPECT_FALSE(r.loop.stateOk());
+  EXPECT_EQ(r.ctl.status().wbc_failures, failures);
+  EXPECT_EQ(r.sup.status().mode, safety::Mode::Damping);
+  EXPECT_TRUE(r.sup.status().latched & safety::kStateInvalid);
+}
+
+TEST(MpcWbcClosedLoop, TheControllerRefusesAnInvalidStateWithoutEvaluatingIt) {
+  // Defense in depth: called directly with an invalid state (no supervisor), the MPC + WBC controller refuses the
+  // tick (bounded torque reuse) and recovers on the next valid state.
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd qn = q0;
+  q0(2) += 0.001;
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, qn);
+  common::RobotState st;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  for (long tick = 0; tick < 750; ++tick) {
+    const double t = 0.002 * static_cast<double>(tick);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    common::RobotState in = st;
+    if (tick == 700) in.v(10) = std::numeric_limits<double>::quiet_NaN();
+    const long fails = ctl.status().wbc_failures;
+    const auto& out = ctl.update(t, in, cmd);
+    if (tick == 700) {
+      EXPECT_FALSE(out.ok);
+      EXPECT_STREQ(out.reason, "invalid state");
+      EXPECT_EQ(ctl.status().wbc_failures, fails + 1);
+      EXPECT_TRUE(cmd.tau_ff.allFinite());  // the last valid torque, reused
+    } else if (tick > 700) {
+      EXPECT_TRUE(out.ok) << out.reason;
+    }
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+  }
 }

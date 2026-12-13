@@ -360,8 +360,12 @@ void WbcDemoController::references(double t, const common::RobotState& state) {
 }
 
 const wbc::WbcOutput& WbcDemoController::update(double t, const common::RobotState& state, common::MotorCommand& cmd) {
-  references(t, state);
-  const wbc::WbcOutput& out = wbc_->solve(state.q, state.v, t);
+  // Guard (review finding 3): an invalid state never reaches Pinocchio or the WBC (a controller failure).
+  const bool state_ok = common::stateUsable(state, robot_.model().nq, robot_.model().nv);
+  if (state_ok) references(t, state);
+  confidence_.update(last_t_ >= 0.0 ? t - last_t_ : 0.0, {st_.contact[0], st_.contact[1]}, {1.0, 1.0});
+  last_t_ = t;
+  const wbc::WbcOutput& out = state_ok ? wbc_->solve(state.q, state.v, t) : wbc_->refuse("invalid state");
   const int nj = model::RobotModel::kNj;
   if (cmd.tau_ff.size() != nj) cmd.resize(nj);
   st_.wbc_ok = out.ok;
@@ -388,14 +392,14 @@ const wbc::WbcOutput& WbcDemoController::update(double t, const common::RobotSta
       ++st_.fallback_ticks;
     }
   }
-  if (!st_.fallback) {  // pure torque: q_des/dq_des are unused (kp = kd = 0); report the current state
+  if (!st_.fallback && state_ok) {  // pure torque: q_des/dq_des are unused (kp = kd = 0); report the current state
     cmd.q_des = state.q.tail(nj);
     cmd.dq_des.setZero();
   }
   st_.com_ref = com_->c_ref;
-  st_.com = wbc_->state().data->com[0];
+  if (state_ok) st_.com = wbc_->state().data->com[0];
   st_.orientation_error = base_->error.norm();
-  if (swing_side_ >= 0) st_.swing = wbc_->state().data->oMf[robot_.soleFrame(static_cast<model::Side>(swing_side_))].translation();
+  if (state_ok && swing_side_ >= 0) st_.swing = wbc_->state().data->oMf[robot_.soleFrame(static_cast<model::Side>(swing_side_))].translation();
   return out;
 }
 

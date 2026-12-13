@@ -11,6 +11,7 @@
 
 #include <Eigen/Core>
 
+#include <cmath>
 #include <cstdint>
 
 namespace hc::common {
@@ -63,6 +64,14 @@ struct RobotState {
   Source source = Source::Estimated;
   bool valid = false;
 };
+
+// A state a controller may run Pinocchio on: flagged valid, the expected sizes, finite, unit base quaternion
+// (|q_base| within quat_tol). The safety supervisor's checkpoint 2 additionally checks the time stamp; this is
+// the controllers' own guard (defense in depth, review finding 3).
+inline bool stateUsable(const RobotState& s, Eigen::Index nq, Eigen::Index nv, double quat_tol = 1e-6) {
+  return s.valid && s.q.size() == nq && s.v.size() == nv && s.q.allFinite() && s.v.allFinite() &&
+         std::abs(s.q.template segment<4>(3).norm() - 1.0) <= quat_tol;
+}
 
 // Activation of one contact (identity = index into the controller's contact list).
 struct ContactState {

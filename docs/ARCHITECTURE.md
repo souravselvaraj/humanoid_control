@@ -43,14 +43,18 @@ humanoid_planning/                  gait_planner: contact schedule (event-based 
                                     swing trajectories with heading rate, LIP/DCM CoM reference (D-033; MATHEMATICS §14)
 humanoid_mpc/                       centroidal_mpc (O1 full-step RTI runner, rejection/re-seed policy), plan_gate (the one
                                     publication gate), policy (time-indexed policy, allocation-free sampler; §14)
-humanoid_estimation/                kinematic_kf: contact-aided linear KF (encoders, IMU, kinematics; D-034, §12)
-humanoid_safety/                    safety_supervisor: checks, torque clamp/rate, fallback/damping modes (D-035, §13)
+humanoid_estimation/                kinematic_kf: contact-aided linear KF (encoders, IMU, kinematics; time stamps, input
+                                    checks, innovation gate, contact confidence; D-034, D-040, §12)
+humanoid_safety/                    safety_supervisor: checkpoints (observation, state, command), torque clamp/rate,
+                                    fallback/damping modes (D-035, D-040, §13)
 humanoid_wbc/                       whole-body controller: lexicographic_solver (strict / weighted levels, rank-revealing
                                     null spaces; MATHEMATICS §11), whole_body_controller (dynamics, contacts on any frame,
                                     cones, torque limits, viability; independent verification), task.hpp/tasks.hpp (frame
                                     position/orientation, CoM, momentum, posture subset, wrench, torque, acceleration)
 humanoid_controllers/               wbc_demo_controller: WBC demos with independent references (M4); mpc_wbc_controller:
-                                    planner + MPC + WBC, lockstep or realtime (MPC worker thread, triple buffers; D-038)
+                                    planner + MPC + WBC, lockstep or realtime (MPC worker thread, triple buffers; D-038);
+                                    control_loop: THE operational tick (observation check -> estimator -> state check ->
+                                    controller -> supervisor; D-040); contact_confidence (estimator weighting)
 humanoid_mujoco/                    SIMULATION ONLY (links MuJoCo): mujoco_model (load the MJCF with the fetched meshes),
                                     state_map (Pinocchio <-> MuJoCo coordinates by joint name; T(q); armature copy;
                                     MATHEMATICS §10), simulator (lockstep plant: motor law per physics step, delays,
@@ -89,7 +93,8 @@ humanoid_planning                PUBLIC Pinocchio (SE3 only)
 humanoid_mpc                     -> humanoid_interface, humanoid_planning, humanoid_optimization, humanoid_model
 humanoid_estimation              -> humanoid_model, humanoid_common
 humanoid_safety                  -> humanoid_common, Eigen (independent of MPC/WBC by design)
-humanoid_controllers             -> humanoid_wbc, humanoid_mpc, humanoid_planning, humanoid_model, humanoid_common, Threads
+humanoid_controllers             -> humanoid_wbc, humanoid_mpc, humanoid_planning, humanoid_estimation, humanoid_safety, humanoid_model,
+                                    humanoid_common, Threads
 humanoid_common                  INTERFACE Eigen (header-only)
 humanoid_mujoco                  PUBLIC humanoid_common, MuJoCo, Pinocchio, Eigen (HC_WITH_MUJOCO; never linked by control libraries)
 humanoid_warnings                INTERFACE: warning flags for our own targets only

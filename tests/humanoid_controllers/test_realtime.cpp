@@ -54,6 +54,7 @@ TEST(Realtime, MpcWorkerThreadStandsAndWalks) {
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     ctl.update(t, st, cmd);
     sim.setCommand(cmd);
     sim.advance(0.002);
@@ -112,6 +113,7 @@ TEST(Realtime, WorkerStallGivesStalePolicyAndSupervisorHold) {
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));  // the ground-truth state's own time
     const auto& out = ctl.update(t, st, cmd);
     safety::ControllerHealth h;
     h.ok = out.ok;

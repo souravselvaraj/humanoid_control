@@ -17,6 +17,7 @@
 #pragma once
 
 #include "humanoid_common/config.hpp"
+#include "humanoid_controllers/contact_confidence.hpp"
 #include "humanoid_common/triple_buffer.hpp"
 #include "humanoid_common/types.hpp"
 #include "humanoid_model/robot_model.hpp"
@@ -90,6 +91,8 @@ class MpcWbcController {
   const planning::GaitPlanner& planner() const { return planner_; }
   const mpc::CentroidalMpc& mpc() const { return *mpc_; }  // lockstep only (the worker owns it in realtime)
   const mpc::MpcPolicy& activePolicy() const { return active_; }
+  // Per-foot contact confidence for the state estimator (contact set, touchdown ramp, unload window; D-040).
+  const std::array<double, 2>& contactConfidence() const { return confidence_.value; }
 
   bool shadow = false;
   // Diagnostics (D-036): use only part of the policy. references: CoM position/velocity, pelvis orientation and
@@ -107,6 +110,7 @@ class MpcWbcController {
   void applyGaitEvents(const planning::GaitEvents& ev);
   void setPolicyReferences(double t);
   void setSwingReferences(double t);
+  void tickReferences(double t, const common::RobotState& state);
 
   const model::RobotModel& robot_;
   pinocchio::Data fk_;
@@ -170,6 +174,9 @@ class MpcWbcController {
   std::array<int, 2> touch_ticks_{{0, 0}};
   double kp_hold_ = 300.0, kd_hold_ = 5.0;
   MpcWbcStatus st_;
+  ContactConfidence confidence_;
+  std::array<double, 2> unload_fraction_{{1.0, 1.0}};
+  double last_t_ = -1.0;
 };
 
 }  // namespace hc::controllers

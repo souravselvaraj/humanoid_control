@@ -7,6 +7,7 @@
 // plant configuration, a run summary and the real-time factor; --csv writes per-tick telemetry; the replay
 // log (--log) can be rendered with tools/replay.py.
 #include "humanoid_common/config.hpp"
+#include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
@@ -86,8 +87,11 @@ int main(int argc, char** argv) {
   simulator.reset(q0, Eigen::VectorXd::Zero(robot.model().nv));
   if (!log_path.empty()) simulator.openLog(log_path, log_every);
   if (controller != "pd" && controller != "wbc") throw std::runtime_error("unknown controller " + controller + " (pd | wbc)");
-  common::MotorCommand cmd;
+  common::MotorCommand cmd;  // preallocated, persistent across ticks
   cmd.resize(robot.kNj);
+  common::RobotState st;     // the controller's state (estimate or ground truth), persistent across ticks
+  st.q.setZero(robot.model().nq);
+  st.v.setZero(robot.model().nv);
   cmd.q_des = q0.tail(robot.kNj);
   cmd.kp.setConstant(cfg.getDouble("pd.kp"));
   cmd.kd.setConstant(cfg.getDouble("pd.kd"));
@@ -120,6 +124,11 @@ int main(int argc, char** argv) {
   safety::SafetySupervisor supervisor(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max,
                                       safetySettings(wcfg));
   EstimationErrors est_err;
+  std::unique_ptr<controllers::ControlLoop<controllers::WbcDemoController>> loop;
+  if (wbc)
+    loop = std::make_unique<controllers::ControlLoop<controllers::WbcDemoController>>(*wbc, estimator == "kf" ? &kf : nullptr,
+                                                                                    use_safety ? &supervisor : nullptr, robot.model().nq,
+                                                                                    robot.model().nv, robot.kNj);
   {  // initialization from ground truth (allowed: PLAN §6.8)
     const auto g0 = simulator.groundTruth();
     const Eigen::Quaterniond q0b(g0.q(6), g0.q(3), g0.q(4), g0.q(5));
@@ -141,7 +150,6 @@ int main(int argc, char** argv) {
   std::map<std::string, int> other_pairs;  // non-foot plant contacts, contact-ticks per body pair
   std::vector<double> lat;
   RegularizationStats reg_stats;
-  int viability_conflicts = 0;
   double worst_com = 0.0, worst_tau = 0.0, worst_dyn = 0.0;
   for (double t = 0.0; t < duration - 1e-9; t += control_dt) {
     const bool pushing = push[0] >= 0 && t >= push[0] && t < push[0] + push[1];
@@ -149,22 +157,17 @@ int main(int argc, char** argv) {
     if (pushing) w.head<3>() << push[2], push[3], push[4];
     simulator.setExternalWrench("pelvis", w);
     const auto gt = simulator.groundTruth();
+    const common::RobotObservation& obs = simulator.observe();
     if (wbc) {
-      common::RobotState st;
-      if (estimator == "kf") {  // the controller sees only the estimate (sensors + its own contact set)
-        const auto& c = wbc->status().contact;
-        kf.update(simulator.observe(), {c[0], c[1]}, control_dt);
-        st = kf.state();
-        est_err.add(st, gt);
-      } else {
-        st.q = gt.q;
-        st.v = gt.v;
-        st.source = common::RobotState::Source::GroundTruth;
-        st.valid = true;
-      }
+      st.q = gt.q;  // ground truth (used only without the estimator), with its own time
+      st.v = gt.v;
+      st.source = common::RobotState::Source::GroundTruth;
+      st.valid = true;
       st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
-      const auto& out = wbc->update(t, st, cmd);
-      viability_conflicts = out.viability_conflicts;
+      // The operational tick (review finding 3): observation check -> estimator -> state check -> controller ->
+      // supervisor (checkpoint 3 inside). The estimate keeps its own time stamp.
+      const auto& out = loop->tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
+      if (estimator == "kf") est_err.add(loop->state(), gt);
       const auto& ds = wbc->status();
       lat.push_back(out.total_us);
       reg_stats.add(wbc->wbc(), out);
@@ -186,20 +189,6 @@ int main(int argc, char** argv) {
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_status : 0,
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_iterations : 0, out.lex.hard_infeasibility,
                      out.infeasible_group ? out.infeasible_group : "-", out.infeasible_index);
-    }
-    if (wbc && use_safety) {  // last stage before the motors (PLAN §9)
-      const auto& ds = wbc->status();
-      safety::ControllerHealth health;
-      health.ok = ds.wbc_ok && !(inject_fail >= 0.0 && t >= inject_fail);
-      health.double_support = ds.contact[0] && ds.contact[1];
-      health.viability_conflicts = viability_conflicts;
-      common::RobotState sst;
-      if (estimator == "kf") sst = kf.state();
-      else {
-        sst.q = gt.q;
-        sst.v = gt.v;
-      }
-      supervisor.apply(gt.t, simulator.observe(), sst, health, cmd);
     }
     simulator.setCommand(cmd);
     simulator.advance(control_dt);
@@ -234,7 +223,15 @@ int main(int argc, char** argv) {
   const Eigen::Quaterniond qb(g.q(6), g.q(3), g.q(4), g.q(5));
   const double tilt = std::acos(std::min(1.0, (qb.toRotationMatrix() * Eigen::Vector3d::UnitZ()).z()));
   if (estimator == "kf") est_err.print();
-  if (wbc && use_safety) printSafety(supervisor);
+  if (wbc && use_safety) {
+    printSafety(supervisor);
+    std::printf("checkpoints: %ld ticks without a controller (invalid observation or state)", loop->skippedTicks());
+    if (estimator == "kf")
+      std::printf(" | KF: accepted %ld, rejected %ld (last: %s), decomposition failures %ld, gated feet %ld + %ld, max NIS %.1f, valid %d",
+                  kf.status().accepted, kf.status().rejected_count, kf.status().rejected[0] ? kf.status().rejected : "-",
+                  kf.status().decomposition_failures, kf.status().gated[0], kf.status().gated[1], kf.status().max_nis, kf.status().valid);
+    std::printf("\n");
+  }
   std::printf("t %.3f s | base (%.4f, %.4f, %.4f) m, tilt %.4f rad | foot normal forces %.1f + %.1f N (m g %.1f N) | %s\n", g.t,
               g.q(0), g.q(1), g.q(2), tilt, g.foot_wrench[0](2), g.foot_wrench[1](2), robot.mass() * 9.81, fell ? "FELL" : "standing");
   std::printf("wall %.3f s, real-time factor %.1fx (%lld physics steps)\n", wall, g.t / wall, static_cast<long long>(simulator.steps()));

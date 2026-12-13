@@ -335,6 +335,17 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   return out;
 }
 
+const WbcOutput& WholeBodyController::refuse(const char* reason) {
+  out_.ok = out_.degraded = false;
+  out_.reason = reason;
+  out_.viability_conflicts = 0;
+  out_.viability_conflict_joint = -1;
+  out_.infeasible_group = nullptr;
+  out_.infeasible_index = -1;
+  out_.setup_us = out_.solve_us = out_.total_us = 0.0;
+  return out_;
+}
+
 // Independent verification in physical units (not the solver's report).
 void WholeBodyController::verify(WbcOutput& out) {
   const auto& m = robot_.model();

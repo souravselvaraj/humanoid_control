@@ -6,6 +6,7 @@
 //                   [--duration S]
 //                   [--push T0 DURATION FX FY FZ] [--csv FILE] [--log FILE] [--log-every N] [--set key=value ...]
 #include "humanoid_common/config.hpp"
+#include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
@@ -52,6 +53,7 @@ int main(int argc, char** argv) {
   bool shadow = false, use_safety = true, print_footholds = false, realtime = false;
   int steps_prev = 0;
   double inject_nan = -1.0;   // fault injection: a NaN joint velocity in the sensor stream from this time [s]
+  double inject_nan_for = 1e9;  // ... for this long [s] (default: permanently)
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
@@ -72,6 +74,7 @@ int main(int argc, char** argv) {
     else if (a == "--estimator") estimator = next();
     else if (a == "--no-safety") use_safety = false;
     else if (a == "--inject-nan") inject_nan = std::stod(next());
+    else if (a == "--inject-nan-for") inject_nan_for = std::stod(next());
     else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
     else if (a == "--print-footholds") print_footholds = true;
     else if (a == "--realtime") realtime = true;
@@ -133,12 +136,18 @@ int main(int argc, char** argv) {
   common::RobotState st;
   st.source = common::RobotState::Source::GroundTruth;
   st.valid = true;
+  // Preallocated per-tick buffers (review finding 8: no allocation in the control loop).
+  common::RobotObservation obs = simulator.observe();
+  common::MotorCommand cmd;
+  cmd.resize(robot.kNj);
+
   if (estimator != "none" && estimator != "kf") throw std::runtime_error("unknown estimator " + estimator + " (none | kf)");
   estimation::KinematicKf kf(robot, kfSettings(ccfg));
   safety::SafetySupervisor supervisor(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max,
                                       safetySettings(ccfg));
-  long stale_prev = 0;
   EstimationErrors est_err;
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, estimator == "kf" ? &kf : nullptr, use_safety ? &supervisor : nullptr,
+                                                              robot.model().nq, robot.model().nv, robot.kNj);
   {
     const auto g0 = simulator.groundTruth();
     st.q = g0.q;
@@ -200,20 +209,15 @@ int main(int argc, char** argv) {
     if (push[0] >= 0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
     simulator.setExternalWrench("pelvis", w);
     const auto gt = simulator.groundTruth();
-    common::RobotObservation obs = simulator.observe();
-    if (inject_nan >= 0.0 && t >= inject_nan) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();
-    if (estimator == "kf") {  // the controller sees only the estimate (sensors + its own contact set)
-      kf.update(obs, ctl.status().contact, dt);
-      st = kf.state();
-      est_err.add(st, gt);
-    } else {
-      st.q = gt.q;
-      st.v = gt.v;
-    }
+    obs = simulator.observe();
+    if (inject_nan >= 0.0 && t >= inject_nan && t < inject_nan + inject_nan_for) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();
+    st.q = gt.q;  // ground truth (used only without the estimator), with its own time
+    st.v = gt.v;
     st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
-    common::MotorCommand cmd;
-    cmd.resize(robot.kNj);
-    const auto& out = ctl.update(t, st, cmd);
+    // The operational tick (review finding 3): observation check -> estimator -> state check -> controller ->
+    // supervisor. The estimate keeps its own time stamp (never the simulator's clock).
+    const auto& out = loop.tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
+    if (estimator == "kf") est_err.add(loop.state(), gt);
     const auto& s = ctl.status();
     wbc_us.add(out.total_us);
     reg_stats.add(ctl.wbc(), out);
@@ -260,15 +264,6 @@ int main(int argc, char** argv) {
                    s.sample.wrench[0](2) > 1.0 ? s.sample.wrench[0](3) / s.sample.wrench[0](2) : 0.0,
                    s.sample.wrench[1](2) > 1.0 ? -s.sample.wrench[1](4) / s.sample.wrench[1](2) : 0.0,
                    s.sample.wrench[1](2) > 1.0 ? s.sample.wrench[1](3) / s.sample.wrench[1](2) : 0.0);
-    if (use_safety) {  // last stage before the motors (PLAN §9)
-      safety::ControllerHealth health;
-      health.ok = out.ok && !(inject_fail >= 0.0 && t >= inject_fail);
-      health.policy_stale = s.stale_ticks > stale_prev;
-      health.double_support = s.contact[0] && s.contact[1];
-      health.viability_conflicts = out.viability_conflicts;
-      stale_prev = s.stale_ticks;
-      supervisor.apply(gt.t, obs, st, health, cmd);
-    }
     simulator.setCommand(cmd);
     simulator.advance(dt);
     if (realtime) {
@@ -305,7 +300,15 @@ int main(int argc, char** argv) {
                 tick_us.pct(0.5), tick_us.pct(0.99), tick_us.max(), wake_late_us.pct(0.5), wake_late_us.pct(0.99), wake_late_us.max(),
                 overruns, n_ticks, arrival_ms.pct(0.5), arrival_ms.pct(0.99), arrival_ms.max(), s.deadline_misses, s.inputs_dropped);
   if (estimator == "kf") est_err.print();
-  if (use_safety) printSafety(supervisor);
+  if (use_safety) {
+    printSafety(supervisor);
+    std::printf("checkpoints: %ld ticks without a controller (invalid observation or state)", loop.skippedTicks());
+    if (estimator == "kf")
+      std::printf(" | KF: accepted %ld, rejected %ld (last: %s), decomposition failures %ld, gated feet %ld + %ld, max NIS %.1f, valid %d",
+                  kf.status().accepted, kf.status().rejected_count, kf.status().rejected[0] ? kf.status().rejected : "-",
+                  kf.status().decomposition_failures, kf.status().gated[0], kf.status().gated[1], kf.status().max_nis, kf.status().valid);
+    std::printf("\n");
+  }
   else std::printf("safety: DISABLED (--no-safety)\n");
   std::printf("wbc: failures %ld, fallback ticks %ld | latency median %.0f us, P99 %.0f, max %.0f | max |tau|/effort %.2f | max feed-forward torque rate %.0f N m/s\n",
               s.wbc_failures, s.fallback_ticks, wbc_us.pct(0.5), wbc_us.pct(0.99), wbc_us.max(), worst_tau, max_tau_rate);

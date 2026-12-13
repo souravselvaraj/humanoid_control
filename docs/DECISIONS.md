@@ -960,3 +960,41 @@ An independent review of commit 94a2b95 raised ten findings. This entry covers t
 - **Viability conflicts.** Outside the viable set, the velocity and capability bounds stay hard, but acceleration toward the violated limit is forbidden; any braking acceleration is allowed (justification: MATHEMATICS §11). Before, the whole velocity interval was kept, so the joint could accelerate toward the limit. An empty velocity interval (|v| > v_max + a_max Δ) brakes at full capability.
   - Test: a knee 1 mrad from its limit, moving toward it at 2 rad/s, with a 50 rad/s² capability and a posture task pulling it further, gets a ∈ [−50, 0] (−16 and −19 rad/s²), is certified, and is reported.
 - **Reported to the safety supervisor.** `ControllerHealth::viability_conflicts` makes the tick Degraded; more than `max_viability_conflict` = 25 consecutive ticks (the 0.05 s viability horizon) is a hold-type fault (`kViabilityConflict`; test).
+
+## D-040 Review of 94a2b95, findings 3 and 6: validation order and estimator robustness (2026-12-13)
+**Finding 3: validation before estimation and control.**
+- **Reproduced** on the 94a2b95 binary (`g1_mpc_sim --gait walk --vx 0.1 --estimator kf --inject-nan 3.0`). The NaN joint velocity went into the KF, whose state became permanently NaN (velocity RMS `nan`), then into the MPC (32 rejected solves) and the WBC (316 failures) before the supervisor saw it and latched Damping.
+- **Fixed: three checkpoints per tick** (MATHEMATICS §13). `SafetySupervisor::checkObservation` runs before the estimator; `checkState` runs before Pinocchio, the planner, the MPC and the WBC; `apply()` repeats both and checks the command.
+  - Added checks: sizes, the `valid` flag, time stamps (age, future, out of order), unit quaternions (IMU 1e-3, base 1e-6), and PD gains in [0, kp_max] × [0, kd_max]. These are software sanity bounds of 500 N·m/rad and 20 N·m·s/rad, **not hardware values**.
+  - The order is implemented once, in `controllers::ControlLoop`, which both simulation apps and the tests use.
+  - The controllers (`common::stateUsable`) and the MPC refuse an unusable state themselves (defense in depth). Without a supervisor, the controller's refusal is a bounded failure.
+- **Reaction unchanged (D-035):** an invalid observation or state is an emergency (Damping, latched).
+  - *Alternative not taken:* treating a single invalid packet like a missing one, holding the last command until the 10 ms watchdog. That is more tolerant of glitches on hardware, but it is a change to the safety policy and is left to the owner.
+- **Tests:**
+  - supervisor checkpoints (sizes, NaN, quaternions, stale, future and out-of-order stamps, invalid flag, state age, invalid gains and command sizes);
+  - closed loop through `ControlLoop`: a NaN observation reaches neither the KF (accepted and rejected counts unchanged) nor the controller, and gives Damping;
+  - an observation gap invalidates the estimate, so no controller runs;
+  - the MPC + WBC controller refuses a NaN state and recovers on the next tick.
+
+**Finding 6: estimator.**
+- **Verified:**
+  - the apps overwrote the estimate's time stamp with ground-truth time (`st.t_ns = gt.t`);
+  - dt was the caller's fixed 2 ms;
+  - no decomposition check, no finiteness check (one NaN poisoned x and P permanently), no gating, and `valid` always true;
+  - contact as 0/1.
+- **Fixed (MATHEMATICS §12 "Robustness"):**
+  - dt from the observations' stamps; the state's stamp is its last accepted observation's;
+  - invalid, repeated or out-of-order observations are refused, and a gap over 20 ms makes the estimate invalid until reset;
+  - every Cholesky factorization is checked;
+  - rollback on a non-finite result;
+  - a per-foot χ²₇(0.999) innovation gate, without latching;
+  - contact confidence from the controller: touchdown ramp of 20 ms, unload window, measurement noise scaled by 1/c;
+  - `valid` = initialized, finite, no gap, base-velocity std ≤ 0.5 m/s.
+- **Kept:** the linear KF. No experiment here justifies a more complex estimator (PLAN §6.8: the InEKF stays deferred).
+- **Tests:**
+  - a NaN, repeated or out-of-order observation is refused and the next one is used, with nothing poisoned;
+  - 4 ms intervals from the time stamps;
+  - a gap invalidates the estimate;
+  - a +0.3 rad knee encoder fault on a stance foot: with the gate, 25 ticks are gated and the base error is 0.7 mm; without it, 5.7 mm;
+  - an indefinite covariance skips the update;
+  - low confidence drops a foot.

@@ -9,6 +9,7 @@
 
 #include "humanoid_common/config.hpp"
 #include "humanoid_common/types.hpp"
+#include "humanoid_controllers/contact_confidence.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_wbc/tasks.hpp"
 #include "humanoid_wbc/whole_body_controller.hpp"
@@ -48,6 +49,8 @@ class WbcDemoController {
   const wbc::WbcOutput& update(double t, const common::RobotState& state, common::MotorCommand& cmd);
   const DemoStatus& status() const { return st_; }
   wbc::WholeBodyController& wbc() { return *wbc_; }
+  // Per-foot contact confidence for the state estimator (contact set and touchdown ramp; D-040).
+  const std::array<double, 2>& contactConfidence() const { return confidence_.value; }
 
   int max_reuse = 5;          // ticks (10 ms at 500 Hz)
   bool own_fallback = true;   // see MpcWbcController::own_fallback (off with a safety supervisor)
@@ -78,6 +81,8 @@ class WbcDemoController {
   std::vector<int> arm_joints_;
   Eigen::VectorXd last_tau_;
   bool have_last_ = false;
+  ContactConfidence confidence_;
+  double last_t_ = -1.0;
   DemoStatus st_;
   // Single-leg / stepping state machine.
   int swing_side_ = -1;

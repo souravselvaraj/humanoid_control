@@ -1068,3 +1068,19 @@ Lockstep runs are deterministic, so a change that is meant to be outcome-neutral
 - **Regression:**
   - WBC demo matrix (both modes, 14 runs): identical to the baseline, latency excluded.
   - Walk matrix (11 runs): identical to the baseline. No viability conflict occurs in any of them, so the braking rule is exercised only by its unit test.
+
+### Findings 3 and 6: validation order and estimator robustness (D-040)
+- **Reproduction on 94a2b95:** `g1_mpc_sim --gait walk --vx 0.1 --estimator kf --inject-nan 3.0`.
+  - The KF state became NaN (velocity RMS `nan`).
+  - The MPC ran on it (32 rejected solves) and the WBC ran on it (316 failures).
+  - Damping was latched only afterwards.
+- **Fixed:** the tick order (`ControlLoop`). The tests show a NaN observation reaches neither the estimator nor the controller, and an observation gap invalidates the estimate before any controller runs.
+- **Estimator tests:**
+  - With a +0.3 rad knee encoder fault on a stance foot for 50 ms, the base position error is 0.7 mm with the χ² gate (25 ticks gated) and 5.7 mm without it.
+  - Every-other observation (4 ms intervals taken from the time stamps): estimate within 3 mm.
+- **Regression** (`bench_results/after_f36`, the commit's code):
+  - **WBC demo matrix, ground truth (14 runs):** identical to the baseline.
+  - **Walk matrix, ground truth (runs 1–10):** identical to the baseline.
+  - **Walk on the KF (run 11 of the walk matrix):** same outcome; 1.782 m vs 1.783 m, CoM error 2.0 vs 2.2 mm. It is expected to differ, because contact confidence and gating changed the estimator.
+  - **Walk matrix on the KF (10 runs):** all stand, 0 WBC failures, drift ≤ 4.4 mm (as `m5_mpc_walking_kf.txt`).
+  - **WBC demo matrix on the KF (14 runs):** 0 failures, no fall, drift ≤ 3.5 mm. Weighted runs are unchanged. The hierarchical runs moved slightly: single-leg CoM error 6.3 mm (was 1.3 mm), stepping pelvis error 0.34 rad (was 0.30 rad). That demo is the marginal one (D-039).

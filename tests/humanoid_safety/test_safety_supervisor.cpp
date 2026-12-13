@@ -37,10 +37,12 @@ struct Rig {
     st.q.setZero(7 + kNj);
     st.q(6) = 1.0;  // identity quaternion (x, y, z, w)
     st.v.setZero(6 + kNj);
+    st.valid = true;
     cmd.resize(kNj);
   }
   void tick() {
     obs.t_ns = static_cast<int64_t>(std::llround(t * 1e9));
+    st.t_ns = obs.t_ns;
     cmd.tau_ff.setConstant(5.0);
     cmd.kp.setZero();
     cmd.kd.setZero();
@@ -85,7 +87,8 @@ TEST(SafetySupervisor, StaleObservationTiltAndInvalidStateGoToDamping) {
   {
     Rig r;
     r.tick();
-    r.obs.t_ns -= static_cast<int64_t>(0.02e9);  // watchdog: 20 ms old
+    r.obs.t_ns = static_cast<int64_t>(std::llround((r.t - 0.02) * 1e9));  // watchdog: 20 ms old
+    r.st.t_ns = static_cast<int64_t>(std::llround(r.t * 1e9));
     r.sup.apply(r.t, r.obs, r.st, r.health, r.cmd);
     r.expectDamping();
     EXPECT_TRUE(r.sup.status().faults & safety::kSensorStale);
@@ -152,6 +155,85 @@ TEST(SafetySupervisor, ControllerFailureStreakAndStalePolicyEscalateAfterTheirLi
   EXPECT_EQ(s.sup.status().mode, Mode::Fallback);
 }
 
+TEST(SafetySupervisor, ObservationCheckpointRejectsSizesNonFiniteQuaternionAndTimeStamps) {
+  // Review finding 3: checkpoint 1 runs before the estimator.
+  Rig r;
+  r.tick();
+  const double now = r.t;
+  auto check = [&](const common::RobotObservation& o) { return r.sup.checkObservation(now, o); };
+  common::RobotObservation o = r.obs;
+  o.t_ns = static_cast<int64_t>(std::llround(now * 1e9));
+  EXPECT_EQ(check(o), 0u);
+  common::RobotObservation bad = o;
+  bad.joints.q.resize(kNj + 1);
+  EXPECT_EQ(check(bad), static_cast<std::uint32_t>(safety::kSensorInvalid));
+  bad = o;
+  bad.joints.dq(0) = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_EQ(check(bad), static_cast<std::uint32_t>(safety::kSensorInvalid));
+  bad = o;
+  bad.imu.quat_wxyz << 1.0, 0.1, 0.0, 0.0;  // |q| = 1.005
+  EXPECT_EQ(check(bad), static_cast<std::uint32_t>(safety::kSensorInvalid));
+  bad = o;
+  bad.t_ns -= static_cast<int64_t>(0.02e9);  // 20 ms old: watchdog
+  EXPECT_EQ(check(bad), static_cast<std::uint32_t>(safety::kSensorStale));
+  bad = o;
+  bad.t_ns += static_cast<int64_t>(0.01e9);  // from the future
+  EXPECT_EQ(check(bad), static_cast<std::uint32_t>(safety::kSensorStale));
+  bad = o;
+  bad.t_ns = r.obs.t_ns - 1000;  // older than the previous tick's observation (out of order), within the age
+  EXPECT_EQ(check(bad), static_cast<std::uint32_t>(safety::kSensorStale));
+}
+
+TEST(SafetySupervisor, StateCheckpointRejectsInvalidFlagSizesNonFiniteQuaternionAndAge) {
+  // Review finding 3: checkpoint 2 runs before Pinocchio, the MPC and the WBC.
+  Rig r;
+  const double now = 2.0;
+  common::RobotState s = r.st;
+  s.t_ns = static_cast<int64_t>(std::llround(now * 1e9));
+  EXPECT_EQ(r.sup.checkState(now, s), 0u);
+  common::RobotState bad = s;
+  bad.valid = false;
+  EXPECT_EQ(r.sup.checkState(now, bad), static_cast<std::uint32_t>(safety::kStateInvalid));
+  bad = s;
+  bad.v.resize(5 + kNj);
+  EXPECT_EQ(r.sup.checkState(now, bad), static_cast<std::uint32_t>(safety::kStateInvalid));
+  bad = s;
+  bad.q(8) = std::numeric_limits<double>::infinity();
+  EXPECT_EQ(r.sup.checkState(now, bad), static_cast<std::uint32_t>(safety::kStateInvalid));
+  bad = s;
+  bad.q(6) = 1.0 + 1e-4;  // base quaternion not unit
+  EXPECT_EQ(r.sup.checkState(now, bad), static_cast<std::uint32_t>(safety::kStateInvalid));
+  bad = s;
+  bad.t_ns -= static_cast<int64_t>(0.02e9);  // estimate 20 ms old (e.g. the estimator stopped accepting observations)
+  EXPECT_EQ(r.sup.checkState(now, bad), static_cast<std::uint32_t>(safety::kStateInvalid));
+  // In apply(): an invalid state is an emergency, as before.
+  r.st.valid = false;
+  r.tick();
+  r.expectDamping();
+  EXPECT_TRUE(r.sup.status().latched & safety::kStateInvalid);
+}
+
+TEST(SafetySupervisor, CommandWithInvalidGainsOrSizesIsReplaced) {
+  for (int k = 0; k < 4; ++k) {
+    Rig r;
+    r.tick();
+    r.obs.t_ns = static_cast<int64_t>(std::llround(r.t * 1e9));
+    r.st.t_ns = r.obs.t_ns;
+    r.cmd.tau_ff.setConstant(5.0);
+    r.cmd.kp.setZero();
+    r.cmd.kd.setZero();
+    if (k == 0) r.cmd.kp(1) = -1.0;
+    if (k == 1) r.cmd.kd(0) = std::numeric_limits<double>::quiet_NaN();
+    if (k == 2) r.cmd.kp(2) = r.sup.settings().kp_max + 1.0;
+    if (k == 3) r.cmd.kd.resize(kNj - 1);
+    r.sup.apply(r.t, r.obs, r.st, r.health, r.cmd);
+    EXPECT_TRUE(r.sup.status().faults & safety::kCommandInvalid) << k;
+    EXPECT_EQ(r.sup.status().mode, Mode::Fallback) << k;  // double support: joint hold
+    EXPECT_DOUBLE_EQ(r.cmd.kp(1), r.sup.settings().kp_hold);
+    EXPECT_EQ(r.cmd.kd.size(), kNj);
+  }
+}
+
 TEST(SafetySupervisor, PersistentWbcViabilityConflictEscalatesTransientOneDegrades) {
   // Review finding 7: the WBC brakes a joint outside its viable set and reports it. A conflict that the braking
   // resolves within the viability horizon (25 ticks) only degrades; a persistent one is a hold-type fault.
@@ -175,6 +257,7 @@ TEST(SafetySupervisor, TotalTorqueAndTorqueRateAreLimited) {
   r.tick();
   // Total motor torque: tau_ff + kp (q_des - q) beyond the effort limit -> tau_ff adjusted, degraded.
   r.obs.t_ns = static_cast<int64_t>(std::llround(r.t * 1e9));
+  r.st.t_ns = r.obs.t_ns;
   r.cmd.tau_ff.setConstant(5.0 + 2.0);  // within the rate limit (2000 N m/s * 2 ms = 4 N m per tick)
   r.cmd.kp.setConstant(100.0);
   r.cmd.q_des = r.obs.joints.q.array() + 0.5;  // PD part 50 N m
@@ -186,6 +269,7 @@ TEST(SafetySupervisor, TotalTorqueAndTorqueRateAreLimited) {
   Rig s;
   s.tick();
   s.obs.t_ns = static_cast<int64_t>(std::llround(s.t * 1e9));
+  s.st.t_ns = s.obs.t_ns;
   s.cmd.tau_ff.setConstant(45.0);
   s.cmd.kp.setZero();
   s.cmd.kd.setZero();

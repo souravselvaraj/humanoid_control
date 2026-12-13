@@ -1,7 +1,11 @@
-// Safety supervisor (PLAN §9; MATHEMATICS §13). The last stage before the motors: it checks the sensors,
-// the state, the controller's health and the motor command itself, and passes, clamps or replaces the
-// command. Independent of the MPC, the WBC solver and the GPU: it sees only common types and the robot's
-// limits. Real-time safe (no allocation, no I/O) after construction.
+// Safety supervisor (PLAN §9; MATHEMATICS §13). Three checkpoints per tick (review finding 3, D-040):
+//   1. checkObservation(): before the estimator. An invalid observation is never passed to the estimator.
+//   2. checkState(): before Pinocchio, the MPC and the WBC. An invalid state is never passed to a controller.
+//   3. apply(): the last stage before the motors. It repeats 1 and 2 (the decision is the supervisor's, not
+//      the caller's), checks the controller's health and the motor command itself, and passes, clamps or
+//      replaces the command.
+// Independent of the MPC, the WBC solver and the GPU: it sees only common types and the robot's limits.
+// Real-time safe (no allocation, no I/O) after construction.
 //
 // Modes (monotone within an episode; leaving Fallback/Damping needs an explicit reset()):
 //   Nominal   command passed through after the total-torque clamp and the torque-rate limit
@@ -29,9 +33,11 @@ const char* toString(Mode m);
 
 // Bit flags of the checks that failed (latest tick).
 enum Fault : std::uint32_t {
-  kSensorInvalid = 1u << 0,      // NaN/Inf in an observation, IMU quaternion not unit
-  kSensorStale = 1u << 1,        // observation older than max_observation_age (watchdog)
-  kStateInvalid = 1u << 2,       // NaN/Inf in the controller's state input
+  kSensorInvalid = 1u << 0,      // wrong joint-array sizes, NaN/Inf, IMU quaternion not unit
+  kSensorStale = 1u << 1,        // observation older than max_observation_age (watchdog), from the future, or older
+                                 // than the previous tick's (out of order)
+  kStateInvalid = 1u << 2,       // the controller's state: not valid, wrong sizes, NaN/Inf, base quaternion not unit,
+                                 // older than max_state_age or from the future
   kBaseTilt = 1u << 3,           // base tilt beyond max_tilt
   kJointPosition = 1u << 4,      // a joint beyond its position limit by more than position_margin
   kJointVelocity = 1u << 5,      // a joint beyond its velocity limit
@@ -39,7 +45,7 @@ enum Fault : std::uint32_t {
   kTorqueRate = 1u << 7,         // the feed-forward torque rate was limited
   kControllerFailure = 1u << 8,  // the controller reported consecutive failures beyond max_controller_failures
   kPolicyStale = 1u << 9,        // the controller reported a stale policy
-  kCommandInvalid = 1u << 10,    // NaN/Inf in the motor command
+  kCommandInvalid = 1u << 10,    // wrong sizes, NaN/Inf, or PD gains outside [0, kp_max] x [0, kd_max] in the motor command
   kViabilityConflict = 1u << 11, // the WBC reported joints outside their viable set for longer than max_viability_conflict
 };
 
@@ -49,6 +55,11 @@ struct SafetySettings {
   double position_margin = 0.05;         // beyond the URDF position limit [rad] -> Fallback/Damping
   double velocity_factor = 1.2;          // |dq| > factor * v_max -> Fallback/Damping
   double max_observation_age = 0.01;     // [s] watchdog -> Damping
+  double max_state_age = 0.01;           // [s] state time stamp (the estimator: its last accepted observation) -> Damping
+  double imu_quat_tol = 1e-3;            // | |q_imu| - 1 | (the sensor's own normalization)
+  double state_quat_tol = 1e-6;          // | |q_base| - 1 | (Pinocchio needs a unit quaternion)
+  double kp_max = 500.0, kd_max = 20.0;  // motor-command gain bounds [N m/rad, N m s/rad]. Software sanity bounds, NOT
+                                         // hardware values: above every gain this code commands (hold 300 / 5)
   int max_controller_failures = 5;       // consecutive controller failures (10 ms; the controllers' torque-reuse
                                          // bound) -> Fallback/Damping
   int max_stale_policy = 50;             // consecutive stale-policy ticks (100 ms) -> Fallback/Damping
@@ -84,8 +95,14 @@ class SafetySupervisor {
   // effort, q_min, q_max, v_max: per actuated joint (model order).
   SafetySupervisor(const Eigen::VectorXd& effort, const Eigen::VectorXd& q_min, const Eigen::VectorXd& q_max,
                    const Eigen::VectorXd& v_max, SafetySettings settings = {});
-  // Check this tick and make cmd safe in place. obs: the sensors as received; state: what the controller
-  // used (q, v in Pinocchio conventions); now: the supervisor's clock [s].
+  // Checkpoint 1: the observation as received (sizes, finite values, IMU quaternion, time stamp). 0 = valid.
+  std::uint32_t checkObservation(double now, const common::RobotObservation& obs) const;
+  // Checkpoint 2: the state a controller would use (valid flag, sizes, finite values, unit base quaternion,
+  // time stamp). 0 = valid.
+  std::uint32_t checkState(double now, const common::RobotState& state) const;
+  // Checkpoint 3: check this tick and make cmd safe in place. obs: the sensors as received; state: what the
+  // controller used (q, v in Pinocchio conventions); now: the supervisor's clock [s]. If checkpoint 1 or 2
+  // failed, the caller must not have run the estimator / controller on them; cmd is replaced (Damping).
   void apply(double now, const common::RobotObservation& obs, const common::RobotState& state, const ControllerHealth& health,
              common::MotorCommand& cmd);
   void reset();  // back to Nominal (operator action)
@@ -99,6 +116,8 @@ class SafetySupervisor {
   SafetyStatus st_;
   Eigen::VectorXd q_hold_, last_tau_ff_;
   bool have_last_ = false;
+  std::int64_t last_obs_t_ns_ = 0;  // previous tick's observation time stamp (out-of-order detection)
+  bool have_obs_ = false;
 };
 
 }  // namespace hc::safety

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <limits>
 
 namespace hc::mpc {
@@ -104,8 +105,20 @@ void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
   }
 }
 
+namespace {
+bool finiteState(const Eigen::VectorXd& q, const Eigen::VectorXd& v, Eigen::Index nq, Eigen::Index nv) {
+  return q.size() == nq && v.size() == nv && q.allFinite() && v.allFinite() && std::abs(q.segment<4>(3).norm() - 1.0) <= 1e-6;
+}
+}  // namespace
+
 MpcTickInfo CentroidalMpc::initialize(double t, const Eigen::VectorXd& q, const Eigen::VectorXd& v, const planning::GaitPlanner& plan,
                                       MpcPolicy& out) {
+  if (!finiteState(q, v, robot_.model().nq, robot_.model().nv)) {  // never evaluated (Pinocchio) on an invalid state
+    MpcTickInfo info;
+    info.reason = "invalid state";
+    reseed_ = true;
+    return info;
+  }
   measuredState(q, v, x_);
   configure(t, plan);
   for (int k = 0; k <= s_.ocp.N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
@@ -115,6 +128,12 @@ MpcTickInfo CentroidalMpc::initialize(double t, const Eigen::VectorXd& q, const 
 
 MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eigen::VectorXd& v, const planning::GaitPlanner& plan,
                                   MpcPolicy& out) {
+  if (!finiteState(q, v, robot_.model().nq, robot_.model().nv)) {
+    MpcTickInfo info;
+    info.reason = "invalid state";
+    reseed_ = true;  // the next valid tick starts from its own measurement
+    return info;
+  }
   measuredState(q, v, x_);
   configure(t, plan);
   const bool reseeded = reseed_;

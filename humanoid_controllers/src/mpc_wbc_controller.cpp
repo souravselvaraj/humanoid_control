@@ -339,6 +339,7 @@ void MpcWbcController::setSwingReferences(double t) {
     const auto ii = static_cast<std::size_t>(i);
     const bool c = wbc_->contactActive(i);
     const bool unloading = c && ps.time_to_liftoff[ii] < unload_time_;
+    unload_fraction_[ii] = unloading ? std::max(0.0, ps.time_to_liftoff[ii]) / unload_time_ : 1.0;
     unload_[ii]->active = unloading;
     unload_[ii]->lambda_ref.setZero();
     wrench_[ii]->active = c && !unloading && st_.policy_ok && !shadow && use_policy_feedforward;
@@ -391,6 +392,49 @@ void MpcWbcController::setPolicyReferences(double t) {
 
 const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotState& state, common::MotorCommand& cmd) {
   st_.mpc_ticked = false;
+  // Guard (review finding 3): an invalid state never reaches Pinocchio, the planner, the MPC or the WBC. The
+  // tick is a controller failure (bounded torque reuse; the safety supervisor decides beyond that).
+  const bool state_ok = common::stateUsable(state, robot_.model().nq, robot_.model().nv);
+  if (state_ok) tickReferences(t, state);
+  const wbc::WbcOutput& out = state_ok ? wbc_->solve(state.q, state.v, t) : wbc_->refuse("invalid state");
+  const int nj = model::RobotModel::kNj;
+  if (cmd.tau_ff.size() != nj) cmd.resize(nj);
+  st_.wbc_ok = out.ok;
+  st_.fallback = false;
+  if (out.ok) {
+    cmd.tau_ff = out.tau;
+    cmd.kp.setZero();
+    cmd.kd.setZero();
+    last_tau_ = out.tau;
+    have_last_ = true;
+    st_.reused = 0;
+  } else {
+    ++st_.wbc_failures;
+    if (have_last_ && (st_.reused < max_reuse || !own_fallback)) {  // reuse of the last valid torque (bounded if own fallback)
+      cmd.tau_ff = last_tau_;
+      ++st_.reused;
+    } else {  // joint PD hold of the initial posture
+      cmd.tau_ff.setZero();
+      cmd.q_des = q0_;
+      cmd.dq_des.setZero();
+      cmd.kp.setConstant(kp_hold_);
+      cmd.kd.setConstant(kd_hold_);
+      st_.fallback = true;
+      ++st_.fallback_ticks;
+    }
+  }
+  if (!st_.fallback && state_ok) {  // (pure torque: q_des is informational while kp = 0)
+    cmd.q_des = state.q.tail(nj);
+    cmd.dq_des.setZero();
+  }
+  st_.com_ref = com_->c_ref;
+  if (state_ok) st_.com = wbc_->state().data->com[0];
+  st_.orientation_error = base_->error.norm();
+  return out;
+}
+
+// Everything before the WBC solve of one tick (settling, MPC start and schedule, gait events, references).
+void MpcWbcController::tickReferences(double t, const common::RobotState& state) {
   // Settle: re-anchor the stance feet on their settled, loaded poses (D-030).
   if (!anchors_settled_ && t >= settle_time) {
     pinocchio::framesForwardKinematics(robot_.model(), fk_, state.q);
@@ -463,42 +507,8 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
     setPolicyReferences(t);
     setSwingReferences(t);
   }
-
-  const wbc::WbcOutput& out = wbc_->solve(state.q, state.v, t);
-  const int nj = model::RobotModel::kNj;
-  if (cmd.tau_ff.size() != nj) cmd.resize(nj);
-  st_.wbc_ok = out.ok;
-  st_.fallback = false;
-  if (out.ok) {
-    cmd.tau_ff = out.tau;
-    cmd.kp.setZero();
-    cmd.kd.setZero();
-    last_tau_ = out.tau;
-    have_last_ = true;
-    st_.reused = 0;
-  } else {
-    ++st_.wbc_failures;
-    if (have_last_ && (st_.reused < max_reuse || !own_fallback)) {  // reuse of the last valid torque (bounded if own fallback)
-      cmd.tau_ff = last_tau_;
-      ++st_.reused;
-    } else {  // joint PD hold of the initial posture
-      cmd.tau_ff.setZero();
-      cmd.q_des = q0_;
-      cmd.dq_des.setZero();
-      cmd.kp.setConstant(kp_hold_);
-      cmd.kd.setConstant(kd_hold_);
-      st_.fallback = true;
-      ++st_.fallback_ticks;
-    }
-  }
-  if (!st_.fallback) {
-    cmd.q_des = state.q.tail(nj);
-    cmd.dq_des.setZero();
-  }
-  st_.com_ref = com_->c_ref;
-  st_.com = wbc_->state().data->com[0];
-  st_.orientation_error = base_->error.norm();
-  return out;
+  confidence_.update(last_t_ >= 0.0 ? t - last_t_ : 0.0, {wbc_->contactActive(0), wbc_->contactActive(1)}, unload_fraction_);
+  last_t_ = t;
 }
 
 }  // namespace hc::controllers

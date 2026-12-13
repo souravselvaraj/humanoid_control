@@ -1,0 +1,90 @@
+// One tick of the operational control path (review findings 3 and 8, D-040), the single implementation used by
+// the simulation apps and the tests:
+//   1. checkpoint 1: the observation is validated (SafetySupervisor::checkObservation) BEFORE the estimator;
+//   2. the estimator (contact-aided KF; its own input checks too), or a ground-truth state (simulation only);
+//   3. checkpoint 2: the state is validated (SafetySupervisor::checkState) BEFORE Pinocchio, the planner, the
+//      MPC or the WBC run on it. A tick failing 1 or 2 runs no controller;
+//   4. the controller (it also guards its own input: common::stateUsable);
+//   5. checkpoint 3: SafetySupervisor::apply repeats 1 and 2, checks the controller's health and the motor
+//      command (sizes, finite values, PD gains), and passes, clamps or replaces the command.
+// Without a supervisor (diagnostics only: --no-safety) steps 1, 3 and 5 are skipped.
+// Real-time safe after the first ticks (no allocation; persistent buffers), like its parts.
+#pragma once
+
+#include "humanoid_common/types.hpp"
+#include "humanoid_controllers/mpc_wbc_controller.hpp"
+#include "humanoid_controllers/wbc_demo_controller.hpp"
+#include "humanoid_estimation/kinematic_kf.hpp"
+#include "humanoid_safety/safety_supervisor.hpp"
+#include "humanoid_wbc/whole_body_controller.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <type_traits>
+
+namespace hc::controllers {
+
+template <class Controller>
+class ControlLoop {
+ public:
+  // kf: nullptr = ground-truth state (simulation); sup: nullptr = no supervisor (diagnostics).
+  ControlLoop(Controller& ctl, estimation::KinematicKf* kf, safety::SafetySupervisor* sup, int nq, int nv, int nj) : ctl_(ctl), kf_(kf), sup_(sup) {
+    st_.q.setZero(nq);
+    st_.v.setZero(nv);
+    skipped_.reason = "skipped: invalid observation or state";
+    skipped_.wrench.assign(2, Eigen::Matrix<double, 6, 1>::Zero());
+    skipped_.tau.setZero(nj);
+    skipped_.a.setZero(nv);
+  }
+
+  // t: controller time; now: the supervisor's clock; gt: the ground-truth state (used when kf is null; ignored
+  // otherwise). inject_failure: fault injection (the controller is reported failed). Returns this tick's WBC
+  // output (a "skipped" output when no controller ran).
+  const wbc::WbcOutput& tick(double t, double now, const common::RobotObservation& obs, const common::RobotState* gt,
+                             common::MotorCommand& cmd, bool inject_failure = false) {
+    obs_ok_ = sup_ == nullptr || sup_->checkObservation(now, obs) == 0;
+    if (kf_ != nullptr) {
+      if (obs_ok_) kf_->update(obs, ctl_.contactConfidence());
+      st_ = kf_->state();  // equal sizes: no allocation; keeps the estimate's own time stamp
+    } else if (gt != nullptr) {
+      st_ = *gt;
+    }
+    state_ok_ = obs_ok_ && (sup_ == nullptr || sup_->checkState(now, st_) == 0);
+    if (!state_ok_) ++skipped_ticks_;
+    const wbc::WbcOutput& out = state_ok_ ? ctl_.update(t, st_, cmd) : skipped_;
+    if (sup_ != nullptr) {
+      safety::ControllerHealth h;
+      h.ok = state_ok_ && out.ok && !inject_failure;
+      h.double_support = ctl_.status().contact[0] && ctl_.status().contact[1];
+      h.viability_conflicts = state_ok_ ? out.viability_conflicts : 0;
+      policyHealth(h);
+      sup_->apply(now, obs, st_, h, cmd);
+    }
+    return out;
+  }
+
+  bool observationOk() const { return obs_ok_; }
+  bool stateOk() const { return state_ok_; }
+  long skippedTicks() const { return skipped_ticks_; }
+  const common::RobotState& state() const { return st_; }
+
+ private:
+  void policyHealth(safety::ControllerHealth& h) {
+    if constexpr (std::is_same_v<Controller, MpcWbcController>) {
+      h.policy_stale = ctl_.status().stale_ticks > stale_prev_;
+      stale_prev_ = ctl_.status().stale_ticks;
+    } else {
+      (void)h;
+    }
+  }
+
+  Controller& ctl_;
+  estimation::KinematicKf* kf_;
+  safety::SafetySupervisor* sup_;
+  common::RobotState st_;
+  wbc::WbcOutput skipped_;
+  bool obs_ok_ = true, state_ok_ = true;
+  long skipped_ticks_ = 0, stale_prev_ = 0;
+};
+
+}  // namespace hc::controllers

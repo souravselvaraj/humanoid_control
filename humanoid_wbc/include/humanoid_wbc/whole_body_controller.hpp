@@ -112,6 +112,8 @@ class WholeBodyController {
 
   // One control tick at state (q, v) (Pinocchio coordinates) and controller time t.
   const WbcOutput& solve(const Eigen::VectorXd& q, const Eigen::VectorXd& v, double t);
+  // A tick the caller refuses to solve (e.g. an invalid state, never given to Pinocchio): not ok, with reason.
+  const WbcOutput& refuse(const char* reason);
 
   const WbcState& state() const { return state_; }
   WbcSettings& settings() { return s_; }
