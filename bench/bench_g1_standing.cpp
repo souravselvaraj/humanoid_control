@@ -838,6 +838,10 @@ int main(int argc, char** argv) {
     sc.push_back({"P push y +0.3 m/s", 150, false, 0, 0.3});
   }
   if (parts.find('T') != std::string::npos) sc.push_back({"T left-foot step-in-place", 125, true, 0, 0});
+  if (parts.find('B') != std::string::npos) {  // backward and smaller pushes (D-037: MPC regulation after a backward push)
+    sc.push_back({"B push x -0.1 m/s", 150, false, -0.1, 0});
+    sc.push_back({"B push x -0.3 m/s", 150, false, -0.3, 0});
+  }
   if (parts.find('K') != std::string::npos) closedLoopKeep(w);
   if (!sc.empty()) closedLoopPart(w, sc);
   if (parts.find('E') != std::string::npos) parallelEvaluation(w);

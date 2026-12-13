@@ -50,6 +50,7 @@ class WbcDemoController {
   wbc::WholeBodyController& wbc() { return *wbc_; }
 
   int max_reuse = 5;          // ticks (10 ms at 500 Hz)
+  bool own_fallback = true;   // see MpcWbcController::own_fallback (off with a safety supervisor)
   double settle_time = 0.5;   // [s] the stance anchors are re-captured on the settled, loaded feet
 
  private:

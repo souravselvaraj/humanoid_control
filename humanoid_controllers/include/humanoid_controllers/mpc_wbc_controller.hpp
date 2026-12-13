@@ -81,6 +81,10 @@ class MpcWbcController {
   bool use_policy_references = true, use_policy_feedforward = true;
   double settle_time = 0.5;            // [s] anchors re-captured on the settled feet
   int max_reuse = 5;                   // ticks
+  // Own fallback (joint PD hold of the initial posture) after max_reuse failed ticks. Off when a safety
+  // supervisor is in the loop: the supervisor then decides (joint hold only in double support, D-035);
+  // the controller keeps reusing its last valid torque and reports the failure.
+  bool own_fallback = true;
 
  private:
   void detectTouchdown(const common::RobotState& state, std::array<bool, 2>& touch, std::array<pinocchio::SE3, 2>& soles);

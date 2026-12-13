@@ -48,7 +48,8 @@ int main(int argc, char** argv) {
   double push[5] = {-1, 0, 0, 0, 0};
   int log_every = 10;
   bool shadow = false, use_safety = true;
-  double inject_nan = -1.0;  // fault injection: a NaN joint velocity in the sensor stream from this time [s]
+  double inject_nan = -1.0;   // fault injection: a NaN joint velocity in the sensor stream from this time [s]
+  double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
     else if (a == "--estimator") estimator = next();
     else if (a == "--no-safety") use_safety = false;
     else if (a == "--inject-nan") inject_nan = std::stod(next());
+    else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--push") for (double& p : push) p = std::stod(next());
     else if (a == "--csv") csv_path = next();
@@ -80,7 +82,19 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  const common::Config cfg = common::Config::fromFile(config_path);
+  common::Config cfg = common::Config::fromFile(config_path);
+  // --set keys of the plant configuration ([simulation], [standing], [robot], [pd]) go to it; all others to
+  // the controller configuration.
+  auto isPlantKey = [](const std::string& k) {
+    return k.rfind("simulation.", 0) == 0 || k.rfind("standing.", 0) == 0 || k.rfind("robot.", 0) == 0 || k.rfind("pd.", 0) == 0;
+  };
+  for (const auto& o : overrides) {
+    const auto eq = o.find('=');
+    if (eq != std::string::npos && isPlantKey(o.substr(0, eq))) {
+      cfg.set(o.substr(0, eq), o.substr(eq + 1));
+      std::printf("# plant override: %s\n", o.c_str());
+    }
+  }
   const std::string desc = HC_G1_DESCRIPTION_DIR;
   const model::RobotModel robot(desc + "/" + cfg.getString("robot.urdf"), cfg.getDouble("robot.armature"));
   sim::Simulator simulator(desc + "/" + cfg.getString("robot.mjcf"), HC_G1_MESH_DIR, robot.model(), robot.limits().effort,
@@ -97,11 +111,13 @@ int main(int argc, char** argv) {
   for (const auto& o : overrides) {
     const auto eq = o.find('=');
     if (eq == std::string::npos) throw std::runtime_error("--set expects section.key=value, got " + o);
+    if (isPlantKey(o.substr(0, eq))) continue;
     ccfg.set(o.substr(0, eq), o.substr(eq + 1));
     std::printf("# override: %s\n", o.c_str());
   }
   controllers::MpcWbcController ctl(robot, ccfg, q_nominal);
   ctl.shadow = shadow;
+  ctl.own_fallback = !use_safety;  // with the supervisor, it decides the fallback (D-035)
   ctl.use_policy_references = ccfg.getBool("mpc.use_policy_references", true);
   ctl.use_policy_feedforward = ccfg.getBool("mpc.use_policy_feedforward", true);
   if (gait == "stand") ctl.setGait(planning::GaitMode::Stand);
@@ -200,7 +216,7 @@ int main(int argc, char** argv) {
                    gt.other_contacts, s.steps);
     if (use_safety) {  // last stage before the motors (PLAN §9)
       safety::ControllerHealth health;
-      health.ok = out.ok;
+      health.ok = out.ok && !(inject_fail >= 0.0 && t >= inject_fail);
       health.policy_stale = s.stale_ticks > stale_prev;
       health.double_support = s.contact[0] && s.contact[1];
       stale_prev = s.stale_ticks;

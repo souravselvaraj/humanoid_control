@@ -951,3 +951,6 @@ The 0.26 m/s maximum velocity error occurs at t = 0.010 s, during the initial 1 
 - Identical results everywhere, staying nominal.
 - Exception: hierarchical stepping, 1846 degraded ticks (a joint slightly past its URDF limit, within the margin).
 - Fault injection (NaN sensor at 5.000 s during walking): damping at 5.000 s.
+
+## M7 — push comparison, MPC + WBC vs WBC-only (2026-12-13; D-037)
+**The M7 push criterion (≥ 1.5× WBC-only) is not met.** Both survive lateral pushes up to 20 N·s and forward up to 10 N·s; MPC + WBC has 3–4 mm larger peaks. Only WBC-only survives backward 10 N·s. Diagnosis and candidates: D-037. Log: `benchmark_logs/m7_push_comparison.txt`.

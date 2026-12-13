@@ -48,7 +48,8 @@ struct SafetySettings {
   double position_margin = 0.05;         // beyond the URDF position limit [rad] -> Fallback/Damping
   double velocity_factor = 1.2;          // |dq| > factor * v_max -> Fallback/Damping
   double max_observation_age = 0.01;     // [s] watchdog -> Damping
-  int max_controller_failures = 25;      // consecutive controller failures (50 ms) -> Fallback/Damping
+  int max_controller_failures = 5;       // consecutive controller failures (10 ms; the controllers' torque-reuse
+                                         // bound) -> Fallback/Damping
   int max_stale_policy = 50;             // consecutive stale-policy ticks (100 ms) -> Fallback/Damping
   double max_torque_rate = 5.0e4;        // |d tau_ff / dt| [N m/s] (rate-limited, Degraded). Not a hardware value:
                                          // 2x the largest measured in nominal MPC walking (2.5e4, touchdowns; D-035)

@@ -373,7 +373,7 @@ const wbc::WbcOutput& WbcDemoController::update(double t, const common::RobotSta
     st_.reused = 0;
   } else {
     ++st_.wbc_failures;
-    if (have_last_ && st_.reused < max_reuse) {  // bounded reuse of the last valid torque
+    if (have_last_ && (st_.reused < max_reuse || !own_fallback)) {  // reuse of the last valid torque (bounded if own fallback)
       cmd.tau_ff = last_tau_;
       ++st_.reused;
     } else {  // fallback: joint PD hold of the initial posture

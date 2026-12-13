@@ -247,7 +247,13 @@ void MpcWbcController::applyGaitEvents(const planning::GaitEvents& ev) {
     swing_pos_[static_cast<std::size_t>(i)]->active = !c;
     swing_ori_[static_cast<std::size_t>(i)]->active = !c;
   }
-  if (ev.late_touchdown_timeout) st_.late_touchdown_timeout = true;
+  if (ev.late_touchdown_timeout && !st_.late_touchdown_timeout) {
+    // A foot did not find the ground within max_late: no further steps (the planner keeps lowering this
+    // foot until it touches down, then stands); reported in the status (D-035).
+    st_.late_touchdown_timeout = true;
+    gait_mode_ = planning::GaitMode::Stand;
+    planner_.setMode(planning::GaitMode::Stand);
+  }
 }
 
 void MpcWbcController::setSwingReferences(double t) {
@@ -383,7 +389,7 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
     st_.reused = 0;
   } else {
     ++st_.wbc_failures;
-    if (have_last_ && st_.reused < max_reuse) {  // bounded reuse of the last valid torque
+    if (have_last_ && (st_.reused < max_reuse || !own_fallback)) {  // reuse of the last valid torque (bounded if own fallback)
       cmd.tau_ff = last_tau_;
       ++st_.reused;
     } else {  // joint PD hold of the initial posture

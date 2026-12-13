@@ -96,6 +96,9 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   // Upper bound on a stance foot's normal force (world z) at stage k (hard input box; +inf: none). Used to
   // ramp the load off a foot before a planned lift-off.
   void setNormalForceLimit(int k, model::Side side, double fz_max);
+  double normalForceLimit(int k, model::Side side) const {
+    return fz_max_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)];
+  }
   Eigen::VectorXd gravityCompensation(const Eigen::VectorXd& x) const { return referenceInput(x, true, true); }
   // State x = (0, q).
   static Eigen::VectorXd stateFromConfiguration(const Eigen::VectorXd& q);

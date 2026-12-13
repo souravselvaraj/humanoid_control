@@ -21,6 +21,7 @@ struct GateSettings {
   double stance_residual_ang = 0.05; // [rad/s]
   double joint_limit = 1e-3;         // position-limit violation [rad]
   double joint_velocity = 1e-3;      // velocity-limit violation [rad/s]
+  double fz_ceiling = 1.0;           // normal force above the stage's lift-off ceiling [N] (D-033)
 };
 
 struct PlanGate {
@@ -31,6 +32,7 @@ struct PlanGate {
   // velocity J v (= -kc e on a consistent plan) is a metric only (D-020 amendment).
   double stance_res_lin = 0.0, stance_res_ang = 0.0, sole_vel_lin = 0.0, sole_vel_ang = 0.0;
   double joint_limit_violation = 0.0, joint_vel_violation = 0.0;
+  double fz_ceiling_violation = 0.0;  // max(f_z - ceiling) over the judged stance stages [N]
   int unloaded_stance = 0;
 };
 

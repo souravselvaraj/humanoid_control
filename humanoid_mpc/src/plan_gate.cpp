@@ -15,6 +15,8 @@ void wrenchMetrics(const CentroidalOcp& ocp, int k, const Eigen::VectorXd& u, Pl
       g.swing_wrench = std::max({g.swing_wrench, f.lpNorm<Eigen::Infinity>(), tq.lpNorm<Eigen::Infinity>()});
       continue;
     }
+    const double ceiling = ocp.normalForceLimit(k, static_cast<Side>(i));
+    if (std::isfinite(ceiling)) g.fz_ceiling_violation = std::max(g.fz_ceiling_violation, f.z() - ceiling);
     const Eigen::Matrix3d RA = ocp.foothold(k, static_cast<Side>(i)).rotation();  // the stage's own foothold
     Eigen::Matrix<double, 6, 1> wl;
     wl.head<3>() = RA.transpose() * f;
@@ -66,6 +68,7 @@ PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, cons
   fail(g.stance_res_lin > s.stance_residual_lin || g.stance_res_ang > s.stance_residual_ang, "stance_residual");
   fail(g.joint_limit_violation > s.joint_limit, "joint_limit");
   fail(g.joint_vel_violation > s.joint_velocity, "joint_velocity");
+  fail(g.fz_ceiling_violation > s.fz_ceiling, "fz_ceiling");
   return g;
 }
 

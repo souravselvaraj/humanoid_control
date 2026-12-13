@@ -30,6 +30,7 @@ int main(int argc, char** argv) {
   std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", controller = "pd", log_path, csv_path, demo = "stand";
   std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc.conf", mode_override, backend_override, estimator = "none";
   bool use_safety = true;
+  double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
   std::vector<std::string> overrides;  // --set section.key=value (WBC configuration), printed in the header
   double duration = 5.0;
   int log_every = 10;
@@ -54,13 +55,26 @@ int main(int argc, char** argv) {
     else if (a == "--set") overrides.push_back(next());
     else if (a == "--estimator") estimator = next();
     else if (a == "--no-safety") use_safety = false;
+    else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
     else {
       std::fprintf(stderr, "usage: g1_sim [--config FILE] [--controller pd|wbc] [--demo NAME] [--wbc-config FILE] [--mode M] [--backend B] "
                            "[--duration S] [--log FILE] [--log-every N] [--csv FILE] [--push T0 DURATION FX FY FZ]\n");
       return 2;
     }
   }
-  const common::Config cfg = common::Config::fromFile(config_path);
+  common::Config cfg = common::Config::fromFile(config_path);
+  // --set keys of the plant configuration ([simulation], [standing], [robot], [pd]) go to it; all others to
+  // the controller configuration.
+  auto isPlantKey = [](const std::string& k) {
+    return k.rfind("simulation.", 0) == 0 || k.rfind("standing.", 0) == 0 || k.rfind("robot.", 0) == 0 || k.rfind("pd.", 0) == 0;
+  };
+  for (const auto& o : overrides) {
+    const auto eq = o.find('=');
+    if (eq != std::string::npos && isPlantKey(o.substr(0, eq))) {
+      cfg.set(o.substr(0, eq), o.substr(eq + 1));
+      std::printf("# plant override: %s\n", o.c_str());
+    }
+  }
   const std::string desc = HC_G1_DESCRIPTION_DIR;
   const model::RobotModel robot(desc + "/" + cfg.getString("robot.urdf"), cfg.getDouble("robot.armature"));
   sim::Simulator simulator(desc + "/" + cfg.getString("robot.mjcf"), HC_G1_MESH_DIR, robot.model(), robot.limits().effort,
@@ -86,6 +100,7 @@ int main(int argc, char** argv) {
     for (const auto& o : overrides) {
       const auto eq = o.find('=');
       if (eq == std::string::npos) throw std::runtime_error("--set expects section.key=value, got " + o);
+      if (isPlantKey(o.substr(0, eq))) continue;
       wcfg.set(o.substr(0, eq), o.substr(eq + 1));
       std::printf("# override: %s\n", o.c_str());
     }
@@ -97,6 +112,7 @@ int main(int argc, char** argv) {
     s0.source = common::RobotState::Source::GroundTruth;
     s0.valid = true;
     wbc->initialize(s0);
+    wbc->own_fallback = !use_safety;  // with the supervisor, it decides the fallback (D-035)
   }
   if (estimator != "none" && estimator != "kf") throw std::runtime_error("unknown estimator " + estimator + " (none | kf)");
   estimation::KinematicKf kf(robot, kfSettings(wcfg));
@@ -169,7 +185,7 @@ int main(int argc, char** argv) {
     if (wbc && use_safety) {  // last stage before the motors (PLAN §9)
       const auto& ds = wbc->status();
       safety::ControllerHealth health;
-      health.ok = ds.wbc_ok;
+      health.ok = ds.wbc_ok && !(inject_fail >= 0.0 && t >= inject_fail);
       health.double_support = ds.contact[0] && ds.contact[1];
       common::RobotState sst;
       if (estimator == "kf") sst = kf.state();

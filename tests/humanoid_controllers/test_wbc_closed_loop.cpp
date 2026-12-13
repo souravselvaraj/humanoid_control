@@ -5,6 +5,9 @@
 #include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
+#include "humanoid_safety/safety_supervisor.hpp"
+
+#include <Eigen/Geometry>
 
 #include <gtest/gtest.h>
 
@@ -220,4 +223,55 @@ TEST(MpcWbcClosedLoop, StandsOnMpcPlansWithOnePeriodPolicyDelay) {
   EXPECT_EQ(s.stale_ticks, 0);
   EXPECT_EQ(s.wbc_failures, 0);
   EXPECT_LE(max_com_err, 0.002);
+}
+
+// The supervisor's joint-hold fallback, closed loop (D-035): the WBC stands, the controller then reports
+// failure from t = 1.5 s; the supervisor must hold within its threshold (double support) and the robot must
+// still stand 2.5 s later.
+TEST(SafetyClosedLoop, JointHoldFallbackKeepsAStandingRobotUp) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  controllers::WbcDemoController ctl(robot, common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf"),
+                                     controllers::Demo::Stand);
+  ctl.own_fallback = false;
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  double t_fallback = -1.0;
+  for (long tick = 0; tick < 2000; ++tick) {
+    const double t = 0.002 * static_cast<double>(tick);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    const auto& out = ctl.update(t, st, cmd);
+    safety::ControllerHealth h;
+    h.ok = out.ok && t < 1.5;
+    h.double_support = true;
+    sup.apply(g.t, sim.observe(), st, h, cmd);
+    if (t_fallback < 0.0 && sup.status().mode == safety::Mode::Fallback) t_fallback = t;
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+  }
+  g = sim.groundTruth();
+  const Eigen::Quaterniond qb(g.q(6), g.q(3), g.q(4), g.q(5));
+  const double tilt = std::acos(std::min(1.0, (qb.toRotationMatrix() * Eigen::Vector3d::UnitZ()).z()));
+  std::printf("  [fallback] entered at %.3f s, final base height %.3f m, tilt %.4f rad, mode %s\n", t_fallback, g.q(2), tilt,
+              safety::toString(sup.status().mode));
+  EXPECT_NEAR(t_fallback, 1.5 + 0.002 * sup.settings().max_controller_failures, 0.0021);
+  EXPECT_EQ(sup.status().mode, safety::Mode::Fallback);
+  EXPECT_GT(g.q(2), 0.7);
+  EXPECT_LT(tilt, 0.05);
 }

@@ -841,3 +841,27 @@ All stable runs published every plan. The CoM error rises slowly with delay: 1.4
   - `WbcOutput::reason` as a static `const char*`.
   **0 allocations per steady tick in every component.** Contact-mode changes still allocate (129 allocations over 7 mode-change ticks), because they re-size the problem. Pre-sizing everything to maximum capacity is an open item.
 - The WBC demo matrix reproduces revision 2 exactly, latency excluded.
+
+## D-037 Push recovery: MPC + WBC does not beat WBC-only standing (M7 criterion not met, 2026-12-13)
+**Comparison** (`scripts/mpc_push_comparison.sh`; log `benchmark_logs/m7_push_comparison.txt`). Identical 0.2 s pelvis pushes at t = 2.0 s, standing, no stepping, ground truth. WBC-only (weighted) against MPC + WBC (lockstep, delay 20 ms).
+
+| push | WBC-only | MPC + WBC |
+|---|---|---|
+| lateral 8 / 14 / 20 N·s | stands; peak 9 / 22 / 63 mm | stands; peak 13 / 25 / 67 mm |
+| lateral 30 / 40 N·s | falls | falls |
+| forward 10 N·s | stands, 20 mm | stands, 23 mm |
+| forward 20 / 30 N·s | falls | falls |
+| **backward 10 N·s** | **stands, 44 mm** | **falls** |
+| backward 20 / 30 N·s | falls | falls |
+
+**PLAN M7 requires the largest survived impulse to be ≥ 1.5× WBC-only. That is not met.** MPC + WBC is equal or slightly worse, and worse backward.
+
+**Diagnosis of the backward case**
+- **In MuJoCo:** after the push, the WBC tracks the published MPC plans to 0.1 mm. But those plans let the CoM drift backward at a constant 0.073 m/s, with no deceleration, until the QPs fail (rejections), the policy goes stale, and the robot falls.
+- **On the MPC's own centroidal plant** (bench part B): a backward CoM impulse of −0.1 m/s is recovered. At −0.3 m/s (≈ 10 N·s / 32 kg) the run is lost **even with converged SQP**, by QP failures with the CoP at the heel edge and stance feet unloading. The forward +0.3 m/s case was recoverable (BENCHMARKS, G1 standing comparison).
+- **So the MPC formulation is the limit, not the integration.** Its hard contact model (μ/√2 pyramid, 85 % sole margins, no stepping) leaves a smaller backward recovery envelope than the reactive WBC achieves on this plant (μ = 1). The WBC-only controller does not plan, so it never faces an infeasible plan.
+
+**Not done; candidates, to evaluate before claiming M7 push recovery**
+1. Recovery footsteps (capture stepping) in the planner. This is where a predictive controller should beat a reactive one.
+2. The elastic recovery mode the solver already has (D-020: O1 RTI-1 + elastic recovery survived the earlier kick), so that an infeasible tick still yields a classified, relaxed plan.
+3. On stale or rejected policies, fall back to the WBC-only standing references, which recover these pushes, instead of holding the last plan's positions.
