@@ -32,12 +32,50 @@ LexicographicSolver::BackendFactory backendFactory(const WbcSettings& s) {
 }  // namespace
 
 WholeBodyController::WholeBodyController(const model::RobotModel& robot, WbcSettings settings)
-    : robot_(robot), s_(settings), data_(robot.model()), solver_(backendFactory(settings), settings.lex) {
+    : robot_(robot), s_(settings), data_(robot.model()), factory_(backendFactory(settings)), lex_(settings.lex) {
   const auto& m = robot_.model();
   state_.model = &m;
   state_.data = &data_;
   state_.nv = m.nv;
   state_.nj = model::RobotModel::kNj;
+}
+
+WholeBodyController::PatternWork& WholeBodyController::patternWork(unsigned mask) {
+  const std::size_t n = std::size_t{1} << contacts_.size();
+  if (work_.size() < n) work_.resize(n);  // contacts are added at setup; allocation only then
+  auto& w = work_[mask];
+  if (!w) {
+    w = std::make_unique<PatternWork>();
+    w->solver = std::make_unique<LexicographicSolver>(factory_, lex_);
+  }
+  return *w;
+}
+
+void WholeBodyController::prewarm(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
+  const std::vector<Contact> saved_contacts = contacts_;
+  std::vector<char> saved_active(tasks_.size());
+  for (std::size_t k = 0; k < tasks_.size(); ++k) saved_active[k] = tasks_[k]->active;
+  int nz_max = robot_.model().nv + model::RobotModel::kNj;
+  for (const Contact& c : contacts_) nz_max += c.spec.type == ContactSpec::Type::Surface6D ? 6 : 3;
+  for (auto& tk : tasks_) tk->reserve(nz_max);  // tasks first activated later (swing, unload) must not allocate then
+  const unsigned n = 1u << contacts_.size();
+  for (unsigned mask = 0; mask < n; ++mask) {
+    for (std::size_t i = 0; i < contacts_.size(); ++i) {
+      contacts_[i].active = (mask >> i) & 1u;
+      contacts_[i].capture_anchor = contacts_[i].active;
+    }
+    solve(q, v, 0.0);
+    patternWork(mask).solver->prewarmClassification();
+  }
+  contacts_ = saved_contacts;
+  for (std::size_t k = 0; k < tasks_.size(); ++k) tasks_[k]->active = saved_active[k] != 0;
+}
+
+void WholeBodyController::injectSolverFailures(int n) {
+  unsigned mask = 0;
+  for (std::size_t i = 0; i < contacts_.size(); ++i)
+    if (contacts_[i].active) mask |= 1u << i;
+  patternWork(mask).solver->injectFailures(n);
 }
 
 int WholeBodyController::addContact(const ContactSpec& spec) {
@@ -141,24 +179,32 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   st.tau_offset = nz;
   nz += nj;
   st.nz = nz;
+  st.nz_max = nv + nj;
+  unsigned mask = 0;
+  for (std::size_t i = 0; i < contacts_.size(); ++i) {
+    st.nz_max += st.contact_dim[i];
+    if (contacts_[i].active) mask |= 1u << i;
+  }
+  PatternWork& W = patternWork(mask);  // this contact pattern's workspaces (sizes fixed: no re-allocation)
+  last_ = &W;
 
   // ---- scaling D (z = D z~): forces by m g, moments by m g x 0.1 m, torques by their limits ---------------
-  D_.setOnes(nz);
+  W.D.setOnes(nz);
   for (std::size_t i = 0; i < contacts_.size(); ++i) {
     const int o = st.contact_offset[i];
     if (o < 0) continue;
-    D_.segment(o, 3).setConstant(mg);
-    if (st.contact_dim[i] == 6) D_.segment(o + 3, 3).setConstant(0.1 * mg);
+    W.D.segment(o, 3).setConstant(mg);
+    if (st.contact_dim[i] == 6) W.D.segment(o + 3, 3).setConstant(0.1 * mg);
   }
   const Eigen::VectorXd& effort = robot_.limits().effort;
-  D_.tail(nj) = effort;
+  W.D.tail(nj) = effort;
 
   // ---- hard equalities: dynamics and stabilized contact acceleration ------------------------------------
-  E_.setZero(nv + ncrow, nz);
-  e_.resize(nv + ncrow);
-  E_.topLeftCorner(nv, nv) = M_;
-  E_.block(6, st.tau_offset, nj, nj) = -Eigen::MatrixXd::Identity(nj, nj);  // - S^T tau
-  e_.head(nv) = -data_.nle;
+  W.E.setZero(nv + ncrow, nz);
+  W.e.resize(nv + ncrow);
+  W.E.topLeftCorner(nv, nv) = M_;
+  W.E.block(6, st.tau_offset, nj, nj) = -Eigen::MatrixXd::Identity(nj, nj);  // - S^T tau
+  W.e.head(nv) = -data_.nle;
   int row = nv;
   for (std::size_t i = 0; i < contacts_.size(); ++i) {
     const int o = st.contact_offset[i];
@@ -174,17 +220,17 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     target.tail<3>() = -drift.angular() - s_.contact_kd * (J_[i].bottomRows<3>() * v) +
                        s_.contact_kp * pinocchio::log3(Eigen::Matrix3d(c.anchor.rotation() * X.rotation().transpose()));
     rhs_[i] = target;
-    E_.block(0, o, nv, dim) = -J_[i].topRows(dim).transpose();  // - J_i^T lambda_i
-    E_.block(row, 0, dim, nv) = J_[i].topRows(dim);
-    e_.segment(row, dim) = target.head(dim);
+    W.E.block(0, o, nv, dim) = -J_[i].topRows(dim).transpose();  // - J_i^T lambda_i
+    W.E.block(row, 0, dim, nv) = J_[i].topRows(dim);
+    W.e.segment(row, dim) = target.head(dim);
     row += dim;
   }
 
   // ---- hard inequalities: cones, torque limits, joint viability ------------------------------------------
   const int nc = ncone + 2 * 0 + nj + nj;
-  C_.setZero(nc, nz);
-  l_.setConstant(nc, -qp::kInf);
-  u_.setConstant(nc, qp::kInf);
+  W.C.setZero(nc, nz);
+  W.l.setConstant(nc, -qp::kInf);
+  W.u.setConstant(nc, qp::kInf);
   row = 0;
   for (std::size_t i = 0; i < contacts_.size(); ++i) {
     const int o = st.contact_offset[i];
@@ -193,21 +239,21 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     const Eigen::Matrix3d RT = data_.oMf[c.frame].rotation().transpose();  // world -> contact axes
     const int rows = static_cast<int>(c.cone.rows());
     if (st.contact_dim[i] == 6) {
-      C_.block(row, o, rows, 3).noalias() = c.cone.leftCols(3) * RT;  // noalias: no product temporary
-      C_.block(row, o + 3, rows, 3).noalias() = c.cone.rightCols(3) * RT;
+      W.C.block(row, o, rows, 3).noalias() = c.cone.leftCols(3) * RT;  // noalias: no product temporary
+      W.C.block(row, o + 3, rows, 3).noalias() = c.cone.rightCols(3) * RT;
     } else {
-      C_.block(row, o, rows, 3).noalias() = c.cone * RT;
+      W.C.block(row, o, rows, 3).noalias() = c.cone * RT;
     }
-    u_.segment(row, rows).setZero();
+    W.u.segment(row, rows).setZero();
     row += rows;
   }
   for (int j = 0; j < nj; ++j, ++row) {  // |tau_j| <= effort_j
-    C_(row, st.tau_offset + j) = 1.0;
-    l_(row) = -effort(j);
-    u_(row) = effort(j);
+    W.C(row, st.tau_offset + j) = 1.0;
+    W.l(row) = -effort(j);
+    W.u(row) = effort(j);
   }
   const auto& L = robot_.limits();
-  viability_row_ = row;
+  W.viability_row = row;
   for (int j = 0; j < nj; ++j, ++row) {  // joint viability on a_j (MATHEMATICS §11, simplified Del Prete)
     const double qj = q(7 + j), vj = v(6 + j), dt = s_.period, h = s_.viability_horizon, amax = s_.max_joint_acceleration;
     double lo = std::max((-L.v_max(j) - vj) / dt, -amax), hi = std::min((L.v_max(j) - vj) / dt, amax);
@@ -234,17 +280,18 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
       if (out.viability_conflicts == 0) out.viability_conflict_joint = j;
       ++out.viability_conflicts;
     }
-    C_(row, 6 + j) = 1.0;
-    l_(row) = lo;
-    u_(row) = hi;
+    W.C(row, 6 + j) = 1.0;
+    W.l(row) = lo;
+    W.u(row) = hi;
   }
 
   // ---- task levels -----------------------------------------------------------------------------------------
   // Group the active tasks by level (ascending), in member storage (no allocation after warm-up).
+  // Every task keeps its rows; an inactive one contributes zero rows (D-045: the level sizes, and with them every
+  // workspace of this contact pattern, do not change when tasks are switched on or off).
   level_ids_.clear();
   for (auto& tk : tasks_) {
-    if (!tk->active) continue;
-    tk->update(st);
+    if (tk->active) tk->update(st);
     const int lvl = s_.mode == WbcMode::Weighted ? 1 : tk->level;
     if (std::find(level_ids_.begin(), level_ids_.end(), lvl) == level_ids_.end()) level_ids_.push_back(lvl);
   }
@@ -252,39 +299,42 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   if (level_tasks_.size() < level_ids_.size()) level_tasks_.resize(level_ids_.size());
   for (auto& lt : level_tasks_) lt.clear();
   for (auto& tk : tasks_) {
-    if (!tk->active) continue;
     const int lvl = s_.mode == WbcMode::Weighted ? 1 : tk->level;
     const auto it = std::find(level_ids_.begin(), level_ids_.end(), lvl);
     level_tasks_[static_cast<std::size_t>(it - level_ids_.begin())].push_back(tk.get());
   }
-  levels_.resize(level_ids_.size());
+  W.levels.resize(level_ids_.size());
   for (std::size_t li = 0; li < level_ids_.size(); ++li) {
     const std::vector<Task*>& tlist = level_tasks_[li];
     int rows = 0;
     for (Task* tk : tlist) rows += tk->dim();
-    WeightedRows& W = levels_[li];
-    W.B.setZero(rows, nz);
-    W.r.resize(rows);
+    WeightedRows& lv = W.levels[li];
+    lv.B.setZero(rows, nz);
+    lv.r.setZero(rows);
     int r = 0;
     for (Task* tk : tlist) {
+      if (!tk->active) {  // zero rows (B, r already zeroed)
+        r += tk->dim();
+        continue;
+      }
       for (int k = 0; k < tk->dim(); ++k, ++r) {
         const double sw = std::sqrt(std::max(0.0, tk->weight(k)));
-        W.B.row(r) = sw * tk->A.row(k).cwiseProduct(D_.transpose());
-        W.r(r) = sw * tk->b(k);
+        lv.B.row(r) = sw * tk->A.row(k).head(nz).cwiseProduct(W.D.transpose());
+        lv.r(r) = sw * tk->b(k);
       }
     }
   }
   // Scaled hard constraints.
-  Es_.noalias() = E_ * D_.asDiagonal();
-  Cs_.noalias() = C_ * D_.asDiagonal();
+  W.Es.noalias() = W.E * W.D.asDiagonal();
+  W.Cs.noalias() = W.C * W.D.asDiagonal();
   out.setup_us = usSince(t0);
 
   // ---- solve ---------------------------------------------------------------------------------------------
   const auto t1 = std::chrono::steady_clock::now();
-  out.lex = solver_.solve(Es_, e_, Cs_, l_, u_, levels_, zs_);  // copy into persistent storage (no allocation once sized)
+  out.lex = W.solver->solve(W.Es, W.e, W.Cs, W.l, W.u, W.levels, W.zs);  // copy into persistent storage (no allocation once sized)
   out.infeasible_group = nullptr;
   out.infeasible_index = -1;
-  if (out.lex.worst_row >= 0) {  // row layout of C_ above: cones (active contacts in order), torque, viability
+  if (out.lex.worst_row >= 0) {  // row layout of W.C above: cones (active contacts in order), torque, viability
     int r = out.lex.worst_row;
     for (std::size_t i = 0; i < contacts_.size() && out.infeasible_group == nullptr; ++i) {
       if (st.contact_offset[i] < 0) continue;
@@ -303,23 +353,23 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   }
   out.solve_us = usSince(t1);
   out.status = out.lex.status;
-  z_ = D_.cwiseProduct(zs_);
-  out.a = z_.head(nv);
-  out.tau = z_.tail(nj);
+  W.z = W.D.cwiseProduct(W.zs);
+  out.a = W.z.head(nv);
+  out.tau = W.z.tail(nj);
   out.wrench.assign(contacts_.size(), Eigen::Matrix<double, 6, 1>::Zero());
   for (std::size_t i = 0; i < contacts_.size(); ++i) {
     const int o = st.contact_offset[i];
-    if (o >= 0) out.wrench[i].head(st.contact_dim[i]) = z_.segment(o, st.contact_dim[i]);
+    if (o >= 0) out.wrench[i].head(st.contact_dim[i]) = W.z.segment(o, st.contact_dim[i]);
   }
-  for (const auto& W : levels_) {
-    lres_.noalias() = W.B * zs_;
-    lres_ -= W.r;
-    out.level_residual.push_back(lres_.norm());
+  for (const auto& lv : W.levels) {
+    W.lres.noalias() = lv.B * W.zs;
+    W.lres -= lv.r;
+    out.level_residual.push_back(W.lres.norm());
   }
   // Regularization bias removed by the refinement, per task in physical units (rows of B are sqrt(w) A D,
   // so a row's shift divided by sqrt(w) is the change of A z).
   for (std::size_t li = 0; li < level_ids_.size(); ++li) {
-    const Eigen::VectorXd& shift = solver_.levelShift(li);
+    const Eigen::VectorXd& shift = W.solver->levelShift(li);
     int r = 0;
     for (Task* tk : level_tasks_[li]) {
       double s2 = 0.0;
@@ -330,7 +380,7 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
       tk->refine_shift = std::sqrt(s2);
     }
   }
-  verify(out);
+  verify(out, W);
   out.total_us = usSince(t0);
   return out;
 }
@@ -347,7 +397,7 @@ const WbcOutput& WholeBodyController::refuse(const char* reason) {
 }
 
 // Independent verification in physical units (not the solver's report).
-void WholeBodyController::verify(WbcOutput& out) {
+void WholeBodyController::verify(WbcOutput& out, const PatternWork& W) {
   const auto& m = robot_.model();
   const int nv = m.nv, nj = model::RobotModel::kNj;
   const double mg = robot_.mass() * kGravity;
@@ -385,7 +435,7 @@ void WholeBodyController::verify(WbcOutput& out) {
                              : std::numeric_limits<double>::quiet_NaN();
   double viab = 0.0;
   for (int j = 0; j < nj; ++j) {
-    const double a = out.a(6 + j), lo = l_(viability_row_ + j), hi = u_(viability_row_ + j);
+    const double a = out.a(6 + j), lo = W.l(W.viability_row + j), hi = W.u(W.viability_row + j);
     const double vj = std::max(lo - a, a - hi) / std::max({1.0, std::abs(lo), std::abs(hi)});
     viab = std::isnan(vj) ? vj : std::max(viab, vj);
   }

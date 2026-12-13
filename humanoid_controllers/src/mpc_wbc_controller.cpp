@@ -310,6 +310,9 @@ void MpcWbcController::initialize(const common::RobotState& state) {
   arms_->q_ref = arm_q0_;
   arms_->dq_ref.setZero(arm_q0_.size());
   last_tau_.setZero(model::RobotModel::kNj);
+  // Real-time preparation (D-045): every contact pattern's WBC workspaces, solved once, so that contact changes,
+  // failures and recoveries later do not allocate in the control loop.
+  wbc_->prewarm(state.q, state.v);
   // The planner starts at standing on the initial feet; it is re-started on the settled anchors at the MPC start.
   planner_.reset(0.0, fk_.oMf[robot_.soleFrame(model::Side::Left)], fk_.oMf[robot_.soleFrame(model::Side::Right)], com0_);
 }

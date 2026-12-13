@@ -181,7 +181,9 @@ TEST(Wbc, TasksCanBeDeactivatedAndMovedBetweenLevels) {
   ori.active = false;
   auto o1 = w->solve(q, v, 0.0);
   ASSERT_TRUE(o1.ok);
-  EXPECT_EQ(o1.level_residual.size(), 2u);  // levels 1 and 4 only
+  // Its level stays, with zero rows (D-045: level sizes do not change with task activation): residual exactly 0.
+  ASSERT_EQ(o1.level_residual.size(), 3u);
+  EXPECT_EQ(o1.level_residual[1], 0.0);
   ori.active = true;
   // Orientation above the CoM: now the orientation is met exactly and the CoM is the compromise level.
   ori.level = 0;

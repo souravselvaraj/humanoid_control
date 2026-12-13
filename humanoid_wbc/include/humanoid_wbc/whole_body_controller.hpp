@@ -114,6 +114,12 @@ class WholeBodyController {
   const WbcOutput& solve(const Eigen::VectorXd& q, const Eigen::VectorXd& v, double t);
   // A tick the caller refuses to solve (e.g. an invalid state, never given to Pinocchio): not ok, with reason.
   const WbcOutput& refuse(const char* reason);
+  // Real-time preparation (D-045): solve once at (q, v) for EVERY contact pattern (all 2^n subsets of the
+  // contacts) and size the failure classification, so that no later tick allocates when contacts change. The
+  // contact set, anchors and task activations are restored afterwards. Not real time itself.
+  void prewarm(const Eigen::VectorXd& q, const Eigen::VectorXd& v);
+  // Fault injection (tests): the next n level-QP solves (of the current contact pattern) report failure.
+  void injectSolverFailures(int n);
 
   const WbcState& state() const { return state_; }
   WbcSettings& settings() { return s_; }
@@ -127,29 +133,40 @@ class WholeBodyController {
     pinocchio::SE3 anchor;
     Eigen::MatrixXd cone;  // rows x dim, in the contact frame's axes
   };
+  // Everything whose size depends on the active contacts: one per contact pattern (bitmask of active contacts),
+  // created on first use or by prewarm() (D-045). Inactive tasks keep their (zero) rows, so the level sizes depend
+  // on the pattern alone.
+  struct PatternWork {
+    Eigen::MatrixXd E, C, Es, Cs;
+    Eigen::VectorXd e, l, u, D, z, zs, lres;
+    std::vector<WeightedRows> levels;
+    std::unique_ptr<LexicographicSolver> solver;
+    int viability_row = 0;
+  };
+  PatternWork& patternWork(unsigned mask);
   void computeTerms(const Eigen::VectorXd& q, const Eigen::VectorXd& v);
-  void verify(WbcOutput& out);
+  void verify(WbcOutput& out, const PatternWork& W);
 
   const model::RobotModel& robot_;
   WbcSettings s_;
   pinocchio::Data data_;
   std::vector<Contact> contacts_;
   std::vector<std::unique_ptr<Task>> tasks_;
-  LexicographicSolver solver_;
+  LexicographicSolver::BackendFactory factory_;  // level-QP backends (fixed at construction)
+  LexSettings lex_;
+  std::vector<std::unique_ptr<PatternWork>> work_;  // indexed by the active-contact bitmask
+  PatternWork* last_ = nullptr;                     // the pattern of the last solve
   WbcState state_;
   WbcOutput out_;
-  // Workspaces.
-  Eigen::MatrixXd M_, E_, C_, Jc_;
-  Eigen::VectorXd e_, l_, u_, D_, z_, zs_, drift_;
+  // Pattern-independent workspaces.
+  Eigen::MatrixXd M_, Jc_;
+  Eigen::VectorXd drift_;
   std::vector<Eigen::Matrix<double, 6, Eigen::Dynamic>> J_;      // per contact frame Jacobian (LWA)
   std::vector<Eigen::Matrix<double, 6, 1>> rhs_;                  // per contact acceleration target
-  std::vector<WeightedRows> levels_;
   // Per-tick level grouping and verification buffers (capacity kept: no allocation after warm-up).
   std::vector<int> level_ids_;
   std::vector<std::vector<Task*>> level_tasks_;
-  Eigen::MatrixXd Es_, Cs_;
-  Eigen::VectorXd dyn_, cres_, cone_buf_, lres_, zero_nv_;
-  int viability_row_ = 0;  // first viability row of C_ (bounds l_, u_ there are in rad/s^2)
+  Eigen::VectorXd dyn_, cres_, cone_buf_, zero_nv_;
 };
 
 }  // namespace hc::wbc

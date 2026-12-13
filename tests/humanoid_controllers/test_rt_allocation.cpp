@@ -3,6 +3,7 @@
 // supervisor - must not allocate. Measured in the MPC walking loop (MuJoCo), on ticks without contact-mode
 // changes (a mode change re-sizes the WBC problem once; counted separately).
 #include "humanoid_common/config.hpp"
+#include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_estimation/kinematic_kf.hpp"
 #include "humanoid_model/robot_model.hpp"
@@ -14,8 +15,10 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <limits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 using namespace hc;
@@ -121,8 +124,9 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
   EXPECT_EQ(a_kf, 0);
   EXPECT_EQ(a_sup, 0);
   EXPECT_EQ(a_wbc, 0);
-  // Contact-mode changes re-size the WBC problem (hard set, level rows): bounded, at most twice per step.
-  RecordProperty("wbc_allocations_on_mode_changes", std::to_string(a_wbc_mode_change) + " over " + std::to_string(mode_changes) + " ticks");
+  // Contact-mode changes: per-contact-pattern workspaces, pre-warmed (D-045).
+  EXPECT_GT(mode_changes, 0);
+  EXPECT_EQ(a_wbc_mode_change, 0);
 }
 
 // Realtime scheduler: the RT thread's controller tick - including the ticks that hand an input to the MPC
@@ -181,5 +185,82 @@ TEST(RealTimePath, RealtimeSchedulerHandoffDoesNotAllocate) {
   std::printf("  realtime: measured ticks %ld (with handoffs %ld): allocations %ld | contact-mode-change ticks: %ld allocations\n",
               measured, handoff_ticks, allocs, mode_change_allocs);
   ASSERT_GT(handoff_ticks, 100);
+  EXPECT_EQ(allocs, 0);
+  EXPECT_EQ(mode_change_allocs, 0);  // per-contact-pattern workspaces, pre-warmed (D-045)
+}
+
+// Review finding 8 (D-045): the COMPLETE operational tick on the real-time thread (controllers::ControlLoop:
+// observation check -> KF -> state check -> MPC + WBC (realtime scheduler: the MPC on its worker thread) ->
+// safety supervisor) makes no heap allocation on ANY tick after the start, including contact transitions (walking),
+// policy handoffs, injected level-QP failures (with their failure classification and torque reuse), a contact
+// recovery, and a safety transition (an invalid observation: Damping). The worker's allocations are not counted
+// (the counter is per thread).
+TEST(RealTimePath, CompleteOperationalTickDoesNotAllocateIncludingTransitionsAndFailures) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  ctl.own_fallback = false;
+  ctl.setScheduler(controllers::MpcScheduler::Realtime);
+  ctl.setGait(planning::GaitMode::Walk, 0.1);
+  estimation::KinematicKf kf(robot);
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, &kf, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+  auto g = sim.groundTruth();
+  kf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
+  ctl.initialize(kf.state());
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  common::RobotObservation obs = sim.observe();
+  long allocs = 0, measured = 0, transitions = 0, failures = 0, skipped = 0;
+  std::array<bool, 2> prev{{true, true}};
+  const auto start = std::chrono::steady_clock::now();
+  const long n = 3200;  // 6.4 s
+  for (long tick = 0; tick < n; ++tick) {
+    std::this_thread::sleep_until(start + std::chrono::microseconds(2000 * tick));
+    const double t = 0.002 * static_cast<double>(tick);
+    if (tick == 2200) ctl.wbc().injectSolverFailures(3);  // numerical failures (classified; torque reused)
+    if (tick == 1600) ctl.injectEarlyTouchdown(0);         // a premature touchdown: contact loss and re-contact
+    obs = sim.observe();
+    if (tick >= n - 40) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();  // safety transition
+    const bool measure = t > 1.2;  // after the MPC start (its cold start runs on the worker)
+    const double now = sim.groundTruth().t;  // (the simulator's ground truth allocates: outside the measurement)
+    if (measure) test::startCountingAllocations();
+    loop.tick(t, now, obs, nullptr, cmd);
+    if (measure) {
+      const long a = test::stopCountingAllocations();
+      allocs += a;
+      if (a > 0 && std::getenv("HC_ALLOC_DEBUG")) {
+        unsigned long sz[8];
+        const int k = test::recordedAllocationSizes(sz, 8);
+        std::printf("  tick %ld (t %.3f): %ld allocations, contact %d%d, wbc_ok %d, recovering %d, mpc_ticked %d, sizes:", tick, t, a,
+                    ctl.status().contact[0], ctl.status().contact[1], ctl.status().wbc_ok, ctl.status().recovering, ctl.status().mpc_ticked);
+        for (int i = 0; i < k; ++i) std::printf(" %lu", sz[i]);
+        std::printf("\n");
+      }
+      ++measured;
+      if (ctl.status().contact != prev) ++transitions;
+      if (!ctl.status().wbc_ok) ++failures;
+      if (!loop.stateOk()) ++skipped;
+    }
+    prev = ctl.status().contact;
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+  }
+  std::printf("  complete tick: measured %ld ticks (contact transitions %ld, contact losses %ld, WBC failures %ld, skipped by the "
+              "checkpoints %ld), supervisor %s: allocations %ld\n",
+              measured, transitions, ctl.status().contact_losses, failures, skipped, safety::toString(sup.status().mode), allocs);
+  ASSERT_GE(transitions, 4);
+  ASSERT_GE(failures, 1);
+  ASSERT_GE(ctl.status().contact_losses, 1);
+  ASSERT_EQ(sup.status().mode, safety::Mode::Damping);
   EXPECT_EQ(allocs, 0);
 }

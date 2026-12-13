@@ -1161,3 +1161,10 @@ Bisected survived impulse while standing, N·s; full data in `benchmark_logs/r10
 
 - **M7 ≥ 1.5×: not met.**
 - **Why:** lateral pushes load the push-side foot (a crossover step is not implemented); forward pushes trigger only when the CoM is already at the toes; the MPC rarely yields a valid plan for the imposed schedule change.
+
+### Finding 8: allocation-free operational path (D-045)
+- **Complete operational tick on the RT thread:** 0 allocations over 2599 walking ticks. The run includes contact transitions, handoffs, a contact loss and re-contact, injected QP failures, and invalid observations leading to Damping.
+- **Contact-change ticks:** 0 allocations, lockstep and realtime (was 129–262 per run).
+- **Walk matrix:** identical end states.
+- **WBC demos:** 13 of 14 identical (hierarchical stepping slightly different, still passing).
+- **WBC latency:** +2–6 % median in the demos.

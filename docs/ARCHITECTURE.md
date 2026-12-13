@@ -51,7 +51,8 @@ humanoid_safety/                    safety_supervisor: checkpoints (observation,
                                     fallback/damping modes (D-035, D-040, §13)
 humanoid_wbc/                       whole-body controller: lexicographic_solver (strict / weighted levels, rank-revealing
                                     null spaces; MATHEMATICS §11), whole_body_controller (dynamics, contacts on any frame,
-                                    cones, torque limits, viability; independent verification), task.hpp/tasks.hpp (frame
+                                    cones, torque limits, viability; independent verification; per-contact-pattern workspaces,
+                                    prewarm(): no allocation in the control loop, D-045), task.hpp/tasks.hpp (frame
                                     position/orientation, CoM, momentum, posture subset, wrench, torque, acceleration)
 humanoid_controllers/               wbc_demo_controller: WBC demos with independent references (M4); mpc_wbc_controller:
                                     planner + MPC + WBC, lockstep or realtime (MPC worker thread, triple buffers; D-038);

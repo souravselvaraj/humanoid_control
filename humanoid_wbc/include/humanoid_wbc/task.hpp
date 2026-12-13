@@ -9,6 +9,7 @@
 
 #include <Eigen/Core>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ struct WbcState {
   int nv = 0, nj = 0;
   // Layout of z.
   int nz = 0, tau_offset = 0;
+  int nz_max = 0;                   // nz with every contact active: task matrices are allocated once at this width
   std::vector<int> contact_offset;  // per contact: column of its wrench in z, or -1 if inactive
   std::vector<int> contact_dim;     // 6 (surface) or 3 (point)
   double t = 0.0;                   // controller time [s] (reference evaluation)
@@ -32,10 +34,18 @@ class Task {
  public:
   Task(std::string name, int dim) : name_(std::move(name)), dim_(dim) { weight = Eigen::VectorXd::Ones(dim); }
   virtual ~Task() = default;
-  // Fill A (dim x nz) and b (dim) for the current state. Called only if active.
+  // Fill A (its first nz columns; dim x nz_max storage) and b (dim) for the current state. Called only if active;
+  // an inactive task contributes zero rows (its level keeps its size: no re-allocation, D-045).
   virtual void update(const WbcState& s) = 0;
   const std::string& name() const { return name_; }
   int dim() const { return dim_; }
+
+  // Allocate A (dim x nz_max) and b once (WholeBodyController::prewarm): a task first activated later does not
+  // allocate in the control loop (D-045).
+  void reserve(int nz_max) {
+    if (A.rows() != dim_ || A.cols() < nz_max) A.setZero(dim_, nz_max);
+    if (b.size() != dim_) b.setZero(dim_);
+  }
 
   int level = 1;             // priority (1 = highest); ignored in weighted mode
   Eigen::VectorXd weight;    // diagonal weight W (per row, >= 0); a row with weight 0 is ignored
@@ -48,8 +58,9 @@ class Task {
 
  protected:
   void resize(const WbcState& s) {
-    if (A.rows() != dim_ || A.cols() != s.nz) A.resize(dim_, s.nz);
-    A.setZero();
+    const int cols = std::max(s.nz, s.nz_max);  // allocated once at the widest contact pattern (D-045)
+    if (A.rows() != dim_ || A.cols() < cols) A.resize(dim_, cols);
+    A.leftCols(s.nz).setZero();
     if (b.size() != dim_) b.resize(dim_);
   }
 

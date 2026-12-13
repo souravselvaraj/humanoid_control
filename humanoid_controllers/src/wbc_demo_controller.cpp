@@ -153,6 +153,7 @@ void WbcDemoController::initialize(const common::RobotState& state) {
   phase_ = Phase::Stand;
   phase_t0_ = 0.0;
   swing_side_ = demo_ == Demo::SingleLeg || demo_ == Demo::StepInPlace ? 0 : -1;  // left foot swings first
+  wbc_->prewarm(state.q, state.v);  // every contact pattern's workspaces (D-045)
 }
 
 double WbcDemoController::soleHeight(const common::RobotState& state, int side) {

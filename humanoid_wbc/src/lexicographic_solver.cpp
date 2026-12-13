@@ -74,6 +74,12 @@ LexicographicSolver::~LexicographicSolver() = default;
 
 const Eigen::VectorXd& LexicographicSolver::levelShift(std::size_t k) const { return lv_.at(k)->shift; }
 
+void LexicographicSolver::prewarmClassification() {
+  if (lv_.empty() || lv_[0]->Cn.rows() == 0 || lv_[0]->Cn.cols() == 0) return;
+  LexInfo scratch;
+  classifyFirstLevelFailure(lv_[0]->Cn, lv_[0]->lb, lv_[0]->ub, scratch);
+}
+
 // Phase 1 on the first level's reduced inequalities (Cn_ y in [lb_, ub_], y = 0 at zbar): variables (y, t),
 // rows normalized by ||Cn_i|| so that t is a distance in the scaled variables. A tiny proximal term makes
 // the Hessian positive definite; it moves t* by O(delta |y*|^2), far below classify_tol.
@@ -164,7 +170,8 @@ const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen:
     LevelInfo li;
     li.rows = static_cast<int>(L.B.rows());
     li.dof_before = static_cast<int>(N->cols());
-    if (N->cols() == 0 || L.B.rows() == 0) {  // nothing left to choose, or empty level
+    // Nothing left to choose, an empty level, or a level whose tasks are all inactive (zero rows, D-045): skip.
+    if (N->cols() == 0 || L.B.rows() == 0 || L.B.isZero(0.0)) {
       li.dof_after = li.dof_before;
       if (L.B.rows() > 0) {
         W.res.noalias() = L.B * zbar_;
@@ -208,7 +215,12 @@ const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen:
     }
     W.y.setZero(N->cols());
     qp::DenseQpBackend& backend = W.backend ? *W.backend : *backend_;
-    const qp::DenseQpInfo qi = backend.solve(W.H, W.g, W.Cn, W.lb, W.ub, W.y);
+    qp::DenseQpInfo qi = backend.solve(W.H, W.g, W.Cn, W.lb, W.ub, W.y);
+    if (inject_failures_ > 0) {  // fault injection (tests)
+      --inject_failures_;
+      qi.ok = false;
+      qi.status = 1;
+    }
     li.qp_ok = qi.ok;
     li.qp_status = qi.status;
     li.qp_iterations = qi.iterations;

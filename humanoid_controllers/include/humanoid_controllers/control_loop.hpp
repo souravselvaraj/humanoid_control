@@ -51,7 +51,11 @@ class ControlLoop {
     }
     state_ok_ = obs_ok_ && (sup_ == nullptr || sup_->checkState(now, st_) == 0);
     if (!state_ok_) ++skipped_ticks_;
-    const wbc::WbcOutput& out = state_ok_ ? ctl_.update(t, st_, cmd) : skipped_;
+    // (Pointer selection, not `cond ? ctl_.update(...) : skipped_`: with a const and a non-const operand the
+    // conditional expression may materialize a copy of the whole output - allocations on every tick.)
+    const wbc::WbcOutput* outp = &skipped_;
+    if (state_ok_) outp = &ctl_.update(t, st_, cmd);
+    const wbc::WbcOutput& out = *outp;
     if (sup_ != nullptr) {
       safety::ControllerHealth h;
       h.ok = state_ok_ && out.ok && !inject_failure;

@@ -119,6 +119,11 @@ class LexicographicSolver {
   LexSettings& settings() { return s_; }
   // Rows of level k: B_k (z_first - z) of the last solve (weighted residual units; zero without refinement).
   const Eigen::VectorXd& levelShift(std::size_t k) const;
+  // Real-time preparation (D-045): size the phase-1 failure classification at the first level's dimensions of the
+  // last solve (otherwise its workspace is created on the first failure tick).
+  void prewarmClassification();
+  // Fault injection (tests): the next n level-QP solves report failure.
+  void injectFailures(int n) { inject_failures_ = n; }
 
  private:
   struct Level;  // per-level workspace (sizes persist across ticks)
@@ -131,6 +136,7 @@ class LexicographicSolver {
   Eigen::VectorXd g1_, l1_, u1_, y1_, rown_;
   std::vector<std::unique_ptr<Level>> lv_;
   NullSpaceWork ns_eq_;
+  int inject_failures_ = 0;
   Eigen::MatrixXd N0_;
   Eigen::VectorXd zbar_, eres_, Cz_;
   LexInfo info_;

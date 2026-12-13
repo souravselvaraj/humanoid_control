@@ -1203,3 +1203,37 @@ Nothing detected the loss of an active contact (`detectTouchdown` skips active c
 - `GaitPlanner.RecoveryStepIsOneStepToTheRequestedFootholdThenStanding`;
 - `RecoveryStepping.ABackwardPushBeyondTheNoStepThresholdIsCapturedByAStep`: 11.5 N·s backward stands with the step and falls without;
 - `RecoveryStepping.NoStepIsTakenStandingUndisturbedOrAfterASmallPush`.
+
+## D-045 Review of 94a2b95, finding 8: no allocation in the operational control path (2026-12-13)
+**Verified (94a2b95).**
+- The WBC allocated on contact-mode changes: 129–262 allocations per run, about twice per step. Its problem, hard sets, level rows and level QP backends were re-sized with the active contacts and tasks, and HPIPM re-created its workspaces when dimensions changed.
+- The phase-1 failure classification was sized on its first failure.
+- The apps allocated a `MotorCommand` every tick.
+- No test covered the complete tick.
+
+**Fixed.**
+- **One workspace per contact pattern** (bitmask of active contacts), each with its own lexicographic solver and level backends. Sizes are fixed per pattern, so nothing is re-sized.
+- **Inactive tasks keep their rows as zero rows.** Level sizes depend on the pattern alone. A level whose tasks are all inactive is skipped like an empty one. Zero rows leave XᵀX, the gradient and null(X) unchanged, so the solution is the same up to rounding.
+- **`WholeBodyController::prewarm`**, called by both controllers' `initialize`, does three things:
+  - reserves every task's matrices at the widest pattern;
+  - solves every contact pattern once;
+  - sizes each pattern's failure classification.
+- **Operational tick:** the apps' motor command and `ControlLoop`'s buffers are persistent.
+- **Fault injection:** `injectSolverFailures`.
+- **Not pre-warmed:** the WBC's optional proximal refinement (off by default, D-039). With it enabled, its buffers allocate on first use.
+
+**Test** (`RealTimePath.CompleteOperationalTickDoesNotAllocateIncludingTransitionsAndFailures`; RT thread, per-thread counter). The complete tick runs: observation check → KF → state check → MPC + WBC (realtime scheduler, MPC on its worker) → supervisor. Over 2599 ticks of walking it covers:
+- 11 contact transitions;
+- policy handoffs;
+- a premature touchdown, giving a contact loss and re-contact;
+- 3 injected level-QP failures (classified, torque reused);
+- 40 ticks of invalid observations, giving Damping.
+
+Result: **0 allocations.**
+- The existing tests now also require 0 on contact-change ticks (lockstep: 7 ticks; realtime: all of them).
+- The test's own `sim.groundTruth()` allocates; it was moved outside the measured window. It had been counted at first (2 per tick).
+
+**Regression:**
+- Walk matrix: identical end states.
+- WBC demo matrix: 13 of 14 identical. Hierarchical stepping, the marginal demo (D-039), differs: 8 touchdowns, no failure, max CoM error 3.43 vs 3.25 cm, pelvis 0.30 vs 0.22 rad. The zero rows change the floating-point summation order.
+- WBC latency +2–6 % median in the demos; within noise in walking.
