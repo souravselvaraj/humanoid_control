@@ -10,7 +10,7 @@ One standalone CMake project. Module naming follows legged_control (`humanoid_` 
 - Modules are created only when they contain functionality; PLAN.md §11 lists the planned ones.
 
 ```
-CMakeLists.txt, CMakePresets.json   one project; presets dev / release / release-cuda
+CMakeLists.txt, CMakePresets.json   one project; presets dev / release / release-cuda / tsan
 pyproject.toml, uv.lock             pinned build-time environment (CMake, Ninja, cmeel C++ wheels)
 cmake/Dependencies.cmake            pinned FetchContent: BLASFEO, HPIPM, MuJoCo 3.17.0, unitree_rl_gym meshes, GoogleTest
 cmake/Cuda.cmake                    optional CUDA (HC_WITH_CUDA), sm_120 laptop / sm_87 Orin, no fast-math
@@ -18,7 +18,8 @@ scripts/fetch_cuda_redist.sh        user-space CUDA 12.9.1 for the laptop (SHA-2
 
 humanoid_common/                    header-only, robot-independent: types.hpp (JointState, ImuMeasurement, RobotObservation,
                                     MotorCommand, RobotState [estimated | ground truth], ContactState), robot_io.hpp
-                                    (RobotIO interface), motor_law.hpp, config.hpp (INI-style files, D-026)
+                                    (RobotIO interface), motor_law.hpp, config.hpp (INI-style files, merge; D-026),
+                                    triple_buffer.hpp (lock-free SPSC handoff, D-038)
 humanoid_optimization/              robot-independent numerical optimization (Eigen, HPIPM; no Pinocchio, no MuJoCo)
   include/humanoid_optimization/ocp/  ocp_qp.hpp            OcpQp (structured QP, masks, soft rows, eliminated x0),
                                                             OcpQpSolution, StageView/SolutionView, KktChecker
@@ -36,26 +37,41 @@ humanoid_model/                     robot_model (Pinocchio: G1 rev_1_0, dimensio
                                     standing configuration), conventions (quaternion xyzw <-> wxyz)
 humanoid_contact/                   wrench_cone: 16-row rectangular-sole cone (friction pyramid, CoP, torsion)
 humanoid_interface/                 centroidal_ocp: CentroidalOcp : NonlinearOcp, the kinematic-centroidal G1 problem
-                                    (one pinocchio::Data per stage; MATHEMATICS §9)
+                                    (one pinocchio::Data per stage; per-stage footholds, swing targets, normal-force
+                                    ceilings; LIP input reference; MATHEMATICS §9, §14)
+humanoid_planning/                  gait_planner: contact schedule (event-based touchdown), footholds (in place / walking),
+                                    swing trajectories with heading rate, LIP/DCM CoM reference (D-033; MATHEMATICS §14)
+humanoid_mpc/                       centroidal_mpc (O1 full-step RTI runner, rejection/re-seed policy), plan_gate (the one
+                                    publication gate), policy (time-indexed policy, allocation-free sampler; §14)
+humanoid_estimation/                kinematic_kf: contact-aided linear KF (encoders, IMU, kinematics; D-034, §12)
+humanoid_safety/                    safety_supervisor: checks, torque clamp/rate, fallback/damping modes (D-035, §13)
 humanoid_wbc/                       whole-body controller: lexicographic_solver (strict / weighted levels, rank-revealing
                                     null spaces; MATHEMATICS §11), whole_body_controller (dynamics, contacts on any frame,
                                     cones, torque limits, viability; independent verification), task.hpp/tasks.hpp (frame
                                     position/orientation, CoM, momentum, posture subset, wrench, torque, acceleration)
-humanoid_controllers/               wbc_demo_controller: standing demos with independent references (M4); MPC+WBC later
+humanoid_controllers/               wbc_demo_controller: WBC demos with independent references (M4); mpc_wbc_controller:
+                                    planner + MPC + WBC, lockstep or realtime (MPC worker thread, triple buffers; D-038)
 humanoid_mujoco/                    SIMULATION ONLY (links MuJoCo): mujoco_model (load the MJCF with the fetched meshes),
                                     state_map (Pinocchio <-> MuJoCo coordinates by joint name; T(q); armature copy;
                                     MATHEMATICS §10), simulator (lockstep plant: motor law per physics step, delays,
                                     noise, ground truth, pushes, qpos log; D-028), MujocoRobotIO : common::RobotIO
-apps/g1_sim.cpp                     headless G1 simulation launcher (config file, disturbances, replay log)
+apps/g1_sim.cpp                     G1 in MuJoCo: PD fixture or WBC demos (ground truth or --estimator kf, supervisor)
+apps/g1_mpc_sim.cpp                 G1 in MuJoCo with MPC + WBC: gaits, --realtime, --estimator kf, fault injection
+apps/{sim_config,estimation_eval,safety_app}.hpp   shared app helpers (plant options, estimator errors, supervisor)
+scripts/                            wbc_demo_matrix, wbc_push_matrix, mpc_walk_matrix, mpc_push_comparison, robustness_sweep
 humanoid_examples/humanoid_g1/
   description/                      rev_1_0 URDF + MJCF (byte-identical to upstream), SOURCE.md provenance, license
   config/simulation.conf            robot, standing posture, plant options, PD fixture gains
   config/wbc.conf, wbc_weighted.conf  WBC levels, weights, gains (hierarchical / weighted)
+  config/mpc.conf                   MPC, gait and policy settings (merged over a WBC configuration)
 tools/replay.py                     OPTIONAL (uv group viz): render/view qpos logs with MuJoCo 3.17.0 (D-027)
 
 tests/                              one GoogleTest executable per file, by module:
   smoke/                            dependency smoke tests (Pinocchio, HPIPM vs ProxQP + KKT certificate, MuJoCo)
-  humanoid_optimization/, humanoid_model/, humanoid_contact/, humanoid_interface/, humanoid_mujoco/ (M2 agreement)
+  humanoid_optimization/, humanoid_model/, humanoid_contact/, humanoid_interface/, humanoid_mujoco/ (M2 agreement),
+  humanoid_wbc/, humanoid_planning/, humanoid_mpc/, humanoid_estimation/, humanoid_safety/, humanoid_common/,
+  humanoid_controllers/ (MuJoCo closed loops: WBC, MPC stand/walk, fallback, RT allocation, realtime/TSan)
+  tsan.supp                         ThreadSanitizer suppressions (MuJoCo internals only)
   support/                          humanoid_test_support: test problems (QP-as-NLP, pendulum, SO(3), relaxed
                                     barrier O3), random structured QPs, dense reformulation, FD checks, malloc counter
 bench/                              M0 micro-benchmarks, M1 solver studies, G1 standing comparison
@@ -69,7 +85,11 @@ humanoid_model                   PUBLIC Pinocchio, Eigen
 humanoid_contact                 PUBLIC Eigen
 humanoid_interface               -> humanoid_model, humanoid_contact, humanoid_optimization
 humanoid_wbc                     -> humanoid_optimization (dense QP: HPIPM, ProxQP), humanoid_model, humanoid_contact, humanoid_common
-humanoid_controllers             -> humanoid_wbc, humanoid_model, humanoid_common
+humanoid_planning                PUBLIC Pinocchio (SE3 only)
+humanoid_mpc                     -> humanoid_interface, humanoid_planning, humanoid_optimization, humanoid_model
+humanoid_estimation              -> humanoid_model, humanoid_common
+humanoid_safety                  -> humanoid_common, Eigen (independent of MPC/WBC by design)
+humanoid_controllers             -> humanoid_wbc, humanoid_mpc, humanoid_planning, humanoid_model, humanoid_common, Threads
 humanoid_common                  INTERFACE Eigen (header-only)
 humanoid_mujoco                  PUBLIC humanoid_common, MuJoCo, Pinocchio, Eigen (HC_WITH_MUJOCO; never linked by control libraries)
 humanoid_warnings                INTERFACE: warning flags for our own targets only

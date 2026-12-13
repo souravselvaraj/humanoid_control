@@ -540,3 +540,36 @@ Levels 1..p. For level k, with z = z̄_{k−1} + N_{k−1} y:
 **Tilt.** θ = arccos(R_b,zz) from the controller's base orientation (Pinocchio quaternion order (x, y, z, w)).
 
 **Modes.** Nominal and Degraded are recoverable per tick. Fallback (q_des = q at the transition, kp_hold, kd_hold, τ_ff = 0) and Damping (kp = 0, kd = kd_damp, q̇_des = 0, τ_ff = 0) are latched. Fallback is chosen only in double support; otherwise Damping.
+
+## 14. Gait references and the MPC–WBC policy (`humanoid_planning`, `humanoid_mpc`; D-032, D-033, D-036)
+**LIP / DCM CoM reference.** The LIP is c̈ = ω²(c − p) for the horizontal CoM c and ZMP p, with ω = √(g/z_c), where z_c is the standing CoM height above the mean foothold height.
+- **ZMP reference** (piecewise linear in gait time τ):
+  - single support: the stance foot plus the standing CoM offset along the foot's heading;
+  - double support: linear between consecutive supports;
+  - before the first step and after the last previewed one: the feet midpoint plus the offset.
+- **DCM.** ξ = c + ċ/ω satisfies ξ̇ = ω(ξ − p). On segment j, with p = p_a + b_j(τ − τ_a), the bounded solution is
+  - ξ(τ) = p(τ) + b_j/ω + K_j e^{ω(τ − τ_b)},
+  - with K_j = ξ(τ_b) − p(τ_b) − b_j/ω.
+  - It is computed backward from ξ = p at the end of the preview. The truncation error decays as e^{−ω Δτ}.
+- **CoM.** It satisfies ċ = ω(ξ − c). The particular solution c_p = p + (K_j/2) e^{ω(τ − τ_b)} (check: ċ_p = b + (ω K_j/2)e, and ω(ξ − c_p) = b + ω(K_j − K_j/2)e) gives
+  - c(τ) = c_p(τ) + (c(τ_a) − c_p(τ_a)) e^{−ω(τ − τ_a)},
+  - propagated forward from the reference's own anchor. ċ = ω(ξ − c) and c̈ = ω²(c − p).
+- **Re-anchoring.** At each `update()` the anchor is re-set on the current plan, so c is continuous in time; ċ may jump when an accepted touchdown changes the plan.
+
+**Input reference** (per stage, for the stage's contact mode). F = m(c̈_ref − g) acting through the ZMP reference.
+- **Single support:** w = (F, (p − p_s) × F) at the stance sole point p_s. The torque places the foot's CoP at p.
+- **Double support:** α = clamp(((p − p_r) · (p_l − p_r)) / ‖p_l − p_r‖², 0, 1) in the horizontal plane, then f_l = αF and f_r = (1 − α)F. The residual moment about p, (p_l − p)×f_l + (p_r − p)×f_r, is cancelled by equal sole torques.
+- **Lift-off ceiling (hard input bound):** f_z ≤ m g · max(0, t_lo − t_k) / T_unload for a stance stage within T_unload of its foot's planned lift-off t_lo.
+- **Stage contact modes** are taken at stage midpoints t_k + dt/2.
+
+**Policy sampling.** Exact for the OCP's explicit Euler discretization.
+- Stage k = ⌊(t − t0)/dt⌋, α = (t − t0)/dt − k.
+- q(t) = q_k ⊕ α (q_{k+1} ⊖ q_k), using Pinocchio `interpolate`.
+- v = (q_{k+1} ⊖ q_k)/dt.
+- h̄(t) = (1 − α)h̄_k + α h̄_{k+1}, which is exact because h̄ is linear in time over a stage.
+- Wrenches w_i = u_k (zero-order hold).
+- CoM reference c(q(t)). ċ_ref = h̄_lin(t), which holds identically because A_G v = m h̄. c̈_ref = g + Σf_i/m.
+- L̇_ref = Σ(p_i − c) × f_i + τ_i.
+- The WBC uses h_ref = m h̄.
+- **Validity.** Sampling outside [t0, valid_until] is refused.
+- **Activation.** A policy computed from the state at t0 is activated at t0 + T. With T ≈ 0, the WBC position and velocity references coincide with the measured state at activation, and the closed loop diverged (D-036).

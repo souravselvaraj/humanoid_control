@@ -2,17 +2,37 @@
 
 A ROS-free, research-oriented humanoid control framework: centroidal nonlinear MPC plus a torque-level whole-body controller. It uses Pinocchio, HPIPM/BLASFEO, MuJoCo, C++17 and optional CUDA. The initial target is the **Unitree G1 EDU 23-DoF**; deployment will be on the robot's onboard Jetson.
 
-**Status:** the robot-independent solvers, the G1 model, contact cone and kinematic-centroidal MPC problem exist and are tested. The MPC solver was selected on the G1 problem (D-021): O1, equality projection + HPIPM, full-step RTI-1. Next are model validation against MuJoCo, the MuJoCo runtime and the whole-body controller. See `PLAN.md` for the plan and `docs/PROGRESS.md` for status.
+**Status (2026-12-13).** In MuJoCo the G1 stands, squats, shifts its weight, balances on one leg, steps in place and walks. Walking covers forward, backward, lateral and turning motion and stopping, using our kinematic-centroidal MPC and our weighted whole-body controller.
+- **Estimated state:** the same runs work on our contact-aided Kalman filter (encoders, IMU and kinematics; the G1 has no force sensors), including with sensor noise.
+- **Schedulers:** lockstep, and a realtime scheduler with the MPC on its own thread.
+- **Safety:** an independent supervisor is in the loop.
+- **The physical robot has never been actuated.**
+
+See `docs/PROGRESS.md` for status and open items, and `docs/BENCHMARKS.md` for measured results.
 
 ## Layout
 One CMake project. Modules use the `humanoid_` prefix (naming after legged_control), each with `include/<module>/`, `src/` and one library target of the same name:
-- `humanoid_optimization`: robot-independent solvers (`ocp/`, `qp/`);
-- `humanoid_model`;
-- `humanoid_contact`;
-- `humanoid_interface`: OCP formulations;
-- `humanoid_examples/humanoid_g1/`: robot description.
 
-`tests/` and `bench/` are at the top level. Details are in `docs/ARCHITECTURE.md`.
+| module | contents |
+|---|---|
+| `humanoid_common` | types, `RobotIO`, motor law, INI config, lock-free triple buffer |
+| `humanoid_optimization` | robot-independent solvers: SQP (O1), OCP-QP (HPIPM) and dense QP backends |
+| `humanoid_model` | Pinocchio G1 model, limits, standing posture |
+| `humanoid_contact` | wrench cones |
+| `humanoid_interface` | the kinematic-centroidal OCP |
+| `humanoid_planning` | gait planner: schedule, footholds, swing, LIP CoM reference |
+| `humanoid_mpc` | MPC runner, publication gate, time-indexed policy |
+| `humanoid_wbc` | weighted and strict-hierarchical whole-body controller |
+| `humanoid_estimation` | contact-aided Kalman filter |
+| `humanoid_safety` | safety supervisor |
+| `humanoid_controllers` | WBC demonstrations, MPC + WBC controller (lockstep and realtime) |
+| `humanoid_mujoco` | simulation plant (simulation only) |
+
+- **Robot files:** `humanoid_examples/humanoid_g1/`, with the description and `config/*.conf`.
+- **Apps:** `g1_sim` and `g1_mpc_sim` in `apps/`.
+- **Tests and benchmarks:** `tests/` and `bench/`, at the top level.
+
+Details are in `docs/ARCHITECTURE.md`.
 
 ## Build (Linux x86_64; aarch64 planned for Jetson)
 Prerequisites: gcc ≥ 9, [uv](https://docs.astral.sh/uv/), network access for the first configure. FetchContent downloads pinned sources and the MuJoCo/mesh archives.
@@ -35,20 +55,36 @@ Microbenchmarks: `build/release-cuda/bench/bench_m0_cpu [cpu]` and `build/releas
 ## Simulation
 ```bash
 uv run --locked cmake --preset release && uv run --locked cmake --build --preset release
-build/release/apps/g1_sim --duration 5 --log /tmp/g1.bin                  # headless G1 in MuJoCo (PD stance fixture)
-build/release/apps/g1_sim --duration 3 --push 1.0 0.1 80 0 0               # 80 N push on the pelvis at t = 1 s for 0.1 s
 uv sync --locked --group viz                                               # optional: replay/visualization tools
-uv run --locked --group viz python tools/replay.py /tmp/g1.bin --video /tmp/g1.mp4
 ```
-WBC demonstrations (ground-truth state; MuJoCo plant):
+**Centroidal MPC + WBC** (`g1_mpc_sim`). The WBC alone stands until t = 1 s; then the MPC takes over.
+```bash
+build/release/apps/g1_mpc_sim --gait walk --vx 0.1 --duration 20 --log /tmp/walk.bin
+uv run --locked --group viz python tools/replay.py /tmp/walk.bin --video /tmp/walk.mp4
+#   --gait stand | step | walk     --vx --vy [m/s] --wz [rad/s]     --stop-at T
+#   --estimator kf      run on the Kalman-filter estimate (default: ground truth)
+#   --realtime          MPC on a worker thread, 500 Hz paced on the wall clock (default: lockstep)
+#   --push T0 DUR FX FY FZ   --inject-nan T   --inject-controller-failure T   --no-safety   --csv FILE
+#   --set key=value     any controller or plant key (e.g. --set simulation.friction=0.4 --set mpc.policy_delay=0.03)
+scripts/mpc_walk_matrix.sh [--estimator kf]       # stand, step, walk in every direction, turn, stop
+scripts/mpc_push_comparison.sh                    # push recovery, MPC + WBC vs WBC-only
+scripts/robustness_sweep.sh                       # friction, command delay, sensor noise
+```
+**WBC demonstrations** (`g1_sim`; ground truth unless `--estimator kf`):
 ```bash
 build/release/apps/g1_sim --controller wbc --demo squat --duration 10 --log /tmp/squat.bin --csv /tmp/squat.csv
 #   demos: stand | squat | shift_x | shift_y | arms | single_leg | step        (--push T0 DUR FX FY FZ for pushes)
-#   --wbc-config humanoid_examples/humanoid_g1/config/wbc_weighted.conf   (weighted WBC: the operational baseline)
-#   --set wbc.contact_kp=100                                              (override any WBC config key)
-scripts/wbc_push_matrix.sh                                                # push-recovery matrix, both modes
+#   --wbc-config humanoid_examples/humanoid_g1/config/wbc_weighted.conf   (weighted WBC: the operational baseline;
+#                                                                          default wbc.conf: strict hierarchy)
+scripts/wbc_demo_matrix.sh [out_dir [--estimator kf]]    # every demo, both modes
+scripts/wbc_push_matrix.sh                                # push-recovery matrix, both modes
 ```
-Configuration: `humanoid_examples/humanoid_g1/config/*.conf` (INI-style; `--config FILE`, `--wbc-config FILE`).
+**Configuration** (`humanoid_examples/humanoid_g1/config/`, INI style):
+- `simulation.conf`: plant, standing posture, sensor noise.
+- `wbc.conf` / `wbc_weighted.conf`: WBC tasks and solver.
+- `mpc.conf`: MPC, gait and policy settings, layered on the WBC configuration.
+
+**ThreadSanitizer** for the threaded code: `uv run --locked cmake --preset tsan && uv run --locked cmake --build --preset tsan && uv run --locked ctest --preset tsan`.
 
 ## Documentation
 | File | Contents |
