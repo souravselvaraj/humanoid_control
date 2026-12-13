@@ -343,7 +343,12 @@ Otherwise the tick counts as **rejected**, and the previous plan's shifted input
 **No winner rule this time.** The owner decides from the physically representative results.
 
 ### D-020 amendment 1 (2026-12-13): judge and formulation corrections after the first valid run
-These changes were made **after** seeing results, so they are listed here rather than folded into the protocol above. Each applies to every option identically. The evidence is bench parts D and R, in `docs/benchmark_logs/g1_standing_160735b.txt`. The run they correct is kept as `g1_standing_1b27294_gate_defect.txt`.
+These changes were made **after** seeing results, so they are listed here rather than folded into the protocol above. Each applies to every option identically. Evidence, in `docs/benchmark_logs/`:
+- item 1: `g1_diag_push_trace_pre55c3881.txt`;
+- items 3–5: `g1_diag_pre_swing_cost_pre3e7d22f.txt`, plus parts D and R of `g1_standing_160735b.txt`;
+- item 7: `g1_keep_a76e5a5.txt`.
+
+The run they correct is kept as `g1_standing_1b27294_gate_defect.txt`.
 
 1. **The stance gate tested the wrong quantity.**
    - *Old rule:* planned stage-0 sole velocity J v ≤ 1 cm/s.
@@ -353,7 +358,7 @@ These changes were made **after** seeing results, so they are listed here rather
    - **New rule:** the stage-0 stance-row residual |J v + K_c e| ≤ 1 cm/s and 0.05 rad/s. Commanded sole velocity and drift are still reported, as metrics.
 2. **Lost runs.** A run stops after 10 consecutive rejections (0.2 s on the fallback) and is reported as lost. Beyond that point the open-loop fallback on the centroidal plant produces meaningless states (metre-scale "drift").
 3. **Swing-foot pose tracking cost added** (MATHEMATICS §9). PLAN §4 specified it, but it was missing.
-   - *Without it:* the swing sole wandered 126 mm and 0.30 rad and landed 43 mm and 125 mrad off its anchor.
+   - *Without it:* the swing sole wandered 126 mm and 0.30 rad (terminal output, not archived) and landed 43 mm and 125 mrad off its anchor.
    - *With it:* 8 mm and 15 mrad at touchdown.
 4. **O3 joint-limit barrier weight.**
    - The transplanted μ_b = 1200 moves the problem off its own equilibrium. At exact standing, from gravity compensation, it ends at IterationLimit 200 with:
@@ -374,13 +379,18 @@ These changes were made **after** seeing results, so they are listed here rather
 6. **Options added after the results** (existing solver settings; no solver change):
    - "RTI-1 full step" for O1 and for the rescaled O3, using `SqpSettings::line_search = false`, which is standard SQP-RTI.
    - *Reason:* part R shows that O1 RTI-1's only failure at the push tick is the merit backtrack. α = 0.5 leaves (1 − α) of the stage-0 stance residual, 0.15 m/s. With two iterations the plan is publishable.
-   - O2 with `resetDuals()` at the push tick appears in part R only (restart from μ₀ = 1e-2). It is a diagnostic, not a closed-loop option.
+   - O2 with `resetDuals()` at the push tick appears in part R (restart from μ₀ = 1e-2) and in the item 7 policy.
+7. **Second rejection policy** (review finding).
+   - *Problem:* the default policy re-seeds the guess at the measured state on a rejected tick. That throws away the solver's progress and penalizes options that need several accumulated iterations after a disturbance. D-020 itself fixed only the applied fallback input.
+   - *Added:* part K reruns the recoverable pushes with the iterate kept and shifted as on a published tick. O2 calls `resetDuals()` at the first rejection of a streak.
+   - The applied fallback input is unchanged, and both policies are reported.
 
 ## D-021 Outcome of the G1 standing comparison (2026-12-13; awaiting the owner's decision)
 **Evidence.** BENCHMARKS.md "G1 standing comparison"; log `g1_standing_160735b.txt`; protocol D-020 with amendment 1. All results are from the laptop with the centroidal plant (no MuJoCo, no WBC). The Jetson is unmeasured.
 
-**Measured, by option**
-- **O1** (SQP + projected HPIPM) is the only option that recovers from the recoverable pushes (x +0.3, y +0.3 m/s) and passes every scenario.
+**Measured, by option.** Solve time is **not** fed back to the plant, so rows whose P99 exceeds the 20 ms period are not real-time results. That covers the O1 reference, O1 adaptive in the pushes, and O2 with 10 iterations.
+- **O1** (SQP + projected HPIPM) is the only option that recovers from both recoverable pushes (x +0.3 and y +0.3 m/s) in real time. All O1 variants recover under the re-seed policy, and O1 RTI-1 (the only O1 variant run in part K) recovers under the keep policy. O1 passes every closed-loop scenario used for comparison. Full-step RTI-1 never rejects a plan, so the rejection policy does not affect it.
+  - **Cold start** is not a strength: IterationLimit at 100 iterations, stationarity 5.6e-6, 699 ms. O2 converged in 223 iterations (851 ms); the rescaled O3 converged to its relaxed problem in 13 iterations (45 ms).
   - **RTI-1 with full steps** (standard SQP-RTI, `line_search = false`) has:
     - 0 rejections in all 525 ticks;
     - laptop P99 of 7.6 ms (quiet), 12.0 / 10.4 ms (pushes) and 8.4 ms (step);
@@ -389,14 +399,17 @@ These changes were made **after** seeing results, so they are listed here rather
   - **With the merit line search,** RTI-1 rejects 1 tick per push (a backtrack to α = 0.5 leaves half of the stage-0 stance residual) and leaves joint defects up to 15 mrad later in the horizon.
   - **RTI-2** has 0 rejections at P99 ≤ 17.5 ms. **Adaptive ≤ 4** has 0 rejections but P99 up to 32.8 ms.
 - **O2** (experimental NLP interior point) is the cheapest per tick only marginally on this problem: 1.13× median against O1 full step in quiet standing, not the 2.4–2.9× of the synthetic study. HPIPM is only 29 % of O1's tick; derivative evaluation dominates.
-  - It is **lost at every recoverable push for 1, 3 and 10 iterations**. Warm, it needs 239–265 iterations to produce a publishable plan, because μ ≈ 1e-9 leaves the slacks at the boundary and the fraction-to-boundary steps become 1e-3…1e-6. After `resetDuals()` it still needs 18–31.
+  - **Re-seed policy:** lost at both recoverable pushes for 1, 3 and 10 iterations.
+  - **Keep policy:** 1 and 3 iterations are still lost. 10 iterations recover the y push (3 rejections) at a P99 of 46.5 ms, above the 20 ms period, and are lost in x at t = 1.32 s after a 185 mm excursion.
+  - *Why:* warm, it needs 239–265 iterations to produce a publishable plan, because μ ≈ 1e-9 leaves the slacks at the boundary and the fraction-to-boundary steps become 1e-3…1e-6. After `resetDuals()` it still needs 18–31.
   - It rejects 1–3 plans at contact transitions, and its published transition plans carry stance residuals up to 2.1e-3 m/s and cone violations up to 1.3e-2 N.
   - Fixing the warm start would be solver development, which the owner has excluded.
 - **O3, transplanted parameters:** unusable on this problem. It is mis-scaled; see amendment 1, item 4.
 - **O3, rescaled** (relaxed barrier):
   - the cheapest per tick (P99 5.7 ms quiet);
   - 0 rejections in quiet standing and the step, with 5.6–7.3 mm of CoP margin;
-  - lost at every push: its RTI iterate violates the cone by more than 1 N, and it needs 4–5 iterations.
+  - **re-seed policy:** lost at both pushes, because its RTI iterate violates the cone by more than 1 N and it needs 4–5 iterations;
+  - **keep policy:** RTI-1 full step recovers the x push (3 rejections) but is lost in y; with the line search it is lost in both.
   - It is a reference for a different (relaxed) problem.
 - **Parallelization:**
   - *Measured:* evaluation speeds up 3.13× on 4 threads.

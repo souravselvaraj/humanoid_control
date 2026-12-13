@@ -162,8 +162,9 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 
 ### Findings (laptop; BENCHMARKS.md "G1 standing comparison")
 - **O1 full-step RTI-1:** 0 rejections over 525 ticks; P99 ≤ 12.0 ms.
-- **O2** is lost at every recoverable push: 239–265 warm iterations are needed to reach a publishable plan.
-- **The rescaled O3** is lost at every push (cone violation > 1 N in RTI).
+- **O2** is lost at the recoverable pushes: 239–265 warm iterations are needed to reach a publishable plan. Under the keep policy, 10 iterations recover the y push at a P99 of 46.5 ms.
+- **The rescaled O3** is lost at the pushes under re-seeding (cone violation > 1 N in RTI). Under the keep policy, full steps recover the x push.
+- **Caveat:** solve time is not fed back to the plant.
 - **The x +0.6 m/s push needs a step,** which is a physical limit (ProxQP-confirmed infeasible).
 - **Derivative evaluation is 34–59 % of the tick.** It speeds up 3.13× on 4 threads (measured).
 

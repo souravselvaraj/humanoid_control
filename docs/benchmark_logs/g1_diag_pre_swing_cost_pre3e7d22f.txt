@@ -1,0 +1,19 @@
+# bench_g1_standing: CPU 2, compiler 11.4.0; G1 rev_1_0 m = 32.11 kg, N = 25, dt = 0.02 s, mu = 0.6; plant = centroidal model
+D  capture points (LIP, z_c = 0.682 m, omega = 3.79 1/s): CoM (0.0336, 0.0001); support toe edge x 0.1163, outer edge y 0.1398
+  push x 0.3 m/s: capture offset 0.0791 m vs forward margin 0.0827 m -> inside
+  push x 0.6 m/s: capture offset 0.1582 m vs forward margin 0.0827 m -> OUTSIDE (needs a step)
+  push y 0.3 m/s: capture offset 0.0791 m vs lateral margin 0.1397 m -> inside
+D  O3 at exact standing (guess = gravity compensation): IterationLimit, it 200, stat 9.0e-06, primal 3.8e-15 | |u0 - u_ds|: force 144.39 N, torque 2.253 N m, joint vel 6.11e+00 rad/s | cone violation max 2.195e+00 (U w, N / N m) | friction use 0.98, CoP margin 21.2 mm
+D  push y, 10 substeps: O1 converged (budget 50), push (0.00, 0.30) m/s at tick 10, double support, plant 10 substep(s) of 0.002 s, ungated
+  summary: failing ticks 0 (first -1) | max drift 2.92 mm, max commanded sole vel 29.2 mm/s, max stance res 2.2e-15 m/s | final CoM speed 23.2 mm/s, CoM (33.3, 5.3) mm
+D  push y, 1 substep: O1 converged (budget 50), push (0.00, 0.30) m/s at tick 10, double support, plant 1 substep(s) of 0.020 s, ungated
+  summary: failing ticks 0 (first -1) | max drift 0.25 mm, max commanded sole vel 2.5 mm/s, max stance res 6.8e-16 m/s | final CoM speed 24.9 mm/s, CoM (33.3, 5.7) mm
+D  push x +0.3: O1 converged (budget 50), push (0.30, 0.00) m/s at tick 10, double support, plant 10 substep(s) of 0.002 s, ungated
+  summary: failing ticks 0 (first -1) | max drift 4.75 mm, max commanded sole vel 47.5 mm/s, max stance res 2.2e-15 m/s | final CoM speed 22.9 mm/s, CoM (38.8, 0.1) mm
+D  push x +0.6: O1 converged (budget 50), push (0.60, 0.00) m/s at tick 10, double support, plant 10 substep(s) of 0.002 s, ungated
+  tick 30 (t 0.60) status QpFailure        it 19 | gate pass  | stance res 2.1e-05 m/s, commanded sole vel 648.3 mm/s, drift 64.83 mm | cone 3.55e-15 swing 0.00e+00 q-lim 0.00e+00 v-lim 0.00e+00
+     last QP: hpipm MaxIterations it 100 | kkt stat 2.2e-02 dyn 2.8e-17 eq 3.0e-16 prim 2.8e-18 | alpha 0.000
+     ProxQP dense verdict on the failing QP (nz 1785): PRIMAL INFEASIBLE, iterations 44, primal res 3.83e-04
+  summary: failing ticks 1 (first 30) | max drift 64.83 mm, max commanded sole vel 648.3 mm/s, max stance res 2.1e-05 m/s | final CoM speed 302.2 mm/s, CoM (120.8, -20.9) mm
+D  step in place: O1 converged (budget 50), push (0.00, 0.00) m/s at tick 10, left step 1.0-1.4 s, plant 10 substep(s) of 0.002 s, ungated
+  summary: failing ticks 0 (first -1) | max drift 43.06 mm, max commanded sole vel 430.6 mm/s, max stance res 2.2e-15 m/s | final CoM speed 7.9 mm/s, CoM (33.5, -1.5) mm

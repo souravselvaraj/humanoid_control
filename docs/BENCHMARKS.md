@@ -488,6 +488,10 @@ O2's cost is dominated by stage-wise work: evaluation, projection, condensing, l
   - swing-foot tracking cost.
 - **Plant:** the same centroidal model with 10 Euler substeps and the input held (D-019 deviation 2). **No MuJoCo, no WBC.**
 - **Gate:** D-020 with amendment 1.
+- **Rejection policies:**
+  - *Default:* a rejected tick applies the previous plan's shifted input and re-seeds the guess at the measured state.
+  - *Part K, "keep":* the same applied input, but the solver iterate is kept and shifted; O2 also calls `resetDuals()`.
+- **Solve time is not fed back to the plant.** The plan is applied as if computed instantly, so any row whose P99 exceeds the 20 ms period is not a real-time result.
 - **Hardware:** laptop CPU 2 pinned, governor and EPP `performance`, AC power, Release build, gcc 11.4, kernel 7.1.1.
 - **Log:** `benchmark_logs/g1_standing_160735b.txt`, commit `160735b`. **The Jetson is unmeasured; every latency here is preliminary.**
 
@@ -569,7 +573,7 @@ The "push" columns are the scenarios with a recoverable push (x +0.3, y +0.3). E
   - O2: ≤ 1.3e-2 in the step scenario;
   - O3: the RTI iterate violates by more than 1 N after the push, so it was rejected. In part R it reaches 0.82 N; converged, it reaches 0.
 - **CoP:** O1 and O2 put the CoP on the conservative sole rectangle (margin 0.0 mm) during the push and the single-support phase. The rescaled O3 keeps 5.6–7.3 mm of margin in the step, which is the barrier's effect.
-- **Friction:** use reaches 0.71 (x push, one pyramid face) and 1.00 (y push, pyramid corner = the true cone). No unloaded stance foot carries a tangential force; the cone forbids it.
+- **Friction:** use reaches 0.71 in the x push (one pyramid face saturated) and 1.00 in the y push. The y-push maxima coincide with a nearly unloaded stance foot (5–6 ticks with f_z ≤ 1e-9 N), where the ratio has little physical meaning. The cone rows force f_t = 0 and τ = 0 at f_z = 0.
 
 ### 6. Joint limits
 - **Published plans:** 0 violation of joint position and velocity limits for every option.
@@ -580,7 +584,19 @@ The "push" columns are the scenarios with a recoverable push (x +0.3, y +0.3). E
 - **x +0.6 m/s is not used to compare solvers.** It needs a step: the capture offset is 158 mm against a support margin of 83 mm. The converged reference becomes QP-infeasible at t = 0.60 s, confirmed by ProxQP.
 - **x +0.3 m/s:** every O1 variant recovers. CoM excursion is 35.2 mm for the reference and 35.2–41.6 mm for the RTI variants; final CoM speed is 0.
 - **y +0.3 m/s:** every O1 variant recovers. Excursion is 19.8–24.9 mm.
-- **O2 and both O3 variants are lost in both recoverable pushes.**
+- **O2 and both O3 variants are lost in both recoverable pushes under the default policy.** Under the keep policy (part K, `g1_keep_a76e5a5.txt`), see the table below.
+
+**Recoverable pushes under the keep policy (part K)**
+
+| option | push x +0.3 | push y +0.3 |
+|---|---|---|
+| O1 RTI-1 (line search) | recovers: 1 rejection, excursion 41.5 mm, P99 10.2 ms; published stance residual ≤ 5.0e-3 m/s | recovers: 1 rejection, 24.9 mm, P99 9.0 ms; ≤ 7.0e-3 m/s |
+| O2, 1 and 3 iterations | lost at the push | lost at the push |
+| O2, 10 iterations | lost at t = 1.32 s after 18 rejections and 185 mm excursion | recovers: 3 rejections, 35.6 mm, **P99 46.5 ms** (> 20 ms period) |
+| O3 RTI-1, rescaled | lost at the push | lost at the push |
+| O3 RTI-1 full step, rescaled | recovers: 3 rejections, 52.8 mm, P99 6.3 ms; published stance residual ≤ 2.8e-3 m/s | lost at the push (cone) |
+
+Keeping the iterate lets O1 RTI-1 publish plans with larger stance residuals (≤ 7e-3 m/s) than re-seeding does (≤ 8e-5 m/s), though still within the gate.
 
 **Push tick, iterations to the first publishable plan** (part R; each call continues from the previous iterate)
 
@@ -597,8 +613,8 @@ The "push" columns are the scenarios with a recoverable push (x +0.3, y +0.3). E
 | O1 RTI-1 full step | 0/100 | 0/150 | 0/150 | 0/125 |
 | O1 RTI-1 (line search) | 0 | 1 | 1 | 0 |
 | O1 RTI-2, adaptive | 0 | 0 | 0 | 0 |
-| O2 (1 / 3 / 10 iterations) | 0 | lost | lost | 3 / 3 / 1 (all in the transition window) |
-| O3, rescaled (line search / full step) | 0 / 0 | lost | lost | 0 / 0 |
+| O2 (1 / 3 / 10 iterations) | 0 | lost (keep policy: lost / lost / lost) | lost (keep: lost / lost / 3) | 3 / 3 / 1 (all in the transition window) |
+| O3, rescaled (line search / full step) | 0 / 0 | lost (keep policy: lost / 3) | lost (keep: lost / lost) | 0 / 0 |
 
 ### 9. Contact transitions (left step, 1.0–1.4 s)
 - **O1 RTI-1 full step:** 0 rejections; transition-window P99 8.4 ms; full-horizon defects ≤ 0.46 mm and 0.82 mrad.
@@ -614,7 +630,7 @@ The "push" columns are the scenarios with a recoverable push (x +0.3, y +0.3). E
 
 Assuming every stage-local phase reaches the measured 3.13× on 4 threads:
 - O1 full step: 6.1 → 3.2 ms (1.9×), bounded at 3.5× by HPIPM;
-- O2, 1 iteration: 5.4 → 1.9 ms (2.9×), bounded at about 29×;
+- O2, 1 iteration: 5.4 → 1.9 ms (2.9×), bounded at about 32×;
 - O3, rescaled: 5.0 → 1.7 ms (2.9×).
 
 O2's structure is therefore the better GPU or many-core target. Its algorithmic weakness after disturbances (above) comes first.
