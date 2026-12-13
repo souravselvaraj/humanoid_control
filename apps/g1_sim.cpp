@@ -160,7 +160,7 @@ int main(int argc, char** argv) {
                      ds.phase.c_str(), out.ok, ds.fallback, ds.com_ref.x(), ds.com_ref.y(), ds.com_ref.z(), ds.com.x(), ds.com.y(), ds.com.z(),
                      ds.orientation_error, out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), ds.contact[0],
                      ds.contact[1], ds.swing_ref.z(), ds.swing.z(), tr, robot.jointNames()[static_cast<std::size_t>(tj)].c_str(), out.solve_us,
-                     out.total_us, out.dynamics_residual, out.level_residual.size(), wbc::toString(out.status), out.reason.empty() ? "-" : out.reason.c_str(),
+                     out.total_us, out.dynamics_residual, out.level_residual.size(), wbc::toString(out.status), out.reason[0] == '\0' ? "-" : out.reason,
                      gt.foot_contacts[0], gt.foot_contacts[1], applied, gt.other_contacts, out.lex.failed_level,
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_status : 0,
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_iterations : 0, out.lex.hard_infeasibility,

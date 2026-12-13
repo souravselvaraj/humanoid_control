@@ -76,6 +76,9 @@ class MpcWbcController {
   const mpc::MpcPolicy& activePolicy() const { return active_; }
 
   bool shadow = false;
+  // Diagnostics (D-036): use only part of the policy. references: CoM position/velocity, pelvis orientation and
+  // rate, angular momentum, joint posture; feedforward: CoM acceleration, angular momentum rate, wrenches.
+  bool use_policy_references = true, use_policy_feedforward = true;
   double settle_time = 0.5;            // [s] anchors re-captured on the settled feet
   int max_reuse = 5;                   // ticks
 
@@ -91,9 +94,16 @@ class MpcWbcController {
   std::unique_ptr<mpc::CentroidalMpc> mpc_;
   planning::GaitPlanner planner_;
   mpc::PolicySampler sampler_;
-  mpc::MpcPolicy active_, pending_;
-  bool has_pending_ = false;
-  double pending_at_ = 0.0;
+  // Published policies waiting for their availability time t0 + policy_delay (lockstep model of the
+  // policy latency; a fixed ring, no allocation). The most recent available one becomes active.
+  static constexpr int kPendingSlots = 4;
+  mpc::MpcPolicy active_;
+  std::array<mpc::MpcPolicy, kPendingSlots> pending_;
+  std::array<double, kPendingSlots> pending_at_{};
+  std::array<bool, kPendingSlots> pending_used_{};
+  int freePendingSlot();
+  void activateDuePolicies(double t);
+  void publishPending(int slot, double t);
   double mpc_start_ = 1.0, mpc_period_ = 0.02, policy_delay_ = 0.02, next_mpc_ = 0.0, unload_time_ = 0.1;
   bool mpc_started_ = false, anchors_settled_ = false;
   planning::GaitMode gait_mode_ = planning::GaitMode::Stand;

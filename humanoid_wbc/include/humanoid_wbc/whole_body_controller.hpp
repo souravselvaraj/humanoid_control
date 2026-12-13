@@ -60,7 +60,7 @@ struct WbcOutput {
   bool ok = false;               // usable: solved and independently verified
   bool degraded = false;         // a lower level failed numerically; higher levels and hard rows hold
   LexStatus status = LexStatus::Ok;
-  std::string reason;            // why not ok
+  const char* reason = "";       // why not ok (static string: no allocation)
   Eigen::VectorXd a, tau;
   std::vector<Eigen::Matrix<double, 6, 1>> wrench;  // per contact [f; tau] world axes (zero if inactive; point: tau = 0)
   // Independent verification at the returned z (physical units).
@@ -128,6 +128,11 @@ class WholeBodyController {
   std::vector<Eigen::Matrix<double, 6, Eigen::Dynamic>> J_;      // per contact frame Jacobian (LWA)
   std::vector<Eigen::Matrix<double, 6, 1>> rhs_;                  // per contact acceleration target
   std::vector<WeightedRows> levels_;
+  // Per-tick level grouping and verification buffers (capacity kept: no allocation after warm-up).
+  std::vector<int> level_ids_;
+  std::vector<std::vector<Task*>> level_tasks_;
+  Eigen::MatrixXd Es_, Cs_;
+  Eigen::VectorXd dyn_, cres_, cone_buf_, lres_, zero_nv_;
 };
 
 }  // namespace hc::wbc

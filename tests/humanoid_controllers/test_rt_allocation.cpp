@@ -1,0 +1,122 @@
+// Heap allocations on the real-time path (PLAN §8): after warm-up, one 500 Hz tick of every component the
+// RT thread runs - WBC solve, gait planner update and sampling, policy sampling, state estimator, safety
+// supervisor - must not allocate. Measured in the MPC walking loop (MuJoCo), on ticks without contact-mode
+// changes (a mode change re-sizes the WBC problem once; counted separately).
+#include "humanoid_common/config.hpp"
+#include "humanoid_controllers/mpc_wbc_controller.hpp"
+#include "humanoid_estimation/kinematic_kf.hpp"
+#include "humanoid_model/robot_model.hpp"
+#include "humanoid_mujoco/simulator.hpp"
+#include "humanoid_safety/safety_supervisor.hpp"
+#include "support/malloc_counter.hpp"
+
+#include <Eigen/Geometry>
+#include <gtest/gtest.h>
+
+#include <cstdio>
+
+using namespace hc;
+
+TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  ctl.setGait(planning::GaitMode::Walk, 0.1);
+  estimation::KinematicKf kf(robot);
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  kf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  mpc::PolicySampler sampler(robot);
+  mpc::PolicySample sample;
+  sampler.allocate(sample);
+  long a_wbc = 0, a_plan = 0, a_sample = 0, a_kf = 0, a_sup = 0, measured = 0, a_wbc_mode_change = 0, mode_changes = 0;
+  std::array<bool, 2> prev_contact{{true, true}};
+  int diag_printed = 0;
+  for (long tick = 0; tick < 3500; ++tick) {  // 7 s: settle, MPC start, a few steps
+    const double t = 0.002 * static_cast<double>(tick);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    const common::RobotObservation obs = sim.observe();
+    const auto contact = ctl.status().contact;
+    const bool measure = t > 4.0 && !ctl.status().mpc_ticked;  // warm (several steps done); skip lockstep MPC ticks
+    if (measure) {
+      // Components individually, as the RT thread would run them (copies of the planner keep the controller intact).
+      planning::GaitPlanner p = ctl.planner();
+      std::array<pinocchio::SE3, 2> soles{{ctl.planner().foothold(0), ctl.planner().foothold(1)}};
+      test::startCountingAllocations();
+      p.update(t, {false, false}, soles);
+      for (int k = 0; k <= 25; ++k) (void)p.sample(t + 0.02 * k);
+      a_plan += test::stopCountingAllocations();
+      test::startCountingAllocations();
+      (void)sampler.sample(ctl.activePolicy(), t, sample);
+      a_sample += test::stopCountingAllocations();
+      test::startCountingAllocations();
+      kf.update(obs, contact, 0.002);
+      a_kf += test::stopCountingAllocations();
+      ++measured;
+    } else {
+      kf.update(obs, contact, 0.002);
+    }
+    // The controller tick (lockstep MPC inside on MPC ticks): count only its WBC part on non-MPC ticks.
+    const bool mode_change = contact != prev_contact;
+    prev_contact = contact;
+    if (measure) test::startCountingAllocations();
+    const auto& out = ctl.update(t, st, cmd);
+    if (measure && !ctl.status().mpc_ticked) {
+      const long n = test::stopCountingAllocations();
+      if (mode_change || ctl.status().contact != contact) {
+        a_wbc_mode_change += n;
+        ++mode_changes;
+      } else {
+        a_wbc += n;
+        if (n > 0 && diag_printed < 3) {  // diagnostics: sizes of the first allocations of an offending tick
+          unsigned long sz[16];
+          const int k = test::recordedAllocationSizes(sz, 16);
+          std::printf("  WBC tick t = %.3f: %ld allocations, sizes:", t, n);
+          for (int i = 0; i < k; ++i) std::printf(" %lu", sz[i]);
+          std::printf("\n");
+          ++diag_printed;
+        }
+      }
+    } else if (measure) {
+      test::stopCountingAllocations();
+    }
+    safety::ControllerHealth h;
+    h.ok = out.ok;
+    h.double_support = ctl.status().contact[0] && ctl.status().contact[1];
+    if (measure) test::startCountingAllocations();
+    sup.apply(g.t, obs, st, h, cmd);
+    if (measure) a_sup += test::stopCountingAllocations();
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+  }
+  std::printf("  measured ticks %ld: allocations WBC tick %ld, planner %ld, policy sampling %ld, KF %ld, supervisor %ld | WBC on "
+              "contact-mode-change ticks %ld (over %ld ticks)\n",
+              measured, a_wbc, a_plan, a_sample, a_kf, a_sup, a_wbc_mode_change, mode_changes);
+  ASSERT_GT(measured, 500);
+  EXPECT_EQ(a_plan, 0);
+  EXPECT_EQ(a_sample, 0);
+  EXPECT_EQ(a_kf, 0);
+  EXPECT_EQ(a_sup, 0);
+  EXPECT_EQ(a_wbc, 0);
+  // Contact-mode changes re-size the WBC problem (hard set, level rows): bounded, at most twice per step.
+  RecordProperty("wbc_allocations_on_mode_changes", std::to_string(a_wbc_mode_change) + " over " + std::to_string(mode_changes) + " ticks");
+}

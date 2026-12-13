@@ -27,7 +27,7 @@ constexpr double kGravity = 9.81;
 }  // namespace
 
 WholeBodyController::WholeBodyController(const model::RobotModel& robot, WbcSettings settings)
-    : robot_(robot), s_(settings), data_(robot.model()), solver_(qp::makeDenseQpBackend(settings.backend, settings.qp), settings.lex) {
+    : robot_(robot), s_(settings), data_(robot.model()), solver_(settings.backend, settings.qp, settings.lex) {
   const auto& m = robot_.model();
   state_.model = &m;
   state_.data = &data_;
@@ -79,7 +79,8 @@ Task& WholeBodyController::task(const std::string& name) {
 // All model terms for this tick (Pinocchio; spatial quantities [lin; ang], frames LOCAL_WORLD_ALIGNED).
 void WholeBodyController::computeTerms(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   const auto& m = robot_.model();
-  const Eigen::VectorXd zero = Eigen::VectorXd::Zero(m.nv);
+  if (zero_nv_.size() != m.nv) zero_nv_.setZero(m.nv);  // drift accelerations (a = 0); member: no per-tick allocation
+  const Eigen::VectorXd& zero = zero_nv_;
   pinocchio::crba(m, data_, q);  // includes model.armature (D-025)
   M_ = data_.M;
   M_.triangularView<Eigen::StrictlyLower>() = M_.transpose().triangularView<Eigen::StrictlyLower>();
@@ -98,7 +99,15 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   const int nv = m.nv, nj = model::RobotModel::kNj;
   const double mg = robot_.mass() * kGravity;
   WbcOutput& out = out_;
-  out = WbcOutput{};
+  // Reset in place (a fresh WbcOutput would release every buffer's capacity each tick).
+  out.ok = out.degraded = false;
+  out.status = LexStatus::Ok;
+  out.reason = "";
+  out.dynamics_residual = out.contact_residual = out.cone_violation = out.torque_violation = 0.0;
+  out.viability_conflicts = 0;
+  out.infeasible_group = nullptr;
+  out.infeasible_index = -1;
+  out.level_residual.clear();
   computeTerms(q, v);
 
   // ---- layout ------------------------------------------------------------------------------------------
@@ -177,10 +186,10 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     const Eigen::Matrix3d RT = data_.oMf[c.frame].rotation().transpose();  // world -> contact axes
     const int rows = static_cast<int>(c.cone.rows());
     if (st.contact_dim[i] == 6) {
-      C_.block(row, o, rows, 3) = c.cone.leftCols(3) * RT;
-      C_.block(row, o + 3, rows, 3) = c.cone.rightCols(3) * RT;
+      C_.block(row, o, rows, 3).noalias() = c.cone.leftCols(3) * RT;  // noalias: no product temporary
+      C_.block(row, o + 3, rows, 3).noalias() = c.cone.rightCols(3) * RT;
     } else {
-      C_.block(row, o, rows, 3) = c.cone * RT;
+      C_.block(row, o, rows, 3).noalias() = c.cone * RT;
     }
     u_.segment(row, rows).setZero();
     row += rows;
@@ -208,18 +217,29 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   }
 
   // ---- task levels -----------------------------------------------------------------------------------------
-  std::map<int, std::vector<Task*>> by_level;
+  // Group the active tasks by level (ascending), in member storage (no allocation after warm-up).
+  level_ids_.clear();
   for (auto& tk : tasks_) {
     if (!tk->active) continue;
     tk->update(st);
-    by_level[s_.mode == WbcMode::Weighted ? 1 : tk->level].push_back(tk.get());
+    const int lvl = s_.mode == WbcMode::Weighted ? 1 : tk->level;
+    if (std::find(level_ids_.begin(), level_ids_.end(), lvl) == level_ids_.end()) level_ids_.push_back(lvl);
   }
-  levels_.resize(by_level.size());
-  std::size_t li = 0;
-  for (auto& [lvl, tlist] : by_level) {
+  std::sort(level_ids_.begin(), level_ids_.end());
+  if (level_tasks_.size() < level_ids_.size()) level_tasks_.resize(level_ids_.size());
+  for (auto& lt : level_tasks_) lt.clear();
+  for (auto& tk : tasks_) {
+    if (!tk->active) continue;
+    const int lvl = s_.mode == WbcMode::Weighted ? 1 : tk->level;
+    const auto it = std::find(level_ids_.begin(), level_ids_.end(), lvl);
+    level_tasks_[static_cast<std::size_t>(it - level_ids_.begin())].push_back(tk.get());
+  }
+  levels_.resize(level_ids_.size());
+  for (std::size_t li = 0; li < level_ids_.size(); ++li) {
+    const std::vector<Task*>& tlist = level_tasks_[li];
     int rows = 0;
     for (Task* tk : tlist) rows += tk->dim();
-    WeightedRows& W = levels_[li++];
+    WeightedRows& W = levels_[li];
     W.B.setZero(rows, nz);
     W.r.resize(rows);
     int r = 0;
@@ -232,13 +252,13 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     }
   }
   // Scaled hard constraints.
-  const Eigen::MatrixXd Es = E_ * D_.asDiagonal();
-  const Eigen::MatrixXd Cs = C_ * D_.asDiagonal();
+  Es_.noalias() = E_ * D_.asDiagonal();
+  Cs_.noalias() = C_ * D_.asDiagonal();
   out.setup_us = usSince(t0);
 
   // ---- solve ---------------------------------------------------------------------------------------------
   const auto t1 = std::chrono::steady_clock::now();
-  out.lex = solver_.solve(Es, e_, Cs, l_, u_, levels_, zs_);
+  out.lex = solver_.solve(Es_, e_, Cs_, l_, u_, levels_, zs_);  // copy into persistent storage (no allocation once sized)
   out.infeasible_group = nullptr;
   out.infeasible_index = -1;
   if (out.lex.worst_row >= 0) {  // row layout of C_ above: cones (active contacts in order), torque, viability
@@ -268,7 +288,11 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     const int o = st.contact_offset[i];
     if (o >= 0) out.wrench[i].head(st.contact_dim[i]) = z_.segment(o, st.contact_dim[i]);
   }
-  for (const auto& W : levels_) out.level_residual.push_back((W.B * zs_ - W.r).norm());
+  for (const auto& W : levels_) {
+    lres_.noalias() = W.B * zs_;
+    lres_ -= W.r;
+    out.level_residual.push_back(lres_.norm());
+  }
   verify(out);
   out.total_us = usSince(t0);
   return out;
@@ -280,21 +304,25 @@ void WholeBodyController::verify(WbcOutput& out) {
   const int nv = m.nv, nj = model::RobotModel::kNj;
   const double mg = robot_.mass() * kGravity;
   const WbcState& st = state_;
-  Eigen::VectorXd dyn = M_ * out.a + data_.nle;
+  Eigen::VectorXd& dyn = dyn_;
+  dyn.noalias() = M_ * out.a;
+  dyn += data_.nle;
   dyn.tail(nj) -= out.tau;
   double contact = 0.0, cone = 0.0;
   for (std::size_t i = 0; i < contacts_.size(); ++i) {
     const int o = st.contact_offset[i];
     if (o < 0) continue;
     const int dim = st.contact_dim[i];
-    dyn -= J_[i].topRows(dim).transpose() * out.wrench[i].head(dim);
-    contact = std::max(contact, (J_[i].topRows(dim) * out.a - rhs_[i].head(dim)).lpNorm<Eigen::Infinity>() /
-                                    std::max(1.0, rhs_[i].head(dim).lpNorm<Eigen::Infinity>()));
+    dyn.noalias() -= J_[i].topRows(dim).transpose() * out.wrench[i].head(dim);
+    cres_.noalias() = J_[i].topRows(dim) * out.a;
+    cres_ -= rhs_[i].head(dim);
+    contact = std::max(contact, cres_.lpNorm<Eigen::Infinity>() / std::max(1.0, rhs_[i].head(dim).lpNorm<Eigen::Infinity>()));
     const Eigen::Matrix3d RT = data_.oMf[contacts_[i].frame].rotation().transpose();
-    Eigen::VectorXd wl(dim);
-    wl.head(3) = RT * out.wrench[i].head<3>();
-    if (dim == 6) wl.tail(3) = RT * out.wrench[i].tail<3>();
-    cone = std::max(cone, (contacts_[i].cone * wl).maxCoeff() / mg);
+    Eigen::Matrix<double, 6, 1> wl = Eigen::Matrix<double, 6, 1>::Zero();
+    wl.head<3>() = RT * out.wrench[i].head<3>();
+    if (dim == 6) wl.tail<3>() = RT * out.wrench[i].tail<3>();
+    cone_buf_.noalias() = contacts_[i].cone * wl.head(dim);
+    cone = std::max(cone, cone_buf_.maxCoeff() / mg);
   }
   out.dynamics_residual = dyn.lpNorm<Eigen::Infinity>() / std::max(1.0, data_.nle.lpNorm<Eigen::Infinity>());
   out.contact_residual = contact;
@@ -307,7 +335,7 @@ void WholeBodyController::verify(WbcOutput& out) {
   else if (out.contact_residual > s_.tol_contact) out.reason = "contact residual";
   else if (out.cone_violation > s_.tol_cone) out.reason = "cone violation";
   else if (out.torque_violation > s_.tol_torque) out.reason = "torque limit";
-  out.ok = solved && out.reason.empty();
+  out.ok = solved && out.reason[0] == '\0';
   (void)nv;
 }
 

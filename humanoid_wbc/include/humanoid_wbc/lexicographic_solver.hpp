@@ -11,8 +11,10 @@
 #include "humanoid_optimization/qp/dense_qp.hpp"
 
 #include <Eigen/Core>
+#include <Eigen/QR>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace hc::wbc {
@@ -71,30 +73,50 @@ struct LexInfo {
   double total_us = 0.0;
 };
 
+// Workspace of nullSpaceAndParticular (reused: no allocation while the dimensions stay the same).
+struct NullSpaceWork {
+  Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr;
+  Eigen::MatrixXd Mt, Q;
+  Eigen::VectorXd hws, pb, w1;
+};
+
 class LexicographicSolver {
  public:
+  // One backend shared by every level (re-created by the backend when consecutive levels differ in size).
   explicit LexicographicSolver(std::unique_ptr<qp::DenseQpBackend> backend, LexSettings s = {});
-  LexInfo solve(const Eigen::MatrixXd& E, const Eigen::VectorXd& e, const Eigen::MatrixXd& C, const Eigen::VectorXd& l,
-                const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels, Eigen::VectorXd& z);
+  // One backend per level, created on first use: no re-creation when the levels differ (real-time use).
+  LexicographicSolver(const std::string& backend, qp::DenseQpSettings qp, LexSettings s = {});
+  ~LexicographicSolver();
+  // The returned reference is valid until the next solve. After warm-up, and while the dimensions of the
+  // hard set and of every level stay the same, a solve does not allocate (test_rt_allocation).
+  const LexInfo& solve(const Eigen::MatrixXd& E, const Eigen::VectorXd& e, const Eigen::MatrixXd& C, const Eigen::VectorXd& l,
+                       const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels, Eigen::VectorXd& z);
   const qp::DenseQpBackend& backend() const { return *backend_; }
   LexSettings& settings() { return s_; }
 
  private:
-  void classifyFirstLevelFailure(const Eigen::MatrixXd& C, LexInfo& info);
-  std::unique_ptr<qp::DenseQpBackend> backend_;
+  struct Level;  // per-level workspace (sizes persist across ticks)
+  void classifyFirstLevelFailure(const Eigen::MatrixXd& Cn, const Eigen::VectorXd& lb, const Eigen::VectorXd& ub, LexInfo& info);
+  std::unique_ptr<qp::DenseQpBackend> backend_;  // shared (first constructor) or null
+  std::string backend_name_;
+  qp::DenseQpSettings qp_settings_;
   std::unique_ptr<qp::DenseQpBackend> phase1_;  // HPIPM, for failure classification
   LexSettings s_;
   Eigen::MatrixXd H1_, C1_;
   Eigen::VectorXd g1_, l1_, u1_, y1_, rown_;
-  // Workspaces (reused; Eigen reallocates only when dimensions grow or change).
-  Eigen::MatrixXd N_, X_, H_, Cn_, Nnew_;
-  Eigen::VectorXd zbar_, g_, lb_, ub_, y_, Cz_;
+  std::vector<std::unique_ptr<Level>> lv_;
+  NullSpaceWork ns_eq_;
+  Eigen::MatrixXd N0_;
+  Eigen::VectorXd zbar_, eres_, Cz_;
+  LexInfo info_;
 };
 
 // Null-space basis and minimum-norm particular solution of M x = b via column-pivoted QR of M^T.
-// Returns the rank; N has orthonormal columns spanning null(M); x is the minimum-norm least-squares
-// solution (exact if consistent).
+// Returns the rank; N has orthonormal columns spanning null(M); x (if b and x given) is the minimum-norm
+// least-squares solution (exact if consistent). With a workspace w nothing is allocated once sized.
+int nullSpaceAndParticular(const Eigen::MatrixXd& M, const Eigen::VectorXd* b, double rank_tol, Eigen::MatrixXd& N, Eigen::VectorXd* x,
+                           NullSpaceWork& w);
 int nullSpaceAndParticular(const Eigen::MatrixXd& M, const Eigen::VectorXd& b, double rank_tol, Eigen::MatrixXd& N,
-                           Eigen::VectorXd* x);
+                           Eigen::VectorXd* x);  // convenience (allocates a workspace)
 
 }  // namespace hc::wbc

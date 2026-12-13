@@ -685,7 +685,7 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 - **Cause of the small-delay instability: not identified.**
   - With delay ≈ 0, every activation re-anchors the WBC references at the measured state, so the WBC's own position feedback on plan-versus-actual errors vanishes.
   - Stronger MPC posture or momentum costs made it worse (σ_joint 0.05 and 0.02, σ_hlin 0.01: falls at 5–10 s).
-  - The asynchronous architecture has a delay of at least the solve time (6–9 ms on the laptop), so the operating range is stable. M8 must still keep the delay ≥ 6 ms or explain the mode.
+  - ~~The asynchronous architecture has a delay of at least the solve time (6–9 ms on the laptop), so the operating range is stable.~~ **Overstated, corrected in D-036.** Walking needs at least 10 ms, and activation must be at a fixed delay.
 - **Stepping in place with MPC + WBC fails (open).**
   - N = 25, dt = 0.02: falls after the first step.
     - **Hypothesis (not isolated):** the 0.5 s horizon ends at touchdown when the foot lifts off. The advisor's reading is that the reference was physically infeasible instead: with `com_sway = 0` it held the CoM at the feet midpoint through single support. See the quasi-static result below.
@@ -799,3 +799,45 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 - **Supervisor in the loop:**
   - all WBC demos and the MPC walking matrix give identical results, staying nominal throughout;
   - **one exception:** hierarchical stepping, 1846 degraded ticks, where a joint goes slightly past its URDF position limit (within the margin) during the known pelvis excursions (D-031).
+
+## D-036 Policy delay: the mechanism, and fixed-delay activation for the realtime scheduler (2026-12-13)
+**Sweep on the current code.** Lockstep, ground truth, 15 s each; `mpc.policy_delay` may now be up to 2 MPC periods (pending-policy ring).
+
+| delay [ms] | 0 | 2 | 4 | 6 | 10 | 20 | 30 | 40 |
+|---|---|---|---|---|---|---|---|---|
+| stand | falls | falls | stands | stands | stands | stands | stands | stands |
+| walk 0.1 m/s | falls | falls | falls | falls (9 steps) | 12 steps | 12 steps | 12 steps | 12 steps |
+
+All stable runs published every plan. The CoM error rises slowly with delay: 1.4, 2.3, 2.7 and 2.9 mm at 10, 20, 30 and 40 ms.
+
+**Mechanism.** The advisor's discriminators, run at delay 0 while standing:
+- With only the policy's feed-forward used (CoM acceleration, angular momentum rate, wrenches) and the position and velocity references held at standing, it is **stable** (700/700 plans published, CoM error 1 mm).
+- With only the policy's position and velocity references, it **falls**.
+- So the instability comes from the references, not the feed-forward.
+  - With (near-)zero delay, every activation re-anchors the WBC's CoM, pelvis, posture and momentum references at the state just measured. The WBC's own position and velocity feedback on plan-versus-actual errors therefore vanishes.
+  - All regulation is then left to one RTI iteration per 20 ms, which is not enough here.
+  - With a delay, the references are the plan's *prediction* for the current time, and the WBC corrects the prediction error.
+
+**Decision for the realtime scheduler (M8).** A policy computed from the state at t0 becomes active at **exactly t0 + T** (T = one MPC period, 20 ms), never on arrival. This is the validated lockstep case. A policy that arrives after t0 + T is a counted deadline miss: the previous policy stays active within its validity, and then the stale handling applies.
+- Laptop MPC P99 is 8–11 ms (maximum 18.7 ms) against T = 20 ms.
+- **The Jetson is unmeasured.** If its solve time exceeds 20 ms, T must grow; 30 and 40 ms were stable here.
+
+**Allocation (PLAN §8; `test_rt_allocation`).**
+- **What was measured:** in MPC walking, after warm-up, one 500 Hz tick of the WBC, gait planner (update plus sampling the full horizon), policy sampler, KF and supervisor.
+- **Before:** the WBC allocated about 46 times per tick.
+  - a per-tick `std::map` of levels;
+  - a fresh `WbcOutput` each tick, which discarded every buffer's capacity;
+  - scaled-matrix temporaries;
+  - `LexInfo` returned by value;
+  - QR and product temporaries;
+  - one HPIPM backend re-created whenever consecutive levels differed in size;
+  - a zero-vector temporary;
+  - cone-block product temporaries.
+- **After:**
+  - per-level workspaces and backends;
+  - member buffers;
+  - `noalias()` products;
+  - a persistent `LexInfo`;
+  - `WbcOutput::reason` as a static `const char*`.
+  **0 allocations per steady tick in every component.** Contact-mode changes still allocate (129 allocations over 7 mode-change ticks), because they re-size the problem. Pre-sizing everything to maximum capacity is an open item.
+- The WBC demo matrix reproduces revision 2 exactly, latency excluded.

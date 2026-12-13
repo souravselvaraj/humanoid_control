@@ -102,6 +102,8 @@ int main(int argc, char** argv) {
   }
   controllers::MpcWbcController ctl(robot, ccfg, q_nominal);
   ctl.shadow = shadow;
+  ctl.use_policy_references = ccfg.getBool("mpc.use_policy_references", true);
+  ctl.use_policy_feedforward = ccfg.getBool("mpc.use_policy_feedforward", true);
   if (gait == "stand") ctl.setGait(planning::GaitMode::Stand);
   else if (gait == "step") ctl.setGait(planning::GaitMode::StepInPlace);
   else if (gait == "walk") ctl.setGait(planning::GaitMode::Walk, vx, vy, wz);

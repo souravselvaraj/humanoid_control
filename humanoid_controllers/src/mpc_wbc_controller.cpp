@@ -144,18 +144,46 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   }
   mpc_ = std::make_unique<mpc::CentroidalMpc>(robot_, q_nominal, ms);
   active_ = mpc_->makePolicy();
-  pending_ = mpc_->makePolicy();
+  for (auto& p : pending_) p = mpc_->makePolicy();
   sampler_.allocate(st_.sample);
   mpc_start_ = c.getDouble("mpc.start_time");
   mpc_period_ = c.getDouble("mpc.dt");
   policy_delay_ = c.getDouble("mpc.policy_delay");
   unload_time_ = c.getDouble("gait.unload_time");
-  if (policy_delay_ < 0.0 || policy_delay_ > mpc_period_ + 1e-12)
-    throw std::invalid_argument("mpc.policy_delay must be in [0, mpc.dt] (one pending policy)");
+  if (policy_delay_ < 0.0 || policy_delay_ > (kPendingSlots - 2) * mpc_period_ + 1e-12)
+    throw std::invalid_argument("mpc.policy_delay must be in [0, 2 mpc.dt] (pending-policy ring)");
   if (mpc_start_ < settle_time) throw std::invalid_argument("mpc.start_time must be after the anchor settling (0.5 s)");
 }
 
 MpcWbcController::~MpcWbcController() = default;
+
+int MpcWbcController::freePendingSlot() {
+  int oldest = 0;
+  for (int k = 0; k < kPendingSlots; ++k) {
+    if (!pending_used_[static_cast<std::size_t>(k)]) return k;
+    if (pending_at_[static_cast<std::size_t>(k)] < pending_at_[static_cast<std::size_t>(oldest)]) oldest = k;
+  }
+  return oldest;  // ring full (cannot happen with policy_delay <= 2 dt): the oldest pending policy is dropped
+}
+
+void MpcWbcController::publishPending(int slot, double t) {
+  pending_used_[static_cast<std::size_t>(slot)] = true;
+  pending_at_[static_cast<std::size_t>(slot)] = t + policy_delay_;
+}
+
+void MpcWbcController::activateDuePolicies(double t) {
+  int best = -1;
+  for (int k = 0; k < kPendingSlots; ++k) {
+    const auto kk = static_cast<std::size_t>(k);
+    if (!pending_used_[kk] || pending_at_[kk] > t + 1e-9) continue;
+    if (best < 0 || pending_at_[kk] > pending_at_[static_cast<std::size_t>(best)]) best = k;
+  }
+  if (best < 0) return;
+  std::swap(active_, pending_[static_cast<std::size_t>(best)]);  // vectors swap buffers: no allocation
+  for (int k = 0; k < kPendingSlots; ++k)  // the activated one and any older due ones are consumed
+    if (pending_used_[static_cast<std::size_t>(k)] && pending_at_[static_cast<std::size_t>(k)] <= t + 1e-9)
+      pending_used_[static_cast<std::size_t>(k)] = false;
+}
 
 void MpcWbcController::setGait(planning::GaitMode mode, double vx, double vy, double wz) {
   gait_mode_ = mode;
@@ -242,7 +270,7 @@ void MpcWbcController::setSwingReferences(double t) {
     const bool unloading = c && ps.time_to_liftoff[ii] < unload_time_;
     unload_[ii]->active = unloading;
     unload_[ii]->lambda_ref.setZero();
-    wrench_[ii]->active = c && !unloading && st_.policy_ok && !shadow;
+    wrench_[ii]->active = c && !unloading && st_.policy_ok && !shadow && use_policy_feedforward;
   }
 }
 
@@ -272,17 +300,19 @@ void MpcWbcController::setPolicyReferences(double t) {
       break;
     }
   if (shadow) return;
-  com_->c_ref = s.com;
-  com_->dc_ref = s.com_vel;
-  com_->ddc_ref = s.com_acc;
-  const Eigen::Quaterniond qb(s.q(6), s.q(3), s.q(4), s.q(5));  // Pinocchio stores (x, y, z, w)
-  base_->R_ref = qb.toRotationMatrix();
-  base_->w_ref = base_->R_ref * s.v.segment<3>(3);  // LOCAL -> world
+  if (use_policy_references) {
+    com_->c_ref = s.com;
+    com_->dc_ref = s.com_vel;
+    const Eigen::Quaterniond qb(s.q(6), s.q(3), s.q(4), s.q(5));  // Pinocchio stores (x, y, z, w)
+    base_->R_ref = qb.toRotationMatrix();
+    base_->w_ref = base_->R_ref * s.v.segment<3>(3);  // LOCAL -> world
+    am_->h_ref.tail<3>() = robot_.mass() * s.hbar.tail<3>();
+    posture_->q_ref = s.q.tail(model::RobotModel::kNj);
+    posture_->dq_ref = s.v.tail(model::RobotModel::kNj);
+  }
   base_->dw_ref.setZero();
-  am_->h_ref.tail<3>() = robot_.mass() * s.hbar.tail<3>();
-  am_->hdot_ref.tail<3>() = s.ang_momentum_rate;
-  posture_->q_ref = s.q.tail(model::RobotModel::kNj);
-  posture_->dq_ref = s.v.tail(model::RobotModel::kNj);
+  com_->ddc_ref = use_policy_feedforward ? s.com_acc : Eigen::Vector3d::Zero();
+  am_->hdot_ref.tail<3>() = use_policy_feedforward ? s.ang_momentum_rate : Eigen::Vector3d::Zero();
   // The arm task keeps the nominal arm posture (set in initialize()): arms used as reaction masses struck
   // the torso (D-031/D-032); the MPC is told so through its arm posture tolerance.
   for (int i = 0; i < 2; ++i) wrench_[static_cast<std::size_t>(i)]->lambda_ref = s.wrench[static_cast<std::size_t>(i)];
@@ -304,40 +334,34 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
     planner_.setMode(shadow ? planning::GaitMode::Stand : gait_mode_);
     planner_.setVelocity(gait_cmd_(0), gait_cmd_(1), gait_cmd_(2));
     planner_.update(t, {false, false}, {wbc_->contactAnchor(0), wbc_->contactAnchor(1)});
-    st_.mpc_info = mpc_->initialize(t, state.q, state.v, planner_, pending_);
+    const int slot = freePendingSlot();
+    st_.mpc_info = mpc_->initialize(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
     st_.mpc_ticked = true;
     ++st_.mpc_ticks;
     if (st_.mpc_info.published) {
       ++st_.mpc_published;
-      has_pending_ = true;
-      pending_at_ = t + policy_delay_;
+      publishPending(slot, t);
     }
     next_mpc_ = t + mpc_period_;
     mpc_started_ = true;
+    activateDuePolicies(t);  // zero delay
   } else if (mpc_started_) {
     std::array<bool, 2> touch{};
     std::array<pinocchio::SE3, 2> soles;
     detectTouchdown(state, touch, soles);
     applyGaitEvents(planner_.update(t, touch, soles));
-    auto activate = [&] {
-      if (has_pending_ && t >= pending_at_ - 1e-9) {
-        std::swap(active_, pending_);  // vectors swap buffers: no allocation
-        has_pending_ = false;
-      }
-    };
-    activate();  // a policy computed one period ago becomes available now (before this tick's solve)
     if (t >= next_mpc_ - 1e-9) {
-      st_.mpc_info = mpc_->update(t, state.q, state.v, planner_, pending_);
+      const int slot = freePendingSlot();
+      st_.mpc_info = mpc_->update(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
       st_.mpc_ticked = true;
       ++st_.mpc_ticks;
       if (st_.mpc_info.published) {
         ++st_.mpc_published;
-        has_pending_ = true;
-        pending_at_ = t + policy_delay_;
+        publishPending(slot, t);
       }
       next_mpc_ += mpc_period_;
     }
-    activate();  // zero delay: this tick's policy
+    activateDuePolicies(t);  // policies whose availability time t0 + delay has come (zero delay: this tick's)
   }
   if (mpc_started_) {
     st_.phase = shadow ? "shadow" : "mpc";

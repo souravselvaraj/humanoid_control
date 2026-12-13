@@ -113,3 +113,11 @@ endif()
 # humanoid_safety: fault injection on the supervisor.
 humanoid_add_test(test_safety_supervisor humanoid_safety/test_safety_supervisor.cpp)
 target_link_libraries(test_safety_supervisor PRIVATE humanoid_safety)
+
+# Real-time path: no heap allocation per tick (WBC, planner, policy sampling, KF, supervisor).
+if(HC_WITH_MUJOCO)
+  humanoid_add_test(test_rt_allocation humanoid_controllers/test_rt_allocation.cpp support/malloc_counter.cpp)
+  target_link_libraries(test_rt_allocation PRIVATE humanoid_controllers humanoid_estimation humanoid_safety humanoid_mujoco)
+  target_include_directories(test_rt_allocation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_definitions(test_rt_allocation PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
+endif()
