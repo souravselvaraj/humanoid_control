@@ -7,8 +7,8 @@
 // Each sample: perturb x0, solve (cold / warm primal / warm primal-dual from the previous sample),
 // time pack/solve/unpack, then check KKT independently (not timed).
 // Usage: bench_m1_ocp_qp [cpu] [budget_seconds_per_config]
-#include "ocp/ocp_qp.hpp"
-#include "qp/hpipm_ocp_solver.hpp"
+#include "humanoid_optimization/ocp/ocp_qp.hpp"
+#include "humanoid_optimization/qp/hpipm_ocp_solver.hpp"
 #include "support/random_ocp_qp.hpp"
 #include "timing.hpp"
 

@@ -564,26 +564,38 @@ Python is never used at runtime.
 ## 11. Repository organization
 Directories and abstractions are created only when needed; there is no empty scaffolding.
 
-**Modules, in creation order:**
-- `src/core`
-- `src/model`
-- `src/contact`
-- `src/ocp` + `src/qp` (robot-agnostic)
-- `src/mpc`
-- `src/wbc`
-- `src/estimation`
-- `src/reference`
-- `src/safety`
-- `src/runtime`
-- `src/io/{mujoco,unitree}`
+**Layout** (owner decision 2026-12-13, D-023). The naming follows legged_control (Qiayuan Liao), with the `humanoid_` prefix, inside **one standalone CMake project**: no ROS package structure, no catkin.
+- Each module is a top-level directory with `include/<module>/`, `src/` and `CMakeLists.txt`, and builds one library target with the module's name.
+- Headers are included as `"<module>/<file>.hpp"`.
+- The C++ namespace stays `hc` (sub-namespaces unchanged).
+- A module is created only when it contains actual functionality.
 
-Plus `apps/`, `tests/` and `bench/`.
+| module | responsibility | status |
+|---|---|---|
+| `humanoid_optimization` | robot-independent numerical solvers: `ocp/` (OCP-QP data, KKT checker, equality projection, scaling, `NonlinearOcp`, SQP) and `qp/` (HPIPM backends); experimental O2 as the separate target `humanoid_optimization_nlp_ipm` | exists |
+| `humanoid_model` | Pinocchio robot model, frames, limits, conventions | exists |
+| `humanoid_contact` | contact geometry and wrench cones | exists |
+| `humanoid_interface` | OCP formulations for the robot (kinematic-centroidal `CentroidalOcp`) | exists |
+| `humanoid_mpc` | MPC execution: warm starting, policy generation and management | when first needed |
+| `humanoid_wbc` | torque-level whole-body control | when first needed |
+| `humanoid_estimation` | state estimation | when first needed |
+| `humanoid_controllers` | controller composition (MPC + WBC + safety per tick) | when first needed |
+| `humanoid_planning` | references and contact schedules | when first needed |
+| `humanoid_safety` | safety supervisor (§9) | when first needed |
+| `humanoid_mujoco` | direct MuJoCo simulation backend (simulation only) | when first needed |
+| `humanoid_hw` | Unitree SDK2 I/O | when first needed |
+| `humanoid_common` | shared types (observations, commands, time) | when first needed |
+| `humanoid_examples/humanoid_g1/` | G1 robot description (URDF, MJCF, provenance) and robot-specific configuration | exists (description) |
 
-**Dependency graph:**
+Plus `tests/` (one subdirectory per module, `smoke/` and the shared `support/` library) and `bench/`.
+
+**Dependency graph** (current, then planned):
 ```
-core ← model(Pinocchio) ← contact ← {mpc, wbc, estimation, reference};   core ← ocp ← qp(HPIPM | CUDA)
-mpc → ocp, qp;  wbc → qp(dense);  safety → core, model;  runtime → all;  io/* implement RobotIO
+humanoid_optimization (Eigen, HPIPM) <- humanoid_interface -> humanoid_model (Pinocchio), humanoid_contact (Eigen)
+planned: humanoid_mpc -> humanoid_interface, humanoid_optimization;  humanoid_wbc -> humanoid_model, humanoid_contact, dense QP;
+         humanoid_controllers -> mpc, wbc, estimation, safety;  humanoid_mujoco and humanoid_hw implement the robot I/O
 ```
+Control libraries never link MuJoCo or Unitree SDK2.
 
 **Style:** composition and concrete classes; no plugin systems, factories, global state or duplicate state representations. There is **one** configuration system (YAML, introduced when needed). Mathematical formulation lives separately from numerical solvers. MPC and WBC are each independently executable and testable.
 

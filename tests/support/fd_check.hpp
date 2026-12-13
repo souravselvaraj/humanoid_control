@@ -3,7 +3,7 @@
 // Jacobians, box-row coordinates, and symmetry/PSD of the Gauss-Newton Hessian.
 #pragma once
 
-#include "ocp/nonlinear_ocp.hpp"
+#include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
 
 #include <gtest/gtest.h>
 

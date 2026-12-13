@@ -3,7 +3,7 @@
 // Equality rows (both sides active, lb == ub) go to the equality block; inactive sides get +-1e20.
 #pragma once
 
-#include "ocp/ocp_qp.hpp"
+#include "humanoid_optimization/ocp/ocp_qp.hpp"
 
 #include <Eigen/Dense>
 #include <vector>

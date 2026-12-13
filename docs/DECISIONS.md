@@ -478,3 +478,33 @@ The solver-selection experiment is complete; there are no further synthetic solv
    - Model mismatch, contact transitions and disturbances on the full rigid-body simulation.
    - Measured results kept separate from inferred ones.
 9. **Next deliverable.** A MuJoCo video or live demonstration of G1 standing, squatting, weight shifting and balancing with our WBC; then MPC integration.
+
+## D-023 Repository layout and naming (owner, 2026-12-13)
+**Decision.** Module naming follows legged_control (Qiayuan Liao), using the `humanoid_` prefix, inside one standalone CMake project. Not reproduced: the ROS package structure, catkin, and legged_control's unneeded abstractions. Layout and module list: PLAN.md §11 and ARCHITECTURE.md.
+- Each module is `humanoid_<name>/{include/humanoid_<name>/, src/, CMakeLists.txt}` with one library target of the same name.
+- The C++ namespace stays `hc`, with sub-namespaces unchanged, so `hc::mpc::CentroidalOcp` now lives in `humanoid_interface`.
+- Modules are created only when they contain functionality.
+
+**The refactoring is structural only.** No formulation, algorithm, tolerance or controller behavior changed. Verification:
+- the same 17 test executables and 80 tests pass;
+- dev and release presets build without warnings;
+- every benchmark builds.
+
+**Path and target mapping** (older entries in this file, BENCHMARKS.md and `benchmark_logs/` use the old names):
+
+| old | new |
+|---|---|
+| `src/ocp/*.hpp`, `src/qp/*.hpp` | `humanoid_optimization/include/humanoid_optimization/{ocp,qp}/` |
+| `src/ocp/*.cpp`, `src/qp/*.cpp` | `humanoid_optimization/src/{ocp,qp}/` |
+| `src/model/` | `humanoid_model/{include/humanoid_model,src}/` |
+| `src/contact/` | `humanoid_contact/{include/humanoid_contact,src}/` |
+| `src/mpc/centroidal_ocp.*` | `humanoid_interface/{include/humanoid_interface,src}/` |
+| `robots/g1_23dof/` | `humanoid_examples/humanoid_g1/description/` |
+| `tests/{ocp,model,contact,mpc}/` | `tests/{humanoid_optimization,humanoid_model,humanoid_contact,humanoid_interface}/` |
+| targets `hc_ocp`, `hc_qp_hpipm`, `hc_sqp` | `humanoid_optimization` (one library; the old sub-libraries existed only for internal dependency hygiene) |
+| `hc_nlp_ipm` | `humanoid_optimization_nlp_ipm` (kept separate: experimental, frozen) |
+| `hc_model`, `hc_contact`, `hc_mpc` | `humanoid_model`, `humanoid_contact`, `humanoid_interface` |
+| `hc_warnings`, `hc_test_support`, `hc_add_test` | `humanoid_warnings`, `humanoid_test_support`, `humanoid_add_test` |
+| `HC_ROBOTS_DIR` + `/g1_23dof/` | `HC_G1_DESCRIPTION_DIR` |
+
+**Consequence.** `humanoid_interface` now links HPIPM transitively, through `humanoid_optimization`. Before, `hc_mpc` linked only the HPIPM-free `hc_ocp`. Its sources still include only `ocp/nonlinear_ocp.hpp` from the solver module.

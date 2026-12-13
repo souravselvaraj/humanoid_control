@@ -1,69 +1,69 @@
 # Test helper: one GoogleTest executable per file, discovered by CTest.
-function(hc_add_test name)
+function(humanoid_add_test name)
   add_executable(${name} ${ARGN})
-  target_link_libraries(${name} PRIVATE GTest::gtest_main hc_warnings)
-  target_compile_definitions(${name} PRIVATE HC_ROBOTS_DIR="${HC_ROBOTS_DIR}")
+  target_link_libraries(${name} PRIVATE GTest::gtest_main humanoid_warnings)
+  target_compile_definitions(${name} PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DESCRIPTION_DIR}")
   gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
 endfunction()
 
 # M0 smoke tests: verify that each pinned dependency builds, links and computes correctly.
-hc_add_test(test_smoke_pinocchio smoke/test_smoke_pinocchio.cpp)
+humanoid_add_test(test_smoke_pinocchio smoke/test_smoke_pinocchio.cpp)
 target_link_libraries(test_smoke_pinocchio PRIVATE pinocchio::pinocchio)
 
-hc_add_test(test_smoke_qp smoke/test_smoke_qp.cpp)
+humanoid_add_test(test_smoke_qp smoke/test_smoke_qp.cpp)
 target_link_libraries(test_smoke_qp PRIVATE hpipm proxsuite::proxsuite Eigen3::Eigen)
 
 if(HC_WITH_MUJOCO)
-  hc_add_test(test_smoke_mujoco smoke/test_smoke_mujoco.cpp)
+  humanoid_add_test(test_smoke_mujoco smoke/test_smoke_mujoco.cpp)
   target_link_libraries(test_smoke_mujoco PRIVATE mujoco::mujoco)
   target_compile_definitions(test_smoke_mujoco PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
 endif()
 
-# M1: optimal-control layer.
-add_library(hc_test_support STATIC support/dense_qp.cpp support/random_ocp_qp.cpp support/qp_transforms.cpp)
-target_include_directories(hc_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(hc_test_support PUBLIC hc_ocp Eigen3::Eigen PRIVATE hc_warnings)
+# humanoid_optimization (robot-independent solvers) and the shared test support library.
+add_library(humanoid_test_support STATIC support/dense_qp.cpp support/random_ocp_qp.cpp support/qp_transforms.cpp)
+target_include_directories(humanoid_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(humanoid_test_support PUBLIC humanoid_optimization Eigen3::Eigen PRIVATE humanoid_warnings)
 
-hc_add_test(test_ocp_qp_hpipm ocp/test_ocp_qp_hpipm.cpp)
-target_link_libraries(test_ocp_qp_hpipm PRIVATE hc_qp_hpipm hc_test_support proxsuite::proxsuite)
+humanoid_add_test(test_ocp_qp_hpipm humanoid_optimization/test_ocp_qp_hpipm.cpp)
+target_link_libraries(test_ocp_qp_hpipm PRIVATE humanoid_optimization humanoid_test_support proxsuite::proxsuite)
 
-hc_add_test(test_qp_failure_paths ocp/test_qp_failure_paths.cpp)
-target_link_libraries(test_qp_failure_paths PRIVATE hc_qp_hpipm hc_test_support)
+humanoid_add_test(test_qp_failure_paths humanoid_optimization/test_qp_failure_paths.cpp)
+target_link_libraries(test_qp_failure_paths PRIVATE humanoid_optimization humanoid_test_support)
 
 # Interposes malloc: only in this executable (incompatible with sanitizer builds).
-hc_add_test(test_qp_allocation ocp/test_qp_allocation.cpp support/malloc_counter.cpp)
-target_link_libraries(test_qp_allocation PRIVATE hc_qp_hpipm hc_test_support)
+humanoid_add_test(test_qp_allocation humanoid_optimization/test_qp_allocation.cpp support/malloc_counter.cpp)
+target_link_libraries(test_qp_allocation PRIVATE humanoid_optimization humanoid_test_support)
 
-hc_add_test(test_problem_derivatives ocp/test_problem_derivatives.cpp)
-target_link_libraries(test_problem_derivatives PRIVATE hc_sqp hc_test_support)
+humanoid_add_test(test_problem_derivatives humanoid_optimization/test_problem_derivatives.cpp)
+target_link_libraries(test_problem_derivatives PRIVATE humanoid_optimization humanoid_test_support)
 
-hc_add_test(test_sqp ocp/test_sqp.cpp)
-target_link_libraries(test_sqp PRIVATE hc_sqp hc_test_support)
+humanoid_add_test(test_sqp humanoid_optimization/test_sqp.cpp)
+target_link_libraries(test_sqp PRIVATE humanoid_optimization humanoid_test_support)
 
-hc_add_test(test_sqp_allocation ocp/test_sqp_allocation.cpp support/malloc_counter.cpp)
-target_link_libraries(test_sqp_allocation PRIVATE hc_sqp hc_test_support)
+humanoid_add_test(test_sqp_allocation humanoid_optimization/test_sqp_allocation.cpp support/malloc_counter.cpp)
+target_link_libraries(test_sqp_allocation PRIVATE humanoid_optimization humanoid_test_support)
 
-hc_add_test(test_receding_horizon ocp/test_receding_horizon.cpp)
-target_link_libraries(test_receding_horizon PRIVATE hc_sqp hc_test_support)
+humanoid_add_test(test_receding_horizon humanoid_optimization/test_receding_horizon.cpp)
+target_link_libraries(test_receding_horizon PRIVATE humanoid_optimization humanoid_test_support)
 
-hc_add_test(test_equality_projection ocp/test_equality_projection.cpp)
-target_link_libraries(test_equality_projection PRIVATE hc_qp_hpipm hc_test_support proxsuite::proxsuite)
+humanoid_add_test(test_equality_projection humanoid_optimization/test_equality_projection.cpp)
+target_link_libraries(test_equality_projection PRIVATE humanoid_optimization humanoid_test_support proxsuite::proxsuite)
 
 # Interposes malloc (allocation test inside).
-hc_add_test(test_sqp_projection ocp/test_sqp_projection.cpp support/malloc_counter.cpp)
-target_link_libraries(test_sqp_projection PRIVATE hc_sqp hc_test_support)
+humanoid_add_test(test_sqp_projection humanoid_optimization/test_sqp_projection.cpp support/malloc_counter.cpp)
+target_link_libraries(test_sqp_projection PRIVATE humanoid_optimization humanoid_test_support)
 
-hc_add_test(test_qp_scaling ocp/test_qp_scaling.cpp support/malloc_counter.cpp)
-target_link_libraries(test_qp_scaling PRIVATE hc_qp_hpipm hc_test_support)
+humanoid_add_test(test_qp_scaling humanoid_optimization/test_qp_scaling.cpp support/malloc_counter.cpp)
+target_link_libraries(test_qp_scaling PRIVATE humanoid_optimization humanoid_test_support)
 
-# EXPERIMENTAL O2 (interposes malloc for the allocation test).
-hc_add_test(test_nlp_ipm ocp/test_nlp_ipm.cpp support/malloc_counter.cpp)
-target_link_libraries(test_nlp_ipm PRIVATE hc_nlp_ipm hc_test_support)
+# EXPERIMENTAL O2, frozen (interposes malloc for the allocation test).
+humanoid_add_test(test_nlp_ipm humanoid_optimization/test_nlp_ipm.cpp support/malloc_counter.cpp)
+target_link_libraries(test_nlp_ipm PRIVATE humanoid_optimization_nlp_ipm humanoid_test_support)
 
-# M2/M3 (G1 standing problem): contact geometry and robot model.
-hc_add_test(test_wrench_cone contact/test_wrench_cone.cpp)
-target_link_libraries(test_wrench_cone PRIVATE hc_contact proxsuite::proxsuite)
-hc_add_test(test_robot_model model/test_robot_model.cpp)
-target_link_libraries(test_robot_model PRIVATE hc_model)
-hc_add_test(test_centroidal_ocp mpc/test_centroidal_ocp.cpp)
-target_link_libraries(test_centroidal_ocp PRIVATE hc_mpc hc_sqp hc_test_support)
+# humanoid_contact, humanoid_model, humanoid_interface (G1 kinematic-centroidal problem).
+humanoid_add_test(test_wrench_cone humanoid_contact/test_wrench_cone.cpp)
+target_link_libraries(test_wrench_cone PRIVATE humanoid_contact proxsuite::proxsuite)
+humanoid_add_test(test_robot_model humanoid_model/test_robot_model.cpp)
+target_link_libraries(test_robot_model PRIVATE humanoid_model)
+humanoid_add_test(test_centroidal_ocp humanoid_interface/test_centroidal_ocp.cpp)
+target_link_libraries(test_centroidal_ocp PRIVATE humanoid_interface humanoid_optimization humanoid_test_support)

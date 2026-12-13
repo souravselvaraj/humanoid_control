@@ -19,7 +19,7 @@
 
 namespace {
 
-const std::string kUrdf = std::string(HC_ROBOTS_DIR) + "/g1_23dof/g1_23dof_rev_1_0.urdf";
+const std::string kUrdf = std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.urdf";
 
 // Independent check of the total mass: sum every <mass value="..."/> in the URDF text.
 double sumUrdfMasses(const std::string& path) {

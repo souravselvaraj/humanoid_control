@@ -7,8 +7,8 @@
 // evaluate() is allocation-free (preallocated scratch).
 #pragma once
 
-#include "ocp/nonlinear_ocp.hpp"
-#include "ocp/ocp_qp.hpp"
+#include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
+#include "humanoid_optimization/ocp/ocp_qp.hpp"
 
 #include <cmath>
 #include <vector>

@@ -16,9 +16,9 @@
 //   B2 warm-started RTI (1 iteration/tick, shifted guess) with per-component breakdown and heap
 //   allocation count.
 // Usage: bench_m1_profile [cpu] [samples] [parts: A, B or AB]
-#include "ocp/ocp_qp.hpp"
-#include "ocp/sqp_solver.hpp"
-#include "qp/hpipm_ocp_solver.hpp"
+#include "humanoid_optimization/ocp/ocp_qp.hpp"
+#include "humanoid_optimization/ocp/sqp_solver.hpp"
+#include "humanoid_optimization/qp/hpipm_ocp_solver.hpp"
 #include "support/malloc_counter.hpp"
 #include "support/problems/linear_ocp.hpp"
 #include "support/qp_transforms.hpp"

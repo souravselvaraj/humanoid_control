@@ -28,17 +28,22 @@ include(cmake/Dependencies.cmake)
 add_compile_definitions(EIGEN_DONT_PARALLELIZE)
 
 # Warning set applied to our own targets only (never to third-party code).
-add_library(hc_warnings INTERFACE)
-target_compile_options(hc_warnings INTERFACE
+add_library(humanoid_warnings INTERFACE)
+target_compile_options(humanoid_warnings INTERFACE
   $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wconversion -Wno-sign-conversion>)
 
-set(HC_ROBOTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/robots")
+# Robot description files (URDF, MJCF, provenance) of the G1 example.
+set(HC_G1_DESCRIPTION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/humanoid_examples/humanoid_g1/description")
 
 if(HC_WITH_CUDA)
   include(cmake/Cuda.cmake)
 endif()
 
-add_subdirectory(src)
+# Modules (one library each; see docs/ARCHITECTURE.md). Order follows the dependency graph.
+add_subdirectory(humanoid_optimization)
+add_subdirectory(humanoid_model)
+add_subdirectory(humanoid_contact)
+add_subdirectory(humanoid_interface)
 
 if(HC_BUILD_TESTS)
   enable_testing()

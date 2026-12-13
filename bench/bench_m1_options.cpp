@@ -13,8 +13,8 @@
 // Part S: synthetic humanoid-shaped nonlinear OCPs (x+ = Ax + Bu + b + 0.3 tanh(Mx)), contact schedule
 //   moving by one stage per tick; cold convergence and warm RTI ticks.
 // Usage: bench_m1_options [cpu] [parts: P S C] [rti ticks]
-#include "ocp/nlp_ipm_solver.hpp"
-#include "ocp/sqp_solver.hpp"
+#include "humanoid_optimization/ocp/nlp_ipm_solver.hpp"
+#include "humanoid_optimization/ocp/sqp_solver.hpp"
 #include "support/dense_qp.hpp"
 #include "support/original_problem.hpp"
 #include "support/problems/linear_ocp.hpp"

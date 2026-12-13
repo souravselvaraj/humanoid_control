@@ -10,7 +10,7 @@
 // de/dtheta = Jr^-1(e)). Boxes: |tau_i| <= tau_max; |omega_i| <= omega_max (stages >= 1).
 #pragma once
 
-#include "ocp/nonlinear_ocp.hpp"
+#include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
 #include "support/so3.hpp"
 
 #include <vector>

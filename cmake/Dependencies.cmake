@@ -90,7 +90,7 @@ if(HC_WITH_MUJOCO)
     INTERFACE_INCLUDE_DIRECTORIES "${mujoco_SOURCE_DIR}/include")
   message(STATUS "MuJoCo 3.17.0: ${mujoco_SOURCE_DIR}")
 
-  # G1 meshes from the same pinned unitree_rl_gym commit as robots/g1_23dof (BSD-3). Not committed
+  # G1 meshes from the same pinned unitree_rl_gym commit as humanoid_examples/humanoid_g1/description (BSD-3). Not committed
   # (~52 MB). Twenty of the MJCF mesh geoms are collision geoms (self-collision, knee/hand contact),
   # so simulation must load them; stripping meshes would silently change the plant.
   FetchContent_Declare(unitree_rl_gym

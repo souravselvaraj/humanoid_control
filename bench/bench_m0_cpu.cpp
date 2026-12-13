@@ -119,7 +119,7 @@ Eigen::VectorXd randomConfiguration(const pinocchio::Model& model, std::mt19937&
 
 void benchPinocchio() {
   pinocchio::Model model;
-  pinocchio::urdf::buildModel(std::string(HC_ROBOTS_DIR) + "/g1_23dof/g1_23dof_rev_1_0.urdf",
+  pinocchio::urdf::buildModel(std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.urdf",
                               pinocchio::JointModelFreeFlyer(), model);
   pinocchio::Data data(model);
   std::mt19937 rng(7);

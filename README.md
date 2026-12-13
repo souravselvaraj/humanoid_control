@@ -2,7 +2,17 @@
 
 A ROS-free, research-oriented humanoid control framework: centroidal nonlinear MPC plus a torque-level whole-body controller. It uses Pinocchio, HPIPM/BLASFEO, MuJoCo, C++17 and optional CUDA. The initial target is the **Unitree G1 EDU 23-DoF**; deployment will be on the robot's onboard Jetson.
 
-**Status:** Milestone 0 (environment and feasibility) is complete on the development laptop. No controller code exists yet. See `PLAN.md` for the plan and `docs/PROGRESS.md` for status.
+**Status:** the robot-independent solvers, the G1 model, contact cone and kinematic-centroidal MPC problem exist and are tested. The MPC solver was selected on the G1 problem (D-021): O1, equality projection + HPIPM, full-step RTI-1. Next are model validation against MuJoCo, the MuJoCo runtime and the whole-body controller. See `PLAN.md` for the plan and `docs/PROGRESS.md` for status.
+
+## Layout
+One CMake project. Modules use the `humanoid_` prefix (naming after legged_control), each with `include/<module>/`, `src/` and one library target of the same name:
+- `humanoid_optimization`: robot-independent solvers (`ocp/`, `qp/`);
+- `humanoid_model`;
+- `humanoid_contact`;
+- `humanoid_interface`: OCP formulations;
+- `humanoid_examples/humanoid_g1/`: robot description.
+
+`tests/` and `bench/` are at the top level. Details are in `docs/ARCHITECTURE.md`.
 
 ## Build (Linux x86_64; aarch64 planned for Jetson)
 Prerequisites: gcc ≥ 9, [uv](https://docs.astral.sh/uv/), network access for the first configure. FetchContent downloads pinned sources and the MuJoCo/mesh archives.
@@ -36,5 +46,5 @@ Microbenchmarks: `build/release-cuda/bench/bench_m0_cpu [cpu]` and `build/releas
 Hardware actuation is disabled by default. No software in this repository is run on the physical robot without explicit, per-test authorization by the robot's operator (PLAN.md §13).
 
 ## Third-party material
-- `robots/g1_23dof/`: Unitree G1 model files, BSD-3-Clause (see `robots/g1_23dof/LICENSE.unitree` and `SOURCE.md`).
+- `humanoid_examples/humanoid_g1/description/`: Unitree G1 model files, BSD-3-Clause (see `LICENSE.unitree` and `SOURCE.md` there).
 - All other dependencies are fetched at build time and not redistributed here. Their licenses are listed in `docs/DECISIONS.md`.

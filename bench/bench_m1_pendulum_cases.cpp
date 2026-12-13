@@ -3,7 +3,7 @@
 // RTI update, (5) an entire closed-loop simulation (200 ticks of RTI). Problem: pendulum swing-up /
 // stabilization, nx = 2, nu = 1, RK4 (dt = 0.05 s), boxes on u and omega, nonlinear wall row.
 // Usage: bench_m1_pendulum_cases [cpu]
-#include "ocp/sqp_solver.hpp"
+#include "humanoid_optimization/ocp/sqp_solver.hpp"
 #include "support/problems/pendulum.hpp"
 #include "timing.hpp"
 

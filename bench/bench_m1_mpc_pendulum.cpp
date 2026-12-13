@@ -6,7 +6,7 @@
 // Publication rule: Converged or IterationLimit with an accepted QP; otherwise the previous input is
 // held (stand-in for the fallback logic of M8) and the tick is counted as rejected.
 // Usage: bench_m1_mpc_pendulum [cpu]
-#include "ocp/sqp_solver.hpp"
+#include "humanoid_optimization/ocp/sqp_solver.hpp"
 #include "support/problems/pendulum.hpp"
 #include "timing.hpp"
 

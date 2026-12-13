@@ -174,3 +174,11 @@ Minimal SQP + HPIPM on a small constrained nonlinear OCP. Independent verificati
 - **M2 Pinocchio–MuJoCo agreement test**; the MuJoCo plant needs the WBC (M4/M5).
 - **μ = 0.4 sensitivity** (D-019), not run.
 - **Jetson:** inspection, build, benchmarks. The P99 < 16 ms target is not yet assessable.
+
+## Repository restructuring (2026-12-13, D-023)
+- **Change:** the module layout and naming now follow legged_control (`humanoid_` prefix, one CMake project).
+  - `humanoid_optimization`: the former `src/ocp` and `src/qp`;
+  - `humanoid_model`, `humanoid_contact`;
+  - `humanoid_interface`: CentroidalOcp;
+  - `humanoid_examples/humanoid_g1/description`.
+- **Structural only.** The same 80 tests pass; both presets and all benchmarks build.

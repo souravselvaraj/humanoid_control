@@ -3,7 +3,7 @@
 // inequality violation (from the constraint values h(x,u) of every active side), and the cost.
 #pragma once
 
-#include "ocp/nonlinear_ocp.hpp"
+#include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
 
 #include <algorithm>
 #include <cmath>

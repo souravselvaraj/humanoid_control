@@ -16,7 +16,7 @@
 
 namespace {
 
-const std::string kMjcf = std::string(HC_ROBOTS_DIR) + "/g1_23dof/g1_23dof_rev_1_0.xml";
+const std::string kMjcf = std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.xml";
 
 struct SpecDeleter { void operator()(mjSpec* s) const { mj_deleteSpec(s); } };
 struct ModelDeleter { void operator()(mjModel* m) const { mj_deleteModel(m); } };

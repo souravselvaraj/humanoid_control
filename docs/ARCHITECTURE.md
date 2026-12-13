@@ -2,50 +2,62 @@
 
 This describes what exists now. The target architecture is in PLAN.md (§5 module responsibilities, §8 real-time, §11 repository organization). This file grows as modules are implemented.
 
-## Current state (M0)
-```
-pyproject.toml / uv.lock     pinned build-time environment (CMake, Ninja, cmeel C++ wheels)
-cmake/Dependencies.cmake     pinned FetchContent: BLASFEO, HPIPM, MuJoCo 3.17.0, unitree_rl_gym meshes, GoogleTest
-cmake/Cuda.cmake             optional CUDA (HC_WITH_CUDA), sm_120 laptop / sm_87 Orin, no fast-math
-scripts/fetch_cuda_redist.sh user-space CUDA 12.9.1 for the laptop (SHA-256 verified)
-robots/g1_23dof/             rev_1_0 URDF + MJCF (byte-identical to upstream), provenance, license
-tests/smoke/                 dependency smoke tests (Pinocchio, HPIPM vs ProxQP + KKT certificate, MuJoCo)
-bench/                       M0 microbenchmarks (CPU dense + Pinocchio kernels; GPU overheads)
-```
-## Current state (M1): robot-agnostic optimal-control layer
-```
-src/ocp/ocp_qp.{hpp,cpp}        OcpQp (structured QP, masks, soft rows, eliminated x0), OcpQpSolution,
-                                KktChecker (independent, allocation-free), maskDependentEqualityRows
-src/qp/hpipm_ocp_solver.{hpp,cpp}  HpipmOcpSolver: preallocated HPIPM backend, input validation,
-                                x0 elimination, primal warm start, Riccati accessors
-src/ocp/nonlinear_ocp.hpp       NonlinearOcp interface (manifold ops, stage evaluation)
-src/ocp/sqp_solver.{hpp,cpp}    SqpSolver: multiple shooting, GN + LM, l1-merit line search, QP vs NLP
-                                convergence, full SQP / RTI / adaptive budget, timing breakdown, allocation-free;
-                                QpBackendOptions {Full | ProjectEqualities, optional scaling}
-src/ocp/equality_projection.*   O1: removes inactive rows, fixes inputs, eliminates input equalities (pivoted QR),
-                                recovers primal + dual on the full QP (MATHEMATICS.md §6)
-src/ocp/qp_scaling.*            structure-preserving Ruiz scaling (optional, off; §7)
-src/qp/projected_hpipm_solver.* O1 backend: projection + HPIPM with run-time dimensions (in-place re-creation)
-src/qp/scaled_backend.*         scaling decorator over either backend
-src/ocp/nlp_ipm_solver.*        EXPERIMENTAL O2: NLP primal-dual interior point (§8; performance candidate, D-018)
-tests/support/                  test problems (QP-as-NLP with optional nonlinearity, pendulum, SO(3)),
-                                random structured QPs, dense reformulation, QP transforms, malloc counter
-bench/                          M0 micro-benchmarks; M1 QP sweep, profile (A/B/C), pendulum cases/closed loop
-```
-Library dependencies: `hc_ocp` (Eigen) ← `hc_qp_hpipm` (HPIPM, BLASFEO) ← `hc_sqp` ← `hc_nlp_ipm` (experimental).
-The QP backends share one interface, `qp::OcpQpBackend` (two real implementations plus the scaling decorator); they return the solution of the full QP, so the independent KKT check is identical for all. None of them depends on Pinocchio or MuJoCo. Further modules are created when first needed (PLAN.md §11).
+## Repository layout (D-023)
+One standalone CMake project. Module naming follows legged_control (`humanoid_` prefix), but with no ROS package structure.
+- Every module is a top-level directory `humanoid_<name>/` with `include/humanoid_<name>/`, `src/` and `CMakeLists.txt`.
+- Each module builds one library target with the module's name. A target exposes only its own `include/`, so the dependency graph is enforced by CMake.
+- The C++ namespace is `hc`.
+- Modules are created only when they contain functionality; PLAN.md §11 lists the planned ones.
 
-## Current state (M2/M3, partial): G1 model, contact, centroidal MPC problem
 ```
-src/model/conventions.hpp        quaternion order converters (Pinocchio xyzw <-> MuJoCo/IMU wxyz)
-src/model/robot_model.*          RobotModel: G1 rev_1_0 URDF, dimension asserts, sole frames, URDF limits,
-                                 standing configuration (hc_model -> Pinocchio)
-src/contact/wrench_cone.*        16-row rectangular-sole wrench cone (friction pyramid, CoP, torsion) (hc_contact)
-src/mpc/centroidal_ocp.*         CentroidalOcp : NonlinearOcp -- kinematic-centroidal G1 problem, one
-                                 pinocchio::Data per stage (stage evaluation is thread-safe across stages) (hc_mpc)
-bench/bench_g1_standing.cpp      O1/O2/O3 comparison on the G1 problem (centroidal plant; bench only)
+CMakeLists.txt, CMakePresets.json   one project; presets dev / release / release-cuda
+pyproject.toml, uv.lock             pinned build-time environment (CMake, Ninja, cmeel C++ wheels)
+cmake/Dependencies.cmake            pinned FetchContent: BLASFEO, HPIPM, MuJoCo 3.17.0, unitree_rl_gym meshes, GoogleTest
+cmake/Cuda.cmake                    optional CUDA (HC_WITH_CUDA), sm_120 laptop / sm_87 Orin, no fast-math
+scripts/fetch_cuda_redist.sh        user-space CUDA 12.9.1 for the laptop (SHA-256 verified)
+
+humanoid_optimization/              robot-independent numerical optimization (Eigen, HPIPM; no Pinocchio, no MuJoCo)
+  include/humanoid_optimization/ocp/  ocp_qp.hpp            OcpQp (structured QP, masks, soft rows, eliminated x0),
+                                                            OcpQpSolution, StageView/SolutionView, KktChecker
+                                      nonlinear_ocp.hpp     NonlinearOcp interface (manifold ops, stage evaluation)
+                                      equality_projection   O1: input-equality elimination (pivoted QR), primal/dual
+                                                            recovery (MATHEMATICS §6)
+                                      qp_scaling            structure-preserving Ruiz scaling (optional, off; §7)
+                                      sqp_solver            multiple-shooting SQP: GN + LM, l1-merit line search
+                                                            (optional: full-step RTI), RTI / adaptive budget, timings
+                                      nlp_ipm_solver        EXPERIMENTAL, frozen (O2, D-021): NLP interior point (§8)
+  include/humanoid_optimization/qp/   hpipm_ocp_solver      OcpQpBackend interface + preallocated HPIPM backend
+                                      projected_hpipm_solver  O1 backend: projection + HPIPM (in-place re-creation)
+                                      scaled_backend        scaling decorator over either backend
+humanoid_model/                     robot_model (Pinocchio: G1 rev_1_0, dimension asserts, sole frames, URDF limits,
+                                    standing configuration), conventions (quaternion xyzw <-> wxyz)
+humanoid_contact/                   wrench_cone: 16-row rectangular-sole cone (friction pyramid, CoP, torsion)
+humanoid_interface/                 centroidal_ocp: CentroidalOcp : NonlinearOcp, the kinematic-centroidal G1 problem
+                                    (one pinocchio::Data per stage; MATHEMATICS §9)
+humanoid_examples/humanoid_g1/
+  description/                      rev_1_0 URDF + MJCF (byte-identical to upstream), SOURCE.md provenance, license
+
+tests/                              one GoogleTest executable per file, by module:
+  smoke/                            dependency smoke tests (Pinocchio, HPIPM vs ProxQP + KKT certificate, MuJoCo)
+  humanoid_optimization/, humanoid_model/, humanoid_contact/, humanoid_interface/
+  support/                          humanoid_test_support: test problems (QP-as-NLP, pendulum, SO(3), relaxed
+                                    barrier O3), random structured QPs, dense reformulation, FD checks, malloc counter
+bench/                              M0 micro-benchmarks, M1 solver studies, G1 standing comparison
 ```
-`hc_mpc` → `hc_model`, `hc_contact`, `hc_ocp`. The solvers stay robot-agnostic and know the G1 only through `NonlinearOcp`. No control library links MuJoCo.
+
+**Library targets and dependencies**
+```
+humanoid_optimization            PUBLIC Eigen; PRIVATE HPIPM, BLASFEO
+humanoid_optimization_nlp_ipm    -> humanoid_optimization          (experimental O2, frozen; separate target)
+humanoid_model                   PUBLIC Pinocchio, Eigen
+humanoid_contact                 PUBLIC Eigen
+humanoid_interface               -> humanoid_model, humanoid_contact, humanoid_optimization
+humanoid_warnings                INTERFACE: warning flags for our own targets only
+humanoid_test_support            (tests and benchmarks only) -> humanoid_optimization
+```
+- The QP backends share one interface, `qp::OcpQpBackend` (two real implementations plus the scaling decorator). They return the solution of the full QP, so the independent KKT check is the same for all.
+- No control library links MuJoCo or Unitree SDK2.
+- `HC_G1_DESCRIPTION_DIR` (compile definition for tests and benchmarks) points to `humanoid_examples/humanoid_g1/description`.
 
 ## Build configuration rules
 - **C++17 only** (D-003). CUDA is optional and off by default.

@@ -8,7 +8,7 @@
 // first n_wrench inputs, stance equality rows, and a time-varying contact schedule via masks.
 #pragma once
 
-#include "ocp/ocp_qp.hpp"
+#include "humanoid_optimization/ocp/ocp_qp.hpp"
 
 namespace hc::test {
 

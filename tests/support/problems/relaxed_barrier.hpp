@@ -9,7 +9,7 @@
 // rows (test::evaluateOriginal), never of this one.
 #pragma once
 
-#include "ocp/nonlinear_ocp.hpp"
+#include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
 
 #include <cmath>
 #include <functional>

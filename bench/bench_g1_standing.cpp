@@ -4,10 +4,10 @@
 // in physical units for all options; rejected ticks apply the previous plan's shifted input.
 // Usage: bench_g1_standing [cpu] [parts: C cold start, D diagnosis, R push tick per iteration, K pushes with the "keep"
 //                                 rejection policy, Q quiet, P pushes, T step, E parallel evaluation]
-#include "model/robot_model.hpp"
-#include "mpc/centroidal_ocp.hpp"
-#include "ocp/nlp_ipm_solver.hpp"
-#include "ocp/sqp_solver.hpp"
+#include "humanoid_model/robot_model.hpp"
+#include "humanoid_interface/centroidal_ocp.hpp"
+#include "humanoid_optimization/ocp/nlp_ipm_solver.hpp"
+#include "humanoid_optimization/ocp/sqp_solver.hpp"
 #include "support/dense_qp.hpp"
 #include "support/malloc_counter.hpp"
 #include "support/problems/relaxed_barrier.hpp"
@@ -57,7 +57,7 @@ double median(std::vector<double> v) {
 }
 double maxOf(const std::vector<double>& v) { return v.empty() ? std::nan("") : *std::max_element(v.begin(), v.end()); }
 
-const std::string kUrdf = std::string(HC_ROBOTS_DIR) + "/g1_23dof/g1_23dof_rev_1_0.urdf";
+const std::string kUrdf = std::string(HC_G1_DESCRIPTION_DIR) + "/g1_23dof_rev_1_0.urdf";
 constexpr double kDt = 0.02;
 constexpr int kN = 25;
 

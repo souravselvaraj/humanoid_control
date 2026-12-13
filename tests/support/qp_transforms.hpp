@@ -8,7 +8,7 @@
 //                        Requires full row rank of the stage's equality rows (D_e).
 #pragma once
 
-#include "ocp/ocp_qp.hpp"
+#include "humanoid_optimization/ocp/ocp_qp.hpp"
 
 #include <vector>
 

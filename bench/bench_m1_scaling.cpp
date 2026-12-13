@@ -6,10 +6,10 @@
 // For rejected samples the failing residuals are counted; "floor ratio" = stationarity residual /
 // (eps * magnitude of the summed stationarity terms): ~1 means rounding-limited, >> 1 solver-limited.
 // Usage: bench_m1_scaling [cpu] [samples_24_10]
-#include "ocp/ocp_qp.hpp"
-#include "qp/hpipm_ocp_solver.hpp"
-#include "qp/projected_hpipm_solver.hpp"
-#include "qp/scaled_backend.hpp"
+#include "humanoid_optimization/ocp/ocp_qp.hpp"
+#include "humanoid_optimization/qp/hpipm_ocp_solver.hpp"
+#include "humanoid_optimization/qp/projected_hpipm_solver.hpp"
+#include "humanoid_optimization/qp/scaled_backend.hpp"
 #include "support/dense_qp.hpp"
 #include "support/random_ocp_qp.hpp"
 

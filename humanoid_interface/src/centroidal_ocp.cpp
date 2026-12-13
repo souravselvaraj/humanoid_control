@@ -1,0 +1,440 @@
+#include "humanoid_interface/centroidal_ocp.hpp"
+
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/centroidal-derivatives.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
+#include <pinocchio/algorithm/frames-derivatives.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/jacobian.hpp>
+#include <pinocchio/algorithm/joint-configuration.hpp>
+#include <pinocchio/algorithm/kinematics-derivatives.hpp>
+#include <pinocchio/multibody/data.hpp>
+#include <pinocchio/spatial.hpp>
+
+#include <Eigen/LU>
+
+#include <cmath>
+#include <stdexcept>
+
+namespace hc::mpc {
+
+using Eigen::Matrix3d;
+using Eigen::MatrixXd;
+using Eigen::Vector3d;
+using Eigen::VectorXd;
+using model::Side;
+
+namespace {
+
+constexpr int kNv = 29, kNq = 30;
+constexpr double kGravity = 9.81;
+
+Matrix3d skew(const Vector3d& a) {
+  Matrix3d S;
+  S << 0, -a.z(), a.y(), a.z(), 0, -a.x(), -a.y(), a.x(), 0;
+  return S;
+}
+
+}  // namespace
+
+struct CentroidalOcp::Work {
+  explicit Work(const pinocchio::Model& m) : data(m) {
+    v = VectorXd::Zero(kNv);
+    a0 = VectorXd::Zero(kNv);
+    dv = VectorXd::Zero(kNv);
+    dq = VectorXd::Zero(kNv);
+    Aj = MatrixXd::Zero(6, kNj);
+    dv_dh = MatrixXd::Zero(kNv, 6);
+    dv_dq = MatrixXd::Zero(kNv, kNv);
+    dv_dvj = MatrixXd::Zero(kNv, kNj);
+    D0 = MatrixXd::Zero(kNv, kNv);
+    D1 = MatrixXd::Zero(kNv, kNv);
+    Jd = MatrixXd::Zero(kNv, kNv);
+    dh_dq = MatrixXd::Zero(6, kNv);
+    dhdot_dq = dhdot_dv = dhdot_da = dh_dq;
+    Jcom = MatrixXd::Zero(3, kNv);
+    for (int i = 0; i < 2; ++i) {
+      Jl[i] = MatrixXd::Zero(6, kNv);
+      Jw[i] = Jl[i];
+      dvq_l[i] = Jl[i];
+      dvv_l[i] = Jl[i];
+      de_dq[i] = Jl[i];
+    }
+    tmp6 = MatrixXd::Zero(6, kNv);
+  }
+  pinocchio::Data data;
+  Eigen::PartialPivLU<Eigen::Matrix<double, 6, 6>> lu;
+  Eigen::Matrix<double, 6, 6> Ab;
+  VectorXd v, a0, dv, dq;
+  MatrixXd Aj, dv_dh, dv_dq, dv_dvj, D0, D1, Jd, dh_dq, dhdot_dq, dhdot_dv, dhdot_da, Jcom, tmp6;
+  MatrixXd Jl[2], Jw[2], dvq_l[2], dvv_l[2], de_dq[2];
+};
+
+CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings settings)
+    : robot_(robot), s_(settings), mass_(robot.mass()), mg_(robot.mass() * kGravity),
+      cone_(contact::rectangleWrenchCone(settings.mu / std::sqrt(2.0), settings.sole_half_x, settings.sole_half_y)) {
+  if (s_.N < 1 || s_.dt <= 0.0) throw std::invalid_argument("CentroidalOcp: N >= 1 and dt > 0 required");
+  const auto& L = robot.limits();
+  for (int k = 0; k <= s_.N; ++k) {
+    ocp::NlpStageStructure st;
+    st.nxq = kNxq;
+    st.ndx = kNx;
+    st.nu = k < s_.N ? kNu : 0;
+    if (k < s_.N)
+      for (int i = 0; i < kNu; ++i) st.idxbu.push_back(i);
+    if (k > 0)
+      for (int j = 0; j < kNj; ++j) st.idxbx.push_back(12 + j);
+    st.ng = k < s_.N ? kNg : 0;
+    structure_.push_back(st);
+    work_.push_back(std::make_unique<Work>(robot.model()));
+  }
+  (void)L;
+  stance_.assign(static_cast<std::size_t>(s_.N + 1), {true, true});
+  swing_ref_.assign(static_cast<std::size_t>(s_.N + 1), {0.0, 0.0, 0.0, 0.0});
+  x_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNxq));
+  u_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNu));
+  wx_ = VectorXd::Zero(kNx);
+  wx_.segment<3>(0).setConstant(1.0 / s_.sigma_hlin);
+  wx_.segment<3>(3).setConstant(1.0 / s_.sigma_hang);
+  wx_.segment<3>(6).setConstant(1.0 / s_.sigma_pos);
+  wx_.segment<3>(9).setConstant(1.0 / s_.sigma_ori);
+  wx_.tail(kNj).setConstant(1.0 / s_.sigma_joint);
+  wu_ = VectorXd::Zero(kNu);
+  for (int i = 0; i < 2; ++i) {
+    wu_.segment<3>(6 * i).setConstant(1.0 / s_.sigma_force);
+    wu_.segment<3>(6 * i + 3).setConstant(1.0 / s_.sigma_torque);
+  }
+  wu_.tail(kNj).setConstant(1.0 / s_.sigma_jvel);
+}
+
+CentroidalOcp::~CentroidalOcp() = default;
+
+void CentroidalOcp::setStance(int k, bool left, bool right) { stance_.at(static_cast<std::size_t>(k)) = {left, right}; }
+bool CentroidalOcp::stance(int k, Side side) const { return stance_.at(static_cast<std::size_t>(k))[static_cast<int>(side)]; }
+void CentroidalOcp::setAnchor(Side side, const pinocchio::SE3& pose) { anchor_[static_cast<int>(side)] = pose; }
+const pinocchio::SE3& CentroidalOcp::anchor(Side side) const { return anchor_[static_cast<int>(side)]; }
+void CentroidalOcp::setSwingReference(int k, Side side, double z_ref, double zdot_ref) {
+  auto& r = swing_ref_.at(static_cast<std::size_t>(k));
+  r[2 * static_cast<int>(side)] = z_ref;
+  r[2 * static_cast<int>(side) + 1] = zdot_ref;
+}
+void CentroidalOcp::setStateReference(const VectorXd& x_ref) {
+  for (auto& x : x_ref_) x = x_ref;
+}
+void CentroidalOcp::setStateReference(int k, const VectorXd& x_ref) { x_ref_.at(static_cast<std::size_t>(k)) = x_ref; }
+
+CentroidalOcp::SoleState CentroidalOcp::soleState(const VectorXd& x, const VectorXd& u) const {
+  const pinocchio::Model& model = robot_.model();
+  pinocchio::Data d(model);
+  const VectorXd q = x.tail(kNq);
+  pinocchio::computeCentroidalMap(model, d, q);
+  pinocchio::updateFramePlacements(model, d);
+  SoleState out;
+  out.com = d.com[0];
+  VectorXd v = VectorXd::Zero(kNv);
+  if (u.size() == kNu) {
+    Eigen::Matrix<double, 6, 1> rhs = mass_ * x.head<6>();
+    rhs.noalias() -= d.Ag.rightCols(kNj) * u.tail(kNj);
+    v.head<6>() = Eigen::Matrix<double, 6, 6>(d.Ag.leftCols<6>()).partialPivLu().solve(rhs);
+    v.tail(kNj) = u.tail(kNj);
+  }
+  pinocchio::computeJointJacobians(model, d, q);
+  MatrixXd J = MatrixXd::Zero(6, kNv);
+  for (int i = 0; i < 2; ++i) {
+    const auto frame = robot_.soleFrame(static_cast<Side>(i));
+    out.pose[i] = d.oMf[frame];
+    J.setZero();  // getFrameJacobian writes only the columns of the frame's support chain
+    pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL, J);
+    out.velocity[i] = J * v;
+  }
+  return out;
+}
+void CentroidalOcp::setInputReference(const VectorXd& u_ref) {
+  for (auto& u : u_ref_) u = u_ref;
+}
+void CentroidalOcp::setInputReference(int k, const VectorXd& u_ref) { u_ref_.at(static_cast<std::size_t>(k)) = u_ref; }
+
+VectorXd CentroidalOcp::stateFromConfiguration(const VectorXd& q) {
+  VectorXd x = VectorXd::Zero(kNxq);
+  x.tail(kNq) = q;
+  return x;
+}
+
+VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right) const {
+  pinocchio::Data data(robot_.model());
+  const VectorXd q = x.tail(kNq);
+  pinocchio::framesForwardKinematics(robot_.model(), data, q);
+  const Vector3d c = pinocchio::centerOfMass(robot_.model(), data, q);
+  const Vector3d pl = data.oMf[robot_.soleFrame(Side::Left)].translation();
+  const Vector3d pr = data.oMf[robot_.soleFrame(Side::Right)].translation();
+  VectorXd u = VectorXd::Zero(kNu);
+  if (left && right) {
+    // Lever rule along y for the vertical forces; residual moment about the CoM shared as sole torques.
+    const double alpha = (c.y() - pr.y()) / (pl.y() - pr.y());
+    const Vector3d fl(0, 0, alpha * mg_), fr(0, 0, (1.0 - alpha) * mg_);
+    const Vector3d moment = (pl - c).cross(fl) + (pr - c).cross(fr);
+    u.segment<3>(0) = fl;
+    u.segment<3>(3) = -0.5 * moment;
+    u.segment<3>(6) = fr;
+    u.segment<3>(9) = -0.5 * moment;
+  } else if (left || right) {
+    const Vector3d ps = left ? pl : pr, f(0, 0, mg_);
+    const int o = left ? 0 : 6;
+    u.segment<3>(o) = f;
+    u.segment<3>(o + 3) = -(ps - c).cross(f);
+  }
+  return u;
+}
+
+// Outputs are resized to their fixed sizes (no reallocation when already sized, as in the solvers).
+void CentroidalOcp::integrate(int, const VectorXd& x, const VectorXd& dx, VectorXd& out) const {
+  out.resize(kNxq);
+  out.head<6>() = x.head<6>() + dx.head<6>();
+  pinocchio::integrate(robot_.model(), x.tail(kNq), dx.tail(kNv), out.tail(kNq));
+}
+
+void CentroidalOcp::difference(int, const VectorXd& x0, const VectorXd& x1, VectorXd& dx) const {
+  dx.resize(kNx);
+  dx.head<6>() = x1.head<6>() - x0.head<6>();
+  pinocchio::difference(robot_.model(), x0.tail(kNq), x1.tail(kNq), dx.tail(kNv));
+}
+
+void CentroidalOcp::differenceJacobian(int k, const VectorXd& x0, const VectorXd& x1, MatrixXd& J) const {
+  Work& w = *work_[static_cast<std::size_t>(k)];
+  J.resize(kNx, kNx);
+  J.setZero();
+  J.topLeftCorner<6, 6>().setIdentity();
+  pinocchio::dDifference(robot_.model(), x0.tail(kNq), x1.tail(kNq), w.Jd, pinocchio::ARG1);
+  J.bottomRightCorner(kNv, kNv) = w.Jd;
+}
+
+void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool derivatives, ocp::StageEvaluation& e) const {
+  const auto ks = static_cast<std::size_t>(k);
+  Work& w = *work_[ks];
+  const pinocchio::Model& model = robot_.model();
+  pinocchio::Data& d = w.data;
+  const bool terminal = k == s_.N;
+  const auto hb = x.head<6>();
+  const auto q = x.tail(kNq);
+
+  // ---- kinematics, centroidal map, CoM, sole poses --------------------------------------------------
+  pinocchio::computeCentroidalMap(model, d, q);
+  pinocchio::updateFramePlacements(model, d);
+  const Vector3d c = d.com[0];
+  Vector3d p[2];
+  Matrix3d R[2];
+  for (int i = 0; i < 2; ++i) {
+    p[i] = d.oMf[robot_.soleFrame(static_cast<Side>(i))].translation();
+    R[i] = d.oMf[robot_.soleFrame(static_cast<Side>(i))].rotation();
+  }
+
+  // ---- cost: 1/2 |Wx (x (-) x_ref)|^2 + 1/2 |Wu (u - u_ref)|^2 (Gauss-Newton) -------------------------
+  const double tf = terminal ? s_.terminal_factor : 1.0;
+  const VectorXd& x_ref = x_ref_[ks];
+  pinocchio::difference(model, x_ref.tail(kNq), q, w.dq);
+  double cost = 0.0;
+  for (int i = 0; i < 6; ++i) cost += 0.5 * tf * std::pow(wx_(i) * (hb(i) - x_ref(i)), 2);
+  for (int i = 0; i < kNv; ++i) cost += 0.5 * tf * std::pow(wx_(6 + i) * w.dq(i), 2);
+  const VectorXd& u_ref = u_ref_[ks];
+  if (!terminal)
+    for (int i = 0; i < kNu; ++i) cost += 0.5 * std::pow(wu_(i) * (u(i) - u_ref(i)), 2);
+  e.cost = cost;
+
+  // ---- state bounds (joint positions, stages >= 1) ----------------------------------------------------
+  if (k > 0) {
+    e.xb = q.tail(kNj);
+    e.lbx = robot_.limits().q_min;
+    e.ubx = robot_.limits().q_max;
+  }
+
+  Vector3d e_pos[2], e_rot[2];  // sole pose errors w.r.t. the anchor (sole frame), stages k < N
+  Vector3d r_swing[2];          // swing-foot position error in world axes, stages k < N
+  if (!terminal) {
+    // ---- velocity: A_b v_b = m hbar - A_j v_j (LU; no inverse) ---------------------------------------
+    const auto vj = u.tail(kNj);
+    w.Ab = d.Ag.leftCols<6>();
+    w.Aj = d.Ag.rightCols(kNj);
+    w.lu.compute(w.Ab);
+    Eigen::Matrix<double, 6, 1> rhs = mass_ * hb;
+    rhs.noalias() -= w.Aj * vj;
+    w.v.head<6>() = w.lu.solve(rhs);
+    w.v.tail(kNj) = vj;
+
+    // ---- dynamics ----------------------------------------------------------------------------------
+    const Vector3d f[2] = {u.segment<3>(0), u.segment<3>(6)};
+    const Vector3d tau[2] = {u.segment<3>(3), u.segment<3>(9)};
+    Vector3d hdot_lin(0, 0, -kGravity), hdot_ang = Vector3d::Zero();
+    for (int i = 0; i < 2; ++i) {
+      hdot_lin += f[i] / mass_;
+      hdot_ang += ((p[i] - c).cross(f[i]) + tau[i]) / mass_;
+    }
+    e.f.head<3>() = hb.head<3>() + s_.dt * hdot_lin;
+    e.f.segment<3>(3) = hb.tail<3>() + s_.dt * hdot_ang;
+    w.dv = s_.dt * w.v;
+    pinocchio::integrate(model, q, w.dv, e.f.tail(kNq));
+
+    // ---- input bounds: swing wrench = 0; joint velocity limits ----------------------------------------
+    const auto& st = stance_[ks];
+    for (int i = 0; i < 2; ++i)
+      for (int r = 0; r < 6; ++r) {
+        const int row = 6 * i + r;
+        e.lbu(row) = st[i] ? -1.0 : 0.0;
+        e.ubu(row) = st[i] ? 1.0 : 0.0;
+        e.mask_lbu(row) = e.mask_ubu(row) = st[i] ? 0.0 : 1.0;
+      }
+    e.lbu.tail(kNj) = -robot_.limits().v_max;
+    e.ubu.tail(kNj) = robot_.limits().v_max;
+    e.mask_lbu.tail(kNj).setOnes();
+    e.mask_ubu.tail(kNj).setOnes();
+
+    // ---- general rows -----------------------------------------------------------------------------
+    pinocchio::computeJointJacobians(model, d, q);
+    for (int i = 0; i < 2; ++i) {
+      const auto frame = robot_.soleFrame(static_cast<Side>(i));
+      pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL, w.Jl[i]);
+      pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL_WORLD_ALIGNED, w.Jw[i]);
+    }
+    const auto& sw = swing_ref_[ks];
+    for (int i = 0; i < 2; ++i) {
+      const pinocchio::SE3& A = anchor_[i];
+      // Cone (rows in the anchor's axes; world wrench rotated by R_A^T), scaled by 1/(m g).
+      Eigen::Matrix<double, 6, 1> wl;
+      wl.head<3>() = A.rotation().transpose() * u.segment<3>(6 * i);
+      wl.tail<3>() = A.rotation().transpose() * u.segment<3>(6 * i + 3);
+      e.g.segment<16>(kRowCone + 16 * i) = cone_ * wl / mg_;
+      e.lg.segment<16>(kRowCone + 16 * i).setConstant(-1.0);
+      e.ug.segment<16>(kRowCone + 16 * i).setZero();
+      e.mask_lg.segment<16>(kRowCone + 16 * i).setZero();
+      e.mask_ug.segment<16>(kRowCone + 16 * i).setConstant(st[i] ? 1.0 : 0.0);
+      // Stabilized stance kinematics (sole frame): J v + kc e = 0.
+      e_pos[i] = R[i].transpose() * (p[i] - A.translation());
+      e_rot[i] = pinocchio::log3(A.rotation().transpose() * R[i]);
+      Eigen::Matrix<double, 6, 1> vs = w.Jl[i] * w.v;
+      vs.head<3>() += s_.kc * e_pos[i];
+      vs.tail<3>() += s_.kc * e_rot[i];
+      e.g.segment<6>(kRowStance + 6 * i) = vs;
+      e.lg.segment<6>(kRowStance + 6 * i).setZero();
+      e.ug.segment<6>(kRowStance + 6 * i).setZero();
+      e.mask_lg.segment<6>(kRowStance + 6 * i).setConstant(st[i] ? 1.0 : 0.0);
+      e.mask_ug.segment<6>(kRowStance + 6 * i).setConstant(st[i] ? 1.0 : 0.0);
+      // Swing: vertical sole velocity tracks zdot_ref + kz (z_ref - z).
+      e.g(kRowSwing + i) = w.Jw[i].row(2).dot(w.v) - (sw[2 * i + 1] + s_.kz * (sw[2 * i] - p[i].z()));
+      e.lg(kRowSwing + i) = e.ug(kRowSwing + i) = 0.0;
+      e.mask_lg(kRowSwing + i) = e.mask_ug(kRowSwing + i) = st[i] ? 0.0 : 1.0;
+      // Swing-foot pose tracking (cost, PLAN.md section 4): position to the anchor raised by z_ref (world
+      // axes), orientation to the anchor's (log3, sole frame). Soft by design; the vertical motion is also
+      // constrained by the swing row above.
+      r_swing[i] = p[i] - A.translation();
+      r_swing[i].z() -= sw[2 * i];
+      if (!st[i])
+        e.cost += 0.5 * (r_swing[i].squaredNorm() / (s_.sigma_swing_pos * s_.sigma_swing_pos) +
+                         e_rot[i].squaredNorm() / (s_.sigma_swing_ori * s_.sigma_swing_ori));
+    }
+
+    if (derivatives) {
+      // ---- velocity sensitivities ------------------------------------------------------------------
+      const Eigen::Matrix<double, 6, 6> I6 = Eigen::Matrix<double, 6, 6>::Identity();
+      w.dv_dh.setZero();
+      w.dv_dh.topRows<6>() = w.lu.solve(mass_ * I6);   // m A_b^-1 (a Jacobian block, formed by LU solves)
+      w.dv_dvj.setZero();
+      w.dv_dvj.topRows<6>() = -w.lu.solve(w.Aj);
+      w.dv_dvj.bottomRows(kNj).setIdentity();
+      pinocchio::computeCentroidalDynamicsDerivatives(model, d, q, w.v, w.a0, w.dh_dq, w.dhdot_dq, w.dhdot_dv, w.dhdot_da);
+      w.dv_dq.setZero();
+      w.dv_dq.topRows<6>() = -w.lu.solve(w.dh_dq);
+      w.Jcom = pinocchio::jacobianCenterOfMass(model, d, q, false);
+      pinocchio::dIntegrate(model, q, w.dv, w.D0, pinocchio::ARG0);
+      pinocchio::dIntegrate(model, q, w.dv, w.D1, pinocchio::ARG1);
+
+      // ---- dynamics Jacobians ----------------------------------------------------------------------
+      e.Fx.setZero();
+      e.Fx.topLeftCorner<6, 6>().setIdentity();
+      for (int i = 0; i < 2; ++i)
+        e.Fx.block(3, 6, 3, kNv).noalias() += (s_.dt / mass_) * (-skew(f[i])) * (w.Jw[i].topRows<3>() - w.Jcom);
+      e.Fx.block(6, 0, kNv, 6).noalias() = s_.dt * w.D1 * w.dv_dh;
+      e.Fx.block(6, 6, kNv, kNv) = w.D0;
+      e.Fx.block(6, 6, kNv, kNv).noalias() += s_.dt * w.D1 * w.dv_dq;
+      e.Fu.setZero();
+      for (int i = 0; i < 2; ++i) {
+        e.Fu.block<3, 3>(0, 6 * i) = (s_.dt / mass_) * Matrix3d::Identity();
+        e.Fu.block<3, 3>(3, 6 * i) = (s_.dt / mass_) * skew(p[i] - c);
+        e.Fu.block<3, 3>(3, 6 * i + 3) = (s_.dt / mass_) * Matrix3d::Identity();
+      }
+      e.Fu.block(6, 12, kNv, kNj).noalias() = s_.dt * w.D1 * w.dv_dvj;
+
+      // ---- constraint Jacobians ---------------------------------------------------------------------
+      e.Gx.setZero();
+      e.Gu.setZero();
+      pinocchio::computeForwardKinematicsDerivatives(model, d, q, w.v, w.a0);
+      for (int i = 0; i < 2; ++i) {
+        const auto frame = robot_.soleFrame(static_cast<Side>(i));
+        pinocchio::getFrameVelocityDerivatives(model, d, frame, pinocchio::LOCAL, w.dvq_l[i], w.dvv_l[i]);
+        const Matrix3d RA = anchor_[i].rotation();
+        Eigen::Matrix<double, 16, 6> Ur;
+        Ur.leftCols<3>() = cone_.leftCols<3>() * RA.transpose();
+        Ur.rightCols<3>() = cone_.rightCols<3>() * RA.transpose();
+        e.Gu.block<16, 6>(kRowCone + 16 * i, 6 * i) = Ur / mg_;
+        // d e / d dq: position J_lin + [e_pos]x J_ang; rotation Jlog3 J_ang (LOCAL rows).
+        Matrix3d Jlog;
+        pinocchio::Jlog3(anchor_[i].rotation().transpose() * R[i], Jlog);
+        w.de_dq[i].topRows<3>() = w.Jl[i].topRows<3>();
+        w.de_dq[i].topRows<3>().noalias() += skew(e_pos[i]) * w.Jl[i].bottomRows<3>();
+        w.de_dq[i].bottomRows<3>().noalias() = Jlog * w.Jl[i].bottomRows<3>();
+        const int r = kRowStance + 6 * i;
+        e.Gu.block(r, 12, 6, kNj).noalias() = w.Jl[i] * w.dv_dvj;
+        e.Gx.block(r, 0, 6, 6).noalias() = w.Jl[i] * w.dv_dh;
+        w.tmp6 = w.dvq_l[i];
+        w.tmp6.noalias() += w.Jl[i] * w.dv_dq;
+        w.tmp6 += s_.kc * w.de_dq[i];
+        e.Gx.block(r, 6, 6, kNv) = w.tmp6;
+        // Swing row from LOCAL quantities: zdot = e_z^T R (J_lin v). With R(q (+) d) = R Exp(J_ang d):
+        //   d/dd = e_z^T R (d(J_lin v)/dq + J_lin dv/dq) - e_z^T R [J_lin v]x J_ang, and dz/dd = (J_LWA)_z.
+        // (Using getFrameVelocityDerivatives with LOCAL_WORLD_ALIGNED instead failed the finite-difference
+        //  test; most likely a convention mismatch in our use of it -- not investigated, not a library claim.)
+        const int rs = kRowSwing + i;
+        const Eigen::RowVector3d rz = R[i].row(2);
+        const Vector3d a = w.Jl[i].topRows<3>() * w.v;
+        e.Gu.block(rs, 12, 1, kNj).noalias() = w.Jw[i].row(2) * w.dv_dvj;
+        e.Gx.block(rs, 0, 1, 6).noalias() = w.Jw[i].row(2) * w.dv_dh;
+        e.Gx.block(rs, 6, 1, kNv).noalias() = rz * w.dvq_l[i].topRows<3>();
+        e.Gx.block(rs, 6, 1, kNv).noalias() += (rz * w.Jl[i].topRows<3>()) * w.dv_dq;
+        e.Gx.block(rs, 6, 1, kNv).noalias() -= (rz * skew(a)) * w.Jl[i].bottomRows<3>();
+        e.Gx.block(rs, 6, 1, kNv) += s_.kz * w.Jw[i].row(2);
+      }
+    }
+  }
+
+  if (derivatives) {
+    // ---- cost derivatives (Gauss-Newton) ------------------------------------------------------------
+    pinocchio::dDifference(model, x_ref.tail(kNq), q, w.Jd, pinocchio::ARG1);
+    e.gx.setZero();
+    e.Hxx.setZero();
+    for (int i = 0; i < 6; ++i) {
+      const double wi2 = tf * wx_(i) * wx_(i);
+      e.gx(i) = wi2 * (hb(i) - x_ref(i));
+      e.Hxx(i, i) = wi2;
+    }
+    const auto W2 = (tf * wx_.tail(kNv).array().square()).matrix();
+    e.gx.tail(kNv).noalias() = w.Jd.transpose() * W2.cwiseProduct(w.dq);
+    e.Hxx.bottomRightCorner(kNv, kNv).noalias() = w.Jd.transpose() * W2.asDiagonal() * w.Jd;
+    if (!terminal) {
+      // Swing-foot tracking: d p / d dq = J_LWA,lin; d log3(R_A^T R) / d dq = Jlog3 J_LOCAL,ang (= de_dq rows 3-5).
+      const double wp = 1.0 / (s_.sigma_swing_pos * s_.sigma_swing_pos), wo = 1.0 / (s_.sigma_swing_ori * s_.sigma_swing_ori);
+      for (int i = 0; i < 2; ++i) {
+        if (stance_[ks][static_cast<std::size_t>(i)]) continue;
+        const auto Jp = w.Jw[i].topRows<3>();
+        const auto Jo = w.de_dq[i].bottomRows<3>();
+        e.gx.tail(kNv).noalias() += wp * Jp.transpose() * r_swing[i];
+        e.gx.tail(kNv).noalias() += wo * Jo.transpose() * e_rot[i];
+        e.Hxx.bottomRightCorner(kNv, kNv).noalias() += wp * Jp.transpose() * Jp;
+        e.Hxx.bottomRightCorner(kNv, kNv).noalias() += wo * Jo.transpose() * Jo;
+      }
+      e.gu = wu_.array().square().matrix().cwiseProduct(u - u_ref);
+      e.Huu.setZero();
+      e.Huu.diagonal() = wu_.array().square().matrix();
+      e.Hux.setZero();
+    }
+  }
+}
+
+}  // namespace hc::mpc

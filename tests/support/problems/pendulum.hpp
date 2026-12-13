@@ -7,7 +7,7 @@
 // optional NaN injection (failure-path tests).
 #pragma once
 
-#include "ocp/nonlinear_ocp.hpp"
+#include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
 
 #include <Eigen/Dense>
 
