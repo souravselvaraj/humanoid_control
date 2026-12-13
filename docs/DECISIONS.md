@@ -708,3 +708,32 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
   - 151 contact-mode mismatch ticks at lift-off: stage modes were taken at the node and time was floating-point.
   - Σf_z transients up to 50 % at the transitions.
   - The dynamic gait.
+
+## D-033 Dynamically consistent references for MPC stepping and walking (M9, 2026-12-13)
+**Problem (D-032).** With the CoM reference at the feet midpoint, a single support asks the stance sole for a CoP far outside its support: about m·g·0.12 ≈ 38 N·m. The input reference put all of m·g on one foot with a torque that balanced the moment about the CoM. State and input references were inconsistent with any feasible motion. The advisor diagnosed this.
+
+**Decision: a linear-inverted-pendulum (LIP) reference from the footstep schedule.** It is the standard DCM construction (Englsberger et al., 2015). Here it is used as a *reference* for the MPC, which still enforces the full contact model.
+- **ZMP reference:**
+  - In single support it is at the stance foot, plus the standing CoM offset along the foot's heading (the standing ZMP is under the CoM).
+  - In double support it moves linearly between the supports.
+  - The plan ends standing after `preview_steps` = 4 steps. The truncation error decays as exp(−ω·Δt).
+- **DCM:** ξ = c + ċ/ω, with ω = √(g/z_c). It is the bounded backward solution segment by segment: ξ = p + b/ω + K·exp(ω(τ − τ_b)).
+- **CoM:** the stable forward solution from the reference's own anchor, c = p + (K/2)·exp(ω(τ − τ_b)) + C·exp(−ω(τ − τ_a)). It is closed-form, so `sample()` stays pure and allocation-free. The anchor is re-set at every `update()` on the current plan, so the reference is continuous in time; its velocity changes when an accepted touchdown changes the plan.
+- **Input reference:** F = m(c̈_ref − g) acting through the ZMP reference (`CentroidalOcp::referenceInput(x, left, right, com_acc, zmp)`).
+  - Single support: F on the stance foot, with the torque that puts its CoP at the ZMP.
+  - Double support: F split by the ZMP's position along the feet.
+- **Lift-off force ramp: a hard input bound.** A stance foot's f_z ≤ m·g·(time to lift-off)/`unload_time` (`setNormalForceLimit`). This matches the WBC unload task, where the plan previously had 500 N on a foot that the WBC was unloading.
+- **Stage contact modes from the stage midpoint**, and integer tick time in the app. Mismatches fell from about 9 to about 3 ticks per transition; the remainder is the 20 ms policy delay across event times.
+- **Tests:** c̈ = ω²(c − p) to 1e-9, velocity and acceleration against central differences, ZMP at the stance foot in single support, continuity across updates and touchdowns, bounded, back over the feet after a stop.
+
+**Results** (BENCHMARKS "M9"). Ground truth, lockstep, policy delay 20 ms, 0.5 s swing and 0.6 s double support.
+- **Every run:** 0 WBC failures, 0 stale-policy ticks, 0 non-foot contacts. CoM error ≤ 2.5 mm, pelvis error ≤ 0.025 rad.
+- **Dynamic stepping in place:** 17 steps in 20 s.
+- **Walking:**
+  - forward 0.1 m/s: 1.78 m in 20 s;
+  - forward 0.2 m/s commanded: stride-limited by `max_step` 0.15 m per 1.1 s cycle, so 2.42 m;
+  - backward −0.05 m/s: −0.89 m;
+  - lateral 0.05 m/s: 0.84 m;
+  - stop on command: the step in progress finishes, then the robot comes to rest.
+- **Turning is approximate.** With wz = 0.2 rad/s the final heading is 2.80 rad, against about 3.6 rad commanded over the stepping time. The pelvis heading reference is the mean foot yaw, and the swing yaw has no angular-velocity feed-forward. Two plans were rejected (`stance_residual`) in each turning run.
+- **Not shown:** walking on the estimated state (M5), asynchronous execution (M8), and speeds or terrains beyond these.

@@ -39,7 +39,13 @@ struct GaitSettings {
   double touchdown_window = 0.7;   // earliest swing phase at which a detected touchdown is accepted
   double max_late = 0.3;           // longest hold of the gait clock waiting for a late touchdown [s]
   double max_step = 0.15;          // |foothold displacement| per step, horizontal [m]
-  double com_sway = 0.0;           // CoM reference shift toward the stance foot in single support (0..1)
+  double com_sway = 0.0;           // (lip_reference = false) CoM shift toward the stance foot in single support (0..1)
+  // CoM reference from the footstep schedule with the linear inverted pendulum (D-033): the ZMP reference
+  // is at the stance foot (plus the standing CoM offset) in single support and moves linearly between the
+  // feet in double support; the divergent component of motion xi = c + c_dot / omega is the bounded
+  // backward solution, the CoM its stable forward solution from the reference's own state.
+  bool lip_reference = true;
+  int preview_steps = 4;           // steps previewed by the DCM recursion (then the plan ends standing)
 };
 
 struct FootPlan {
@@ -53,6 +59,8 @@ struct FootPlan {
 struct PlanSample {
   std::array<FootPlan, 2> foot;    // [left, right]
   Eigen::Vector3d com = Eigen::Vector3d::Zero(), com_vel = Eigen::Vector3d::Zero();  // CoM reference (world)
+  Eigen::Vector3d com_acc = Eigen::Vector3d::Zero();       // LIP: omega^2 (c - zmp) horizontally
+  Eigen::Vector3d zmp = Eigen::Vector3d::Zero();           // ZMP reference (ground height)
   double yaw = 0.0, yaw_rate = 0.0;                        // heading reference
   double time_to_liftoff[2] = {1e9, 1e9};                  // [s] until each foot's next lift-off (stance only)
 };
@@ -95,6 +103,16 @@ class GaitPlanner {
   };
   Step plannedStep(int s) const;                        // step s from the current state (pure)
   double cycle() const { return s_.t_swing + s_.t_double; }
+  // LIP reference: piecewise-linear ZMP segments in gait time from tau0 (fixed capacity, no allocation).
+  struct ZmpSegment {
+    double ta = 0.0, tb = 0.0;
+    Eigen::Vector2d pa = Eigen::Vector2d::Zero(), pb = Eigen::Vector2d::Zero();
+  };
+  static constexpr int kMaxSegments = 24;
+  int zmpPlan(double tau0, std::array<ZmpSegment, kMaxSegments>& seg) const;
+  // CoM reference (x, y) at gait time tau >= anchor: position, velocity, acceleration and ZMP.
+  void lipReference(double tau, Eigen::Vector2d& c, Eigen::Vector2d& cv, Eigen::Vector2d& ca, Eigen::Vector2d& zmp) const;
+  double omega() const;
 
   GaitSettings s_;
   GaitMode mode_ = GaitMode::Stand, requested_mode_ = GaitMode::Stand;
@@ -115,6 +133,8 @@ class GaitPlanner {
   double yaw0_ = 0.0;
   Eigen::Vector2d offset_xy_[2];  // nominal sole positions relative to the feet midpoint, heading frame
   Eigen::Vector2d com_offset_xy_ = Eigen::Vector2d::Zero();  // standing CoM relative to the feet midpoint
+  Eigen::Vector2d lip_c_ = Eigen::Vector2d::Zero();          // LIP reference anchor: CoM (x, y) at gait time lip_tau_
+  double lip_tau_ = 0.0;
   double com_height_ = 0.0;       // standing CoM height above the mean foothold height
 };
 

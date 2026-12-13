@@ -56,6 +56,102 @@ void GaitPlanner::reset(double t, const pinocchio::SE3& left_sole, const pinocch
   com_offset_xy_ = RT * (com.head<2>() - mid);
   com_height_ = com.z() - 0.5 * (foothold_[0].translation().z() + foothold_[1].translation().z());
   com0_ = com;
+  lip_c_ = com.head<2>();
+  lip_tau_ = 0.0;
+}
+
+double GaitPlanner::omega() const { return std::sqrt(9.81 / std::max(com_height_, 0.1)); }
+
+// ZMP reference as piecewise-linear segments covering [tau0, tau0 + 30 s). The ZMP of a support is the foot's
+// position plus the standing CoM offset along the foot's heading (the standing ZMP is under the CoM).
+int GaitPlanner::zmpPlan(double tau0, std::array<ZmpSegment, kMaxSegments>& seg) const {
+  int n = 0;
+  auto push = [&](double ta, double tb, const Eigen::Vector2d& pa, const Eigen::Vector2d& pb) {
+    if (tb <= ta + 1e-12 || n >= kMaxSegments - 1) return;
+    seg[static_cast<std::size_t>(n++)] = {ta, tb, pa, pb};
+  };
+  auto zmpOf = [&](const pinocchio::SE3& foot) -> Eigen::Vector2d {
+    return foot.translation().head<2>() + rot2(yawOf(foot.rotation())) * Eigen::Vector2d(com_offset_xy_.x(), 0.0);
+  };
+  auto midZmp = [&](const std::array<pinocchio::SE3, 2>& f) -> Eigen::Vector2d {
+    const Eigen::Vector2d mid = 0.5 * (f[0].translation().head<2>() + f[1].translation().head<2>());
+    const double yl = yawOf(f[0].rotation());
+    const double yaw = wrap(yl + 0.5 * wrap(yawOf(f[1].rotation()) - yl));
+    return mid + rot2(yaw) * com_offset_xy_;
+  };
+  std::array<pinocchio::SE3, 2> fh = foothold_;
+  double t = tau0;
+  const double t_end = tau0 + 30.0;
+  if (!stepping_) {
+    push(t, t_end, midZmp(fh), midZmp(fh));
+    return n;
+  }
+  const bool swinging = !stance_[0] || !stance_[1];
+  const int first = step_, last = std::min(last_step_, step_ + std::max(1, s_.preview_steps) - 1);
+  Eigen::Vector2d z_prev = midZmp(fh);  // ZMP before the first previewed support
+  if (!swinging && step_ > s0_) z_prev = zmpOf(fh[static_cast<std::size_t>(step_ % 2)]);  // the foot that landed last
+  for (int s = first; s <= last; ++s) {
+    const Step st = plannedStep(s);
+    const double tl = tau_walk0_ + static_cast<double>(s - s0_) * cycle(), tt = tl + s_.t_swing;
+    const Eigen::Vector2d z = zmpOf(fh[static_cast<std::size_t>(1 - st.side)]);  // stance foot of step s
+    if (!(s == step_ && swinging)) {
+      // Double support before the lift-off: ZMP from the previous support to this step's stance foot.
+      const double td = std::max(tl - s_.t_double, t);
+      if (t < td) push(t, td, z_prev, z_prev);
+      push(std::max(td, t), tl, z_prev + (z - z_prev) * std::clamp((std::max(td, t) - (tl - s_.t_double)) / s_.t_double, 0.0, 1.0), z);
+      t = std::max(t, tl);
+    }
+    push(t, tt, z, z);  // single support
+    t = std::max(t, tt);
+    fh[static_cast<std::size_t>(st.side)] = st.to;
+    z_prev = z;
+  }
+  // After the previewed steps: back to both feet (the plan ends standing; truncation error decays as
+  // exp(-omega * remaining time), negligible after several steps).
+  const double tl_next = tau_walk0_ + static_cast<double>(last + 1 - s0_) * cycle();
+  const Eigen::Vector2d z_end = midZmp(fh);
+  const double td = std::max(t, std::min(tl_next, t + s_.t_double));
+  push(t, td, z_prev, z_end);
+  push(std::max(td, t), t_end, z_end, z_end);
+  return n;
+}
+
+// LIP with piecewise-linear ZMP p(tau): xi_dot = omega (xi - p), c_dot = omega (xi - c), c_ddot = omega^2 (c - p).
+// Segment j (slope b_j): xi = p + b_j / omega + K_j exp(omega (tau - tb_j)), K_j = xi(tb_j) - p(tb_j) - b_j / omega,
+// with xi = p at the end of the plan (backward); c = p + (K_j / 2) exp(omega (tau - tb_j)) + C_j exp(-omega (tau - ta_j))
+// from the anchor (lip_tau_, lip_c_) forward.
+void GaitPlanner::lipReference(double tau, Eigen::Vector2d& c, Eigen::Vector2d& cv, Eigen::Vector2d& ca, Eigen::Vector2d& zmp) const {
+  std::array<ZmpSegment, kMaxSegments> seg;
+  const int n = zmpPlan(lip_tau_, seg);
+  const double w = omega();
+  std::array<Eigen::Vector2d, kMaxSegments> K;
+  Eigen::Vector2d xi_b = seg[static_cast<std::size_t>(n - 1)].pb;  // xi = p at the end
+  for (int j = n - 1; j >= 0; --j) {
+    const ZmpSegment& g = seg[static_cast<std::size_t>(j)];
+    const Eigen::Vector2d b = (g.pb - g.pa) / (g.tb - g.ta);
+    K[static_cast<std::size_t>(j)] = xi_b - g.pb - b / w;
+    xi_b = g.pa + b / w + K[static_cast<std::size_t>(j)] * std::exp(w * (g.ta - g.tb));  // xi at ta
+  }
+  Eigen::Vector2d c_a = lip_c_;
+  tau = std::max(tau, lip_tau_);
+  for (int j = 0; j < n; ++j) {
+    const ZmpSegment& g = seg[static_cast<std::size_t>(j)];
+    const Eigen::Vector2d b = (g.pb - g.pa) / (g.tb - g.ta);
+    const Eigen::Vector2d& Kj = K[static_cast<std::size_t>(j)];
+    const Eigen::Vector2d C = c_a - g.pa - 0.5 * Kj * std::exp(w * (g.ta - g.tb));
+    const double te = std::min(tau, g.tb);
+    const Eigen::Vector2d p = g.pa + b * (te - g.ta);
+    const double eu = std::exp(w * (te - g.tb)), es = std::exp(-w * (te - g.ta));
+    c = p + 0.5 * Kj * eu + C * es;
+    if (tau <= g.tb || j == n - 1) {
+      const Eigen::Vector2d xi = p + b / w + Kj * eu;
+      cv = w * (xi - c);
+      ca = w * w * (c - p);
+      zmp = p;
+      return;
+    }
+    c_a = c;
+  }
 }
 
 // Step s (>= step_) as it will be executed from the current state: lift-off pose and planned foothold.
@@ -97,6 +193,10 @@ GaitEvents GaitPlanner::update(double t, const std::array<bool, 2>& touchdown, c
   GaitEvents ev;
   t_last_ = t;
   double tau = t - offset_;
+  // LIP reference state at this time on the current plan; re-anchored below on the updated plan, so the
+  // CoM reference is continuous in time across events (its velocity may change when the plan changes).
+  Eigen::Vector2d lc, lv, la, lz;
+  if (s_.lip_reference) lipReference(tau, lc, lv, la, lz);
   // Mode requests.
   constexpr int kNoLast = std::numeric_limits<int>::max();
   if (requested_mode_ == GaitMode::Stand) {
@@ -154,6 +254,10 @@ GaitEvents GaitPlanner::update(double t, const std::array<bool, 2>& touchdown, c
   } else if (stepping_ && step_ > last_step_) {
     stepping_ = false;
     mode_ = GaitMode::Stand;
+  }
+  if (s_.lip_reference) {
+    lip_c_ = lc;
+    lip_tau_ = t - offset_;
   }
   return ev;
 }
@@ -217,10 +321,12 @@ PlanSample GaitPlanner::sample(double t) const {
     yaw = wrap(yj + 0.5 * wrap(yi - yj));
     yaw_rate = 0.5 * dyaw * b.ds;
   }
-  // CoM reference: feet midpoint + standing offset (heading frame) + sway toward the stance foot.
+  // CoM reference: LIP from the footstep schedule (D-033), or feet midpoint + standing offset + sway.
   const Eigen::Matrix2d R = rot2(yaw);
-  Eigen::Vector2d c = mid + R * com_offset_xy_, cv = mid_vel;
-  if (s_.com_sway > 0.0 && stepping_) {
+  Eigen::Vector2d c = mid + R * com_offset_xy_, cv = mid_vel, ca = Eigen::Vector2d::Zero(), zmp = c;
+  if (s_.lip_reference) {
+    lipReference(tau, c, cv, ca, zmp);
+  } else if (s_.com_sway > 0.0 && stepping_) {
     // Sway target per step: the stance foot's offset from the midpoint; blended across each double support.
     auto swayOf = [&](int s) -> Eigen::Vector2d {
       if (s > last_step_ || s < step_) return Eigen::Vector2d::Zero();
@@ -247,6 +353,8 @@ PlanSample GaitPlanner::sample(double t) const {
   const double z = 0.5 * (out.foot[0].foothold.translation().z() + out.foot[1].foothold.translation().z()) + com_height_;
   out.com << c.x(), c.y(), z;
   out.com_vel << cv.x(), cv.y(), 0.0;
+  out.com_acc << ca.x(), ca.y(), 0.0;
+  out.zmp << zmp.x(), zmp.y(), z - com_height_;
   out.yaw = yaw;
   out.yaw_rate = yaw_rate;
   // Time to each stance foot's next lift-off.

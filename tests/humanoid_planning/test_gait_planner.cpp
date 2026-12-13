@@ -201,3 +201,54 @@ TEST(GaitPlanner, SampleIsAPureFunctionOfTheState) {
     EXPECT_EQ((a.foot[static_cast<std::size_t>(i)].pose.toHomogeneousMatrix() - b.foot[static_cast<std::size_t>(i)].pose.toHomogeneousMatrix()).norm(), 0.0);
   }
 }
+
+// LIP CoM reference (D-033): c_ddot = omega^2 (c - zmp), velocity and acceleration consistent with the
+// position (central differences), ZMP at the stance foot in single support, continuity across updates,
+// bounded, and back over the feet after a stop.
+TEST(GaitPlanner, LipReferenceIsAConsistentBoundedPendulumTrajectory) {
+  GaitSettings gs;  // lip_reference = true
+  GaitPlanner p = standing(gs);
+  const double omega = std::sqrt(9.81 / 0.70);
+  p.setMode(GaitMode::StepInPlace);
+  IdealFeet f;
+  double max_jump = 0.0, max_y = 0.0;
+  Eigen::Vector3d c_prev = p.sample(0.0).com, v_prev = Eigen::Vector3d::Zero();
+  const double T = gs.t_start + 4 * (gs.t_swing + gs.t_double);
+  for (double t = 0.0; t < T; t += 0.002) {
+    if (t > gs.t_start + 3.5 * (gs.t_swing + gs.t_double)) p.setMode(GaitMode::Stand);
+    tick(p, t, f);
+    const PlanSample s = p.sample(t);
+    // Position continuity: a step no larger than the motion at the larger of the two velocities plus the
+    // acceleration term (the velocity itself may change when an accepted touchdown changes the plan).
+    max_jump = std::max(max_jump, (s.com - c_prev).norm() - std::max(s.com_vel.norm(), v_prev.norm()) * 0.002 -
+                                      0.5 * s.com_acc.norm() * 0.002 * 0.002);
+    c_prev = s.com;
+    v_prev = s.com_vel;
+    max_y = std::max(max_y, std::abs(s.com.y()));
+    // LIP: c_ddot = omega^2 (c - zmp) horizontally.
+    EXPECT_LE((s.com_acc.head<2>() - omega * omega * (s.com.head<2>() - s.zmp.head<2>())).norm(), 1e-9);
+    // Single support: ZMP on the stance foot (+ the standing CoM offset 0.02 m ahead).
+    for (int i = 0; i < 2; ++i)
+      if (!s.foot[static_cast<std::size_t>(i)].stance) {
+        const Eigen::Vector3d st = s.foot[static_cast<std::size_t>(1 - i)].foothold.translation();
+        EXPECT_LE((s.zmp.head<2>() - st.head<2>() - Eigen::Vector2d(0.02, 0.0)).norm(), 1e-9) << t;
+      }
+  }
+  EXPECT_LE(max_jump, 1e-6);      // continuous in time across updates and touchdowns
+  EXPECT_LT(max_y, 0.12);         // the CoM stays between the feet (dynamic sway, not over the foot)
+  EXPECT_GT(max_y, 0.02);         // but it does sway toward the stance foot
+  // Derivatives of the sampled reference (between updates, on a fixed plan).
+  for (double t0 : {T + 0.1, T + 0.5}) {
+    const double h = 1e-4;
+    const PlanSample a = p.sample(t0 - h), b = p.sample(t0), c = p.sample(t0 + h);
+    EXPECT_LE(((c.com - a.com) / (2 * h) - b.com_vel).norm(), 1e-6);
+    EXPECT_LE(((c.com_vel - a.com_vel) / (2 * h) - b.com_acc).norm(), 1e-5);
+  }
+  // Stopped: the reference returns over the feet midpoint (+ offset) and comes to rest.
+  IdealFeet g;
+  for (double t = T; t < T + 6.0; t += 0.002) tick(p, t, g);
+  const PlanSample e = p.sample(T + 6.0);
+  EXPECT_EQ(p.mode(), GaitMode::Stand);
+  EXPECT_LE((e.com.head<2>() - Eigen::Vector2d(0.02, 0.0)).norm(), 2e-3);
+  EXPECT_LE(e.com_vel.norm(), 1e-2);
+}

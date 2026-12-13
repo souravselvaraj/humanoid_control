@@ -87,6 +87,15 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   //   CoM shared equally as sole torques; single support: m g on the stance foot, moment balanced by
   //   its own torque.
   Eigen::VectorXd referenceInput(const Eigen::VectorXd& x, bool left, bool right) const;
+  // Input reference consistent with a CoM acceleration and a ZMP reference (LIP, D-033): total force
+  // F = m (com_acc - g) acting through the ZMP; single support: F on the stance foot with the sole torque
+  // that puts its CoP at the ZMP; double support: F split by the ZMP's position along the feet (lever
+  // rule, clamped), any residual moment about the ZMP shared as sole torques.
+  Eigen::VectorXd referenceInput(const Eigen::VectorXd& x, bool left, bool right, const Eigen::Vector3d& com_acc,
+                                 const Eigen::Vector3d& zmp) const;
+  // Upper bound on a stance foot's normal force (world z) at stage k (hard input box; +inf: none). Used to
+  // ramp the load off a foot before a planned lift-off.
+  void setNormalForceLimit(int k, model::Side side, double fz_max);
   Eigen::VectorXd gravityCompensation(const Eigen::VectorXd& x) const { return referenceInput(x, true, true); }
   // State x = (0, q).
   static Eigen::VectorXd stateFromConfiguration(const Eigen::VectorXd& q);
@@ -118,6 +127,7 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   std::vector<std::array<pinocchio::SE3, 2>> foothold_, swing_;
   std::vector<std::array<Eigen::Vector3d, 2>> swing_vel_;
   std::vector<std::array<double, 2>> swing_dz_;
+  std::vector<std::array<double, 2>> fz_max_;   // per stage, per side (+inf: no bound)
   std::vector<std::array<bool, 2>> swing_relative_;
   Eigen::VectorXd wx_, wu_;
   std::vector<Eigen::VectorXd> x_ref_, u_ref_;

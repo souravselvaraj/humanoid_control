@@ -32,6 +32,8 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.ocp.sigma_jvel = c.getDouble("mpc.sigma_jvel", s.ocp.sigma_jvel);
   s.ocp.terminal_factor = c.getDouble("mpc.terminal_factor", s.ocp.terminal_factor);
   s.iterations_after_reject = c.getInt("mpc.iterations_after_reject", s.iterations);
+  s.unload_time = c.getDouble("gait.unload_time");
+  s.lip_input_reference = c.getBool("gait.lip_reference", true);
   return s;
 }
 
@@ -46,6 +48,8 @@ planning::GaitSettings gaitSettings(const common::Config& c) {
   g.max_late = c.getDouble("gait.max_late");
   g.max_step = c.getDouble("gait.max_step");
   g.com_sway = c.getDouble("gait.com_sway");
+  g.lip_reference = c.getBool("gait.lip_reference", g.lip_reference);
+  g.preview_steps = c.getInt("gait.preview_steps", g.preview_steps);
   return g;
 }
 

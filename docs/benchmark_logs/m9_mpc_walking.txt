@@ -1,0 +1,61 @@
+# M9 MPC + WBC walking matrix (scripts/mpc_walk_matrix.sh); laptop Release, unpinned; GROUND-TRUTH state; lockstep, policy delay 20 ms
+== --gait stand --duration 15
+mpc: ticks 700, published 700, rejected 0 | cold start 20.5 ms | per tick median 6.13 ms, P99 7.80, max 8.26 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 0 | MPC sum f_z vs m g max 0.20 % | MPC vs WBC left f_z (double support) max 0.7 N | published stage-0 stance residual max 5.37e-07 m/s
+wbc: failures 0, fallback ticks 0 | latency median 167 us, P99 253, max 486 | max |tau|/effort 0.08
+tracking (after settle): max CoM error 0.0005 m, max pelvis orientation error 0.000 rad | steps 0 | non-foot contact ticks 0
+t 15.000 s | base (0.0002, -0.0000, 0.7719), yaw 0.000 rad, base speed 0.000 m/s | planner mode stand | standing | wall 6.5 s
+== --gait step --duration 30 --set gait.lip_reference=false --set gait.com_sway=1 --set gait.t_double=2.5 --set gait.t_swing=0.8 --set gait.unload_time=0.3
+mpc: ticks 1450, published 1450, rejected 0 | cold start 26.4 ms | per tick median 7.80 ms, P99 9.95, max 11.75 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 85 | MPC sum f_z vs m g max 31.41 % | MPC vs WBC left f_z (double support) max 123.0 N | published stage-0 stance residual max 7.51e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 213 us, P99 330, max 496 | max |tau|/effort 0.43
+tracking (after settle): max CoM error 0.0020 m, max pelvis orientation error 0.021 rad | steps 8 | non-foot contact ticks 0
+t 30.000 s | base (0.0010, -0.1118, 0.7747), yaw 0.003 rad, base speed 0.008 m/s | planner mode stepping | standing | wall 16.1 s
+== --gait step --duration 20
+mpc: ticks 950, published 950, rejected 0 | cold start 27.0 ms | per tick median 6.94 ms, P99 8.84, max 9.73 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 35.16 % | MPC vs WBC left f_z (double support) max 97.5 N | published stage-0 stance residual max 3.28e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 204 us, P99 321, max 457 | max |tau|/effort 0.47
+tracking (after settle): max CoM error 0.0020 m, max pelvis orientation error 0.020 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0019, -0.0442, 0.7709), yaw 0.024 rad, base speed 0.185 m/s | planner mode stepping | standing | wall 9.9 s
+== --gait walk --vx 0.1 --duration 20
+mpc: ticks 950, published 950, rejected 0 | cold start 31.8 ms | per tick median 8.66 ms, P99 11.27, max 12.10 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 33.29 % | MPC vs WBC left f_z (double support) max 98.8 N | published stage-0 stance residual max 4.93e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 228 us, P99 373, max 503 | max |tau|/effort 0.53
+tracking (after settle): max CoM error 0.0023 m, max pelvis orientation error 0.023 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (1.7777, -0.0467, 0.7692), yaw 0.017 rad, base speed 0.219 m/s | planner mode stepping | standing | wall 11.9 s
+== --gait walk --vx 0.2 --duration 20
+mpc: ticks 950, published 950, rejected 0 | cold start 31.7 ms | per tick median 8.23 ms, P99 10.72, max 11.50 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 34.05 % | MPC vs WBC left f_z (double support) max 93.3 N | published stage-0 stance residual max 7.06e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 218 us, P99 366, max 506 | max |tau|/effort 0.68
+tracking (after settle): max CoM error 0.0025 m, max pelvis orientation error 0.025 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (2.4243, -0.0469, 0.7679), yaw 0.016 rad, base speed 0.238 m/s | planner mode stepping | standing | wall 11.4 s
+== --gait walk --vx -0.05 --duration 20
+mpc: ticks 950, published 950, rejected 0 | cold start 31.5 ms | per tick median 8.22 ms, P99 10.39, max 11.16 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 33.73 % | MPC vs WBC left f_z (double support) max 93.9 N | published stage-0 stance residual max 4.46e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 204 us, P99 353, max 501 | max |tau|/effort 0.56
+tracking (after settle): max CoM error 0.0021 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (-0.8864, -0.0431, 0.7710), yaw 0.029 rad, base speed 0.191 m/s | planner mode stepping | standing | wall 11.3 s
+== --gait walk --vy 0.05 --duration 20
+mpc: ticks 950, published 950, rejected 0 | cold start 30.6 ms | per tick median 8.17 ms, P99 10.59, max 11.74 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 116 | MPC sum f_z vs m g max 34.84 % | MPC vs WBC left f_z (double support) max 100.2 N | published stage-0 stance residual max 3.21e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 209 us, P99 363, max 517 | max |tau|/effort 0.46
+tracking (after settle): max CoM error 0.0020 m, max pelvis orientation error 0.019 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0027, 0.8439, 0.7704), yaw 0.028 rad, base speed 0.243 m/s | planner mode stepping | standing | wall 11.3 s
+== --gait walk --wz 0.2 --duration 20
+mpc: ticks 950, published 948, rejected 2 [stance_residual: 2] | cold start 31.0 ms | per tick median 8.02 ms, P99 10.34, max 11.91 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 117 | MPC sum f_z vs m g max 32.61 % | MPC vs WBC left f_z (double support) max 96.0 N | published stage-0 stance residual max 7.92e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 209 us, P99 371, max 514 | max |tau|/effort 0.48
+tracking (after settle): max CoM error 0.0021 m, max pelvis orientation error 0.022 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.0892, 0.0207, 0.7707), yaw 2.799 rad, base speed 0.189 m/s | planner mode stepping | standing | wall 11.1 s
+== --gait walk --vx 0.1 --wz 0.15 --duration 20
+mpc: ticks 950, published 948, rejected 2 [stance_residual: 2] | cold start 29.4 ms | per tick median 7.49 ms, P99 9.90, max 11.37 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 117 | MPC sum f_z vs m g max 34.31 % | MPC vs WBC left f_z (double support) max 103.8 N | published stage-0 stance residual max 9.29e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 208 us, P99 346, max 475 | max |tau|/effort 0.67
+tracking (after settle): max CoM error 0.0021 m, max pelvis orientation error 0.021 rad | steps 17 | non-foot contact ticks 0
+t 20.000 s | base (0.7474, 1.3233, 0.7696), yaw 2.097 rad, base speed 0.217 m/s | planner mode stepping | standing | wall 10.6 s
+== --gait walk --vx 0.1 --duration 16 --stop-at 10
+mpc: ticks 750, published 750, rejected 0 | cold start 29.0 ms | per tick median 7.26 ms, P99 10.12, max 17.17 (lockstep: not fed back to time)
+policy: stale ticks 0 (waiting for the first 10), contact-mode mismatch ticks 50 | MPC sum f_z vs m g max 34.92 % | MPC vs WBC left f_z (double support) max 154.6 N | published stage-0 stance residual max 4.93e-03 m/s
+wbc: failures 0, fallback ticks 0 | latency median 207 us, P99 344, max 766 | max |tau|/effort 0.58
+tracking (after settle): max CoM error 0.0023 m, max pelvis orientation error 0.023 rad | steps 8 | non-foot contact ticks 0
+t 16.000 s | base (0.8223, -0.0010, 0.7706), yaw 0.003 rad, base speed 0.000 m/s | planner mode stand | standing | wall 8.2 s

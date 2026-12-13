@@ -5,7 +5,9 @@
 
 #include <Eigen/Geometry>
 
+#include <algorithm>
 #include <chrono>
+#include <limits>
 
 namespace hc::mpc {
 
@@ -67,24 +69,38 @@ void CentroidalMpc::stateReference(const planning::PlanSample& ps, Eigen::Vector
 
 void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
   const int N = s_.ocp.N;
+  const double dt = s_.ocp.dt;
   for (int k = 0; k <= N; ++k) {
-    const planning::PlanSample ps = plan.sample(t + k * s_.ocp.dt);
-    ocp_->setStance(k, ps.foot[0].stance, ps.foot[1].stance);
+    // Contact mode and foot targets of stage k from the plan at the stage MIDPOINT (the mode holding over
+    // most of [t_k, t_k+1); robust to round-off at the boundaries); state reference at the node t_k.
+    const planning::PlanSample pm = plan.sample(t + (k < N ? (k + 0.5) * dt : k * dt));
+    const planning::PlanSample ps = plan.sample(t + k * dt);
+    ocp_->setStance(k, pm.foot[0].stance, pm.foot[1].stance);
     for (int i = 0; i < 2; ++i) {
-      const planning::FootPlan& f = ps.foot[static_cast<std::size_t>(i)];
+      const planning::FootPlan& f = pm.foot[static_cast<std::size_t>(i)];
       ocp_->setFoothold(k, static_cast<Side>(i), f.foothold);
-      if (!f.stance) ocp_->setSwingTarget(k, static_cast<Side>(i), f.pose, f.vel);
+      if (!f.stance) {
+        const planning::FootPlan& fn = ps.foot[static_cast<std::size_t>(i)];
+        ocp_->setSwingTarget(k, static_cast<Side>(i), fn.stance ? f.pose : fn.pose, fn.stance ? f.vel : fn.vel);
+      }
+      // Lift-off ramp: a stance foot's normal force is capped at m g (time to lift-off) / unload_time.
+      const double ttl = pm.foot[static_cast<std::size_t>(i)].stance ? pm.time_to_liftoff[i] - 0.5 * dt : 1e9;
+      ocp_->setNormalForceLimit(k, static_cast<Side>(i),
+                                s_.unload_time > 0.0 && ttl < s_.unload_time ? std::max(0.0, ttl) / s_.unload_time * robot_.mass() * 9.81
+                                                                            : std::numeric_limits<double>::infinity());
     }
     stateReference(ps, x_ref_);
     ocp_->setStateReference(k, x_ref_);
     if (k < N) {
-      ocp_->setInputReference(k, ocp_->referenceInput(x_ref_, ps.foot[0].stance, ps.foot[1].stance));
+      ocp_->setInputReference(k, s_.lip_input_reference
+                                     ? ocp_->referenceInput(x_ref_, pm.foot[0].stance, pm.foot[1].stance, pm.com_acc, pm.zmp)
+                                     : ocp_->referenceInput(x_ref_, pm.foot[0].stance, pm.foot[1].stance));
       // A stage whose contact mode differs from the guess's gets the reference wrenches (the guess's
       // wrench on a newly swinging foot would violate the swing equality by its full size).
       auto& g = guess_stance_[static_cast<std::size_t>(k)];
-      if (g[0] != ps.foot[0].stance || g[1] != ps.foot[1].stance) us_[static_cast<std::size_t>(k)].head<12>() = ocp_->inputReference(k).head<12>();
+      if (g[0] != pm.foot[0].stance || g[1] != pm.foot[1].stance) us_[static_cast<std::size_t>(k)].head<12>() = ocp_->inputReference(k).head<12>();
     }
-    guess_stance_[static_cast<std::size_t>(k)] = {ps.foot[0].stance, ps.foot[1].stance};
+    guess_stance_[static_cast<std::size_t>(k)] = {pm.foot[0].stance, pm.foot[1].stance};
   }
 }
 

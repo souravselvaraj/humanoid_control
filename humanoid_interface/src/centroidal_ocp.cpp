@@ -13,7 +13,9 @@
 
 #include <Eigen/LU>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace hc::mpc {
@@ -94,6 +96,7 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
   swing_ = foothold_;
   swing_vel_.assign(static_cast<std::size_t>(s_.N + 1), {Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()});
   swing_dz_.assign(static_cast<std::size_t>(s_.N + 1), {0.0, 0.0});
+  fz_max_.assign(static_cast<std::size_t>(s_.N + 1), {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()});
   swing_relative_.assign(static_cast<std::size_t>(s_.N + 1), {true, true});
   x_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNxq));
   u_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNu));
@@ -189,6 +192,37 @@ VectorXd CentroidalOcp::stateFromConfiguration(const VectorXd& q) {
   VectorXd x = VectorXd::Zero(kNxq);
   x.tail(kNq) = q;
   return x;
+}
+
+void CentroidalOcp::setNormalForceLimit(int k, Side side, double fz_max) {
+  fz_max_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)] = fz_max;
+}
+
+VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right, const Vector3d& com_acc, const Vector3d& zmp) const {
+  pinocchio::Data data(robot_.model());
+  const VectorXd q = x.tail(kNq);
+  pinocchio::framesForwardKinematics(robot_.model(), data, q);
+  const Vector3d pl = data.oMf[robot_.soleFrame(Side::Left)].translation();
+  const Vector3d pr = data.oMf[robot_.soleFrame(Side::Right)].translation();
+  const Vector3d F = mass_ * (com_acc + Vector3d(0.0, 0.0, 9.81));
+  VectorXd u = VectorXd::Zero(kNu);
+  if (left && right) {
+    const Vector3d d = pl - pr;
+    const double alpha = std::clamp((zmp - pr).head<2>().dot(d.head<2>()) / std::max(d.head<2>().squaredNorm(), 1e-9), 0.0, 1.0);
+    const Vector3d fl = alpha * F, fr = (1.0 - alpha) * F;
+    // Moment about the ZMP of the forces at the sole points; the residual is cancelled by the sole torques.
+    const Vector3d moment = (pl - zmp).cross(fl) + (pr - zmp).cross(fr);
+    u.segment<3>(0) = fl;
+    u.segment<3>(3) = -0.5 * moment;
+    u.segment<3>(6) = fr;
+    u.segment<3>(9) = -0.5 * moment;
+  } else if (left || right) {
+    const Vector3d ps = left ? pl : pr;
+    const int o = left ? 0 : 6;
+    u.segment<3>(o) = F;
+    u.segment<3>(o + 3) = (zmp - ps).cross(F);  // the force acts through the ZMP
+  }
+  return u;
 }
 
 VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right) const {
@@ -312,6 +346,11 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
         e.lbu(row) = st[i] ? -1.0 : 0.0;
         e.ubu(row) = st[i] ? 1.0 : 0.0;
         e.mask_lbu(row) = e.mask_ubu(row) = st[i] ? 0.0 : 1.0;
+      }
+    for (int i = 0; i < 2; ++i)  // optional normal-force ceiling (lift-off ramp)
+      if (st[i] && std::isfinite(fz_max_[ks][static_cast<std::size_t>(i)])) {
+        e.ubu(6 * i + 2) = fz_max_[ks][static_cast<std::size_t>(i)];
+        e.mask_ubu(6 * i + 2) = 1.0;
       }
     e.lbu.tail(kNj) = -robot_.limits().v_max;
     e.ubu.tail(kNj) = robot_.limits().v_max;

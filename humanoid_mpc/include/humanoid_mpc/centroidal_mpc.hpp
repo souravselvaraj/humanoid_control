@@ -33,6 +33,8 @@ struct MpcSettings {
   int cold_start_iterations = 50;    // initialize()
   int qp_iter_max = 100;
   double policy_validity = 0.1;      // [s] after t0 (<= N dt)
+  double unload_time = 0.0;          // [s] normal-force ramp to zero before a planned lift-off (0: off)
+  bool lip_input_reference = true;   // input reference from the plan's CoM acceleration and ZMP (D-033)
   GateSettings gate;
 };
 

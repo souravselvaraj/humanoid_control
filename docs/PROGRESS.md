@@ -288,5 +288,12 @@ These are M11/M12 by design.
 
 **Open**
 - **Small-delay instability:** delays of 0–2 ms diverge in standing; cause unknown.
-- **MPC stepping:** quasi-static stepping in place now works through the full MPC path (8 touchdowns, D-032 follow-up). Dynamic stepping and walking need a dynamically consistent CoM reference (LIP/DCM) and a lift-off force ramp.
+- **MPC stepping and walking (M9) work on ground truth** with the LIP reference (D-033). This includes dynamic stepping in place, walking forward, backward and laterally, turning (heading about 75 % of the command) and stopping; 0 WBC failures in every run.
+- **Remaining:**
+  - estimated state (M5);
+  - asynchronous execution (M8);
+  - small-delay instability;
+  - turning accuracy;
+  - speeds beyond the 0.15 m stride limit;
+  - robustness sweeps (M11).
 - **WBC-only stepping works** (M4 demos).

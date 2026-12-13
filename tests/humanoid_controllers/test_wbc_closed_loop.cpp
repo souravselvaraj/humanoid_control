@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdio>
 #include <string>
 
 using namespace hc;
@@ -91,6 +92,83 @@ TEST(WbcClosedLoop, HierarchicalStandsInMujoco) {
   EXPECT_EQ(s.failures, 0);
   EXPECT_LE(s.max_com_error, 0.002);
   EXPECT_EQ(s.non_foot_contact_ticks, 0);
+}
+
+namespace {
+struct MpcRun {
+  bool fell = false;
+  long mpc_ticks = 0, mpc_published = 0, stale = 0, wbc_failures = 0;
+  int steps = 0, non_foot = 0;
+  double max_com_err = 0.0, base_x = 0.0;
+};
+MpcRun runMpc(planning::GaitMode mode, double vx, double duration) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  cfg.set("mpc.policy_delay", "0.02");
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  ctl.setGait(mode, vx);
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  MpcRun r;
+  const long n = std::lround(duration / 0.002);
+  for (long tick = 0; tick < n; ++tick) {
+    const double t = 0.002 * static_cast<double>(tick);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    ctl.update(t, st, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    if (t > 1.1) r.max_com_err = std::max(r.max_com_err, (ctl.status().com - ctl.status().com_ref).norm());
+    if (sim.groundTruth().other_contacts > 0) ++r.non_foot;
+    if (sim.groundTruth().q(2) < 0.5) {
+      r.fell = true;
+      break;
+    }
+  }
+  const auto& s = ctl.status();
+  r.mpc_ticks = s.mpc_ticks;
+  r.mpc_published = s.mpc_published;
+  r.stale = s.stale_ticks;
+  r.wbc_failures = s.wbc_failures;
+  r.steps = s.steps;
+  r.base_x = sim.groundTruth().q(0);
+  std::printf("  [mpc %s] fell %d, MPC ticks %ld published %ld, stale %ld, WBC failures %ld, steps %d, non-foot %d, max CoM error %.4f m, "
+              "base x %.3f m\n",
+              mode == planning::GaitMode::Stand ? "stand" : "walk", r.fell, r.mpc_ticks, r.mpc_published, r.stale, r.wbc_failures, r.steps,
+              r.non_foot, r.max_com_err, r.base_x);
+  return r;
+}
+}  // namespace
+
+// Centroidal MPC + weighted WBC, lockstep, policy delay one MPC period (D-032/D-033): forward walking at
+// 0.1 m/s with the LIP reference (about 4 steps after the 1 s MPC start and the 1 s initial double support).
+TEST(MpcWbcClosedLoop, WalksForwardOnMpcPlans) {
+  const MpcRun r = runMpc(planning::GaitMode::Walk, 0.1, 7.0);
+  EXPECT_FALSE(r.fell);
+  EXPECT_EQ(r.wbc_failures, 0);
+  EXPECT_EQ(r.stale, 0);
+  EXPECT_GE(r.mpc_published, r.mpc_ticks - 2);
+  EXPECT_GE(r.steps, 4);
+  EXPECT_EQ(r.non_foot, 0);
+  EXPECT_GT(r.base_x, 0.25);
+  EXPECT_LE(r.max_com_err, 0.005);
 }
 
 // Centroidal MPC + weighted WBC, lockstep, policy delay one MPC period (the operating condition; D-032):

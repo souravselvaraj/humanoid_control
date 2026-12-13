@@ -2,7 +2,7 @@
 // the estimator); the MPC solve does not advance simulated time, and its policy reaches the WBC
 // mpc.policy_delay after the state it was computed from.
 // Usage: g1_mpc_sim [--config simulation.conf] [--wbc-config wbc_weighted.conf] [--mpc-config mpc.conf]
-//                   [--gait stand|step|walk] [--vx V] [--vy V] [--wz W] [--shadow] [--duration S]
+//                   [--gait stand|step|walk] [--vx V] [--vy V] [--wz W] [--stop-at T] [--shadow] [--duration S]
 //                   [--push T0 DURATION FX FY FZ] [--csv FILE] [--log FILE] [--log-every N] [--set key=value ...]
 #include "humanoid_common/config.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
   std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf";
   std::string mpc_config = std::string(HC_G1_CONFIG_DIR) + "/mpc.conf";
   std::string gait = "stand", csv_path, log_path;
-  double duration = 5.0, vx = 0.0, vy = 0.0, wz = 0.0;
+  double duration = 5.0, vx = 0.0, vy = 0.0, wz = 0.0, stop_at = -1.0;
   double push[5] = {-1, 0, 0, 0, 0};
   int log_every = 10;
   bool shadow = false;
@@ -59,6 +59,7 @@ int main(int argc, char** argv) {
     else if (a == "--vy") vy = std::stod(next());
     else if (a == "--wz") wz = std::stod(next());
     else if (a == "--shadow") shadow = true;
+    else if (a == "--stop-at") stop_at = std::stod(next());
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--push") for (double& p : push) p = std::stod(next());
     else if (a == "--csv") csv_path = next();
@@ -126,7 +127,10 @@ int main(int argc, char** argv) {
   double worst_com = 0.0, worst_ori = 0.0, worst_tau = 0.0, worst_fz_sum = 0.0, worst_split = 0.0, worst_stance_res = 0.0;
   long non_foot = 0;
   const auto wall0 = std::chrono::steady_clock::now();
-  for (double t = 0.0; t < duration - 1e-9; t += dt) {
+  const long n_ticks = std::lround(duration / dt);
+  for (long tick = 0; tick < n_ticks; ++tick) {
+    const double t = static_cast<double>(tick) * dt;  // integer tick time (no accumulated round-off)
+    if (stop_at >= 0.0 && tick == std::lround(stop_at / dt)) ctl.setGait(planning::GaitMode::Stand);  // finish the step, then stand
     Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
     if (push[0] >= 0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
     simulator.setExternalWrench("pelvis", w);
@@ -192,7 +196,11 @@ int main(int argc, char** argv) {
               worst_com, worst_ori, s.steps, s.late_touchdown_timeout ? " (late touchdown timeout)" : "", non_foot);
   for (const auto& [p, n] : other_pairs) std::printf(" [%s: %d]", p.c_str(), n);
   const auto g = simulator.groundTruth();
-  std::printf("\nt %.3f s | base (%.4f, %.4f, %.4f) | %s | wall %.1f s\n", g.t, g.q(0), g.q(1), g.q(2), fell ? "FELL" : "standing",
+  const Eigen::Quaterniond qb(g.q(6), g.q(3), g.q(4), g.q(5));  // Pinocchio (x, y, z, w)
+  const Eigen::Matrix3d Rb = qb.toRotationMatrix();
+  std::printf("\nt %.3f s | base (%.4f, %.4f, %.4f), yaw %.3f rad, base speed %.3f m/s | planner mode %s | %s | wall %.1f s\n", g.t, g.q(0),
+              g.q(1), g.q(2), std::atan2(Rb(1, 0), Rb(0, 0)), g.v.head<2>().norm(),
+              ctl.planner().mode() == planning::GaitMode::Stand ? "stand" : "stepping", fell ? "FELL" : "standing",
               std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count());
   simulator.closeLog();
   return fell ? 1 : 0;

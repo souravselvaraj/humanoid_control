@@ -898,3 +898,26 @@ The lateral pushes still show 12–62 ticks of non-foot contact in both modes. T
 |---|---|---|---|---|---|---|---|---|
 | quasi-static step in place, 30 s | 1449 / 1450 | 8.3 / 10.6 ms | 0 | 8 | 0 | 1.5 mm | 0.020 rad | 0.47 |
 | stand, 15 s | 700 / 700 | 6.5 / 8.5 ms | 0 | – | 0 | 0.5 mm | 0.000 rad | 0.08 |
+
+## M9 — MPC + WBC stepping and walking in MuJoCo (2026-12-13; D-033)
+**Setup**
+- `scripts/mpc_walk_matrix.sh`; log `benchmark_logs/m9_mpc_walking.txt`.
+- Ground-truth state, lockstep, policy delay 20 ms.
+- MPC: N = 25, dt = 0.02 s, O1 full-step RTI-1. WBC: weighted.
+- LIP reference; 0.5 s swing, 0.6 s double support, 5 cm step height, `max_step` 0.15 m.
+- Laptop Release, unpinned. MPC times are lockstep wall times, not fed back to simulated time.
+
+| run (20 s unless noted) | plans published | MPC median / P99 | result |
+|---|---|---|---|
+| stand, 15 s | 700 / 700 | 6.1 / 7.8 ms | stands |
+| quasi-static step in place, 30 s (sway reference) | 1450 / 1450 | 7.8 / 10.0 ms | 8 steps |
+| dynamic step in place | 950 / 950 | 6.9 / 8.8 ms | 17 steps |
+| walk forward 0.1 m/s | 950 / 950 | 8.7 / 11.3 ms | 1.78 m |
+| walk forward, 0.2 m/s commanded | 950 / 950 | 8.2 / 10.7 ms | 2.42 m (stride limit 0.136 m/s) |
+| walk backward −0.05 m/s | 950 / 950 | 8.2 / 10.4 ms | −0.89 m |
+| walk lateral 0.05 m/s | 950 / 950 | 8.2 / 10.6 ms | +0.84 m in y |
+| turn 0.2 rad/s | 948 / 950 | 8.0 / 10.3 ms | yaw 2.80 rad (≈ 3.6 commanded) |
+| forward 0.1 + turn 0.15 rad/s | 948 / 950 | 7.5 / 9.9 ms | arc to (0.75, 1.32) m, yaw 2.10 rad |
+| walk 0.1 m/s, stop at 10 s, 16 s | 750 / 750 | 7.3 / 10.1 ms | 0.82 m, at rest (speed 0.000 m/s) |
+
+**In every run:** 0 WBC failures, 0 stale ticks, 0 non-foot contacts. Max CoM error 2.0–2.5 mm, max pelvis error ≤ 0.025 rad, max τ/τ_max ≤ 0.68.
