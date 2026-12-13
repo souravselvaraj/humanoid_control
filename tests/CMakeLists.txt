@@ -94,3 +94,7 @@ if(HC_WITH_MUJOCO)
   target_link_libraries(test_wbc_closed_loop PRIVATE humanoid_controllers humanoid_mujoco)
   target_compile_definitions(test_wbc_closed_loop PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
 endif()
+
+# humanoid_planning
+humanoid_add_test(test_gait_planner humanoid_planning/test_gait_planner.cpp)
+target_link_libraries(test_gait_planner PRIVATE humanoid_planning)

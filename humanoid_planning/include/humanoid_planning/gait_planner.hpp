@@ -1,0 +1,121 @@
+// Contact schedule, footholds, swing trajectories and CoM/heading references for two feet: the G1
+// baseline (the MPC and WBC interfaces themselves take any number of contacts; this planner is the
+// two-foot gait generator). Robot-independent: it is given foot poses and the CoM, never a model.
+//
+// Gait clock. The schedule is a function of a gait time tau = t - offset:
+//   tau < t_start                       double support (initial)
+//   step s = 0, 1, 2, ...  lift-off at   tau_s = t_start + s (t_swing + t_double)
+//                          touchdown at  tau_s + t_swing, then double support for t_double
+//   the left foot swings on even steps, the right foot on odd steps.
+// Touchdown is an EVENT (kinematic detection by the controller; the G1 has no foot force sensors):
+//   early touchdown (swing phase >= touchdown_window): the clock jumps to the end of the swing;
+//   late touchdown: the clock is held just before the end of the swing (the foot keeps descending) for at
+//   most max_late seconds; then the planner reports `late_touchdown_timeout` and stops stepping (the
+//   controller decides what to do; nothing is silently assumed).
+// The foothold of a landed foot is the measured pose (flattened, at ground height); the swing target of
+// the next steps is planned from the commanded velocity (Walk) or the current foothold (StepInPlace).
+//
+// Thread use: update() is called by ONE thread (the control loop); sample() is const and allocation
+// free, so it may be called for many times (the MPC horizon) between updates. Concurrent update() and
+// sample() need external synchronization (M8 hands the planner state through a triple buffer).
+#pragma once
+
+#include <pinocchio/spatial/se3.hpp>
+
+#include <Eigen/Core>
+
+#include <array>
+
+namespace hc::planning {
+
+enum class GaitMode { Stand, StepInPlace, Walk };
+
+struct GaitSettings {
+  double t_start = 1.0;            // double support before the first lift-off [s]
+  double t_swing = 0.5;            // single-support duration [s]
+  double t_double = 0.6;           // double-support duration between steps [s]
+  double step_height = 0.05;       // swing apex above the straight line lift-off -> foothold [m]
+  double touchdown_depth = 0.003;  // the swing target ends this far below the foothold (contact is made) [m]
+  double touchdown_window = 0.7;   // earliest swing phase at which a detected touchdown is accepted
+  double max_late = 0.3;           // longest hold of the gait clock waiting for a late touchdown [s]
+  double max_step = 0.15;          // |foothold displacement| per step, horizontal [m]
+  double com_sway = 0.0;           // CoM reference shift toward the stance foot in single support (0..1)
+};
+
+struct FootPlan {
+  bool stance = true;
+  pinocchio::SE3 pose = pinocchio::SE3::Identity();        // stance: foothold; swing: swing target at this time
+  Eigen::Vector3d vel = Eigen::Vector3d::Zero(), acc = Eigen::Vector3d::Zero();  // swing target (world)
+  double phase = 0.0;                                      // swing phase in [0, 1] (swing only)
+  pinocchio::SE3 foothold = pinocchio::SE3::Identity();    // where this foot stands / will land
+};
+
+struct PlanSample {
+  std::array<FootPlan, 2> foot;    // [left, right]
+  Eigen::Vector3d com = Eigen::Vector3d::Zero(), com_vel = Eigen::Vector3d::Zero();  // CoM reference (world)
+  double yaw = 0.0, yaw_rate = 0.0;                        // heading reference
+  double time_to_liftoff[2] = {1e9, 1e9};                  // [s] until each foot's next lift-off (stance only)
+};
+
+struct GaitEvents {
+  bool liftoff[2] = {false, false};    // the foot left the planned stance at this update (deactivate contact)
+  bool touchdown[2] = {false, false};  // the foot's touchdown was accepted (activate contact at foothold())
+  bool late_touchdown_timeout = false;
+};
+
+class GaitPlanner {
+ public:
+  explicit GaitPlanner(GaitSettings settings = {});
+  // Start (or restart) the plan at time t from the settled footholds and the CoM (heading from the feet).
+  void reset(double t, const pinocchio::SE3& left_sole, const pinocchio::SE3& right_sole, const Eigen::Vector3d& com);
+  // Mode changes take effect at the next double support; Stand finishes the current step first.
+  void setMode(GaitMode mode) { requested_mode_ = mode; }
+  GaitMode mode() const { return mode_; }
+  // Commanded planar velocity (Walk): forward vx, lateral vy [m/s] in the heading frame, yaw rate [rad/s].
+  void setVelocity(double vx, double vy, double wz) { cmd_ << vx, vy, wz; }
+
+  // Advance to time t (non-decreasing). touchdown[i]: the controller's kinematic touchdown detection;
+  // sole[i]: the measured sole pose (used for an accepted touchdown).
+  GaitEvents update(double t, const std::array<bool, 2>& touchdown, const std::array<pinocchio::SE3, 2>& sole);
+  // The plan at absolute time t >= the last update time (const; the MPC samples its whole horizon).
+  PlanSample sample(double t) const;
+
+  const pinocchio::SE3& foothold(int side) const { return foothold_[static_cast<std::size_t>(side)]; }
+  bool stance(int side) const { return stance_[static_cast<std::size_t>(side)]; }
+  int stepIndex() const { return step_; }       // index of the current/next step
+  int stepsCompleted() const { return completed_; }
+  double gaitTime(double t) const { return t - offset_; }
+  const GaitSettings& settings() const { return s_; }
+
+ private:
+  struct Step {
+    int side = 0;
+    double tau_lift = 0.0;
+    pinocchio::SE3 from, to;  // lift-off pose and planned foothold
+  };
+  Step plannedStep(int s) const;                        // step s from the current state (pure)
+  double cycle() const { return s_.t_swing + s_.t_double; }
+
+  GaitSettings s_;
+  GaitMode mode_ = GaitMode::Stand, requested_mode_ = GaitMode::Stand;
+  Eigen::Vector3d cmd_ = Eigen::Vector3d::Zero();
+  double offset_ = 0.0;        // tau = t - offset_
+  double t_last_ = 0.0;
+  double tau_walk0_ = 0.0;     // gait time of the lift-off of step s0_ (the first step of the sequence)
+  int s0_ = 0;                 // first step index of the current sequence
+  int last_step_ = 0;          // last step to execute (INT_MAX while stepping continues)
+  int step_ = 0, completed_ = 0;
+  bool stepping_ = false;      // a step sequence is running (mode != Stand or a step is being finished)
+  bool holding_ = false;       // waiting for a late touchdown
+  double hold_since_ = 0.0;
+  std::array<bool, 2> stance_{{true, true}};
+  std::array<pinocchio::SE3, 2> foothold_;
+  Step current_;               // the step in progress (valid while a foot swings)
+  Eigen::Vector3d com0_ = Eigen::Vector3d::Zero();
+  double yaw0_ = 0.0;
+  Eigen::Vector2d offset_xy_[2];  // nominal sole positions relative to the feet midpoint, heading frame
+  Eigen::Vector2d com_offset_xy_ = Eigen::Vector2d::Zero();  // standing CoM relative to the feet midpoint
+  double com_height_ = 0.0;       // standing CoM height above the mean foothold height
+};
+
+}  // namespace hc::planning
