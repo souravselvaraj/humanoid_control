@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -400,9 +401,22 @@ TEST(MpcWbcClosedLoop, TheControllerRefusesAnInvalidStateWithoutEvaluatingIt) {
 
 // Review finding 2 (D-041): plans rejected persistently while walking (an injected solver failure on every MPC
 // tick from t = 5 s) lead to a bounded, safe recovery: no new step, the step in progress is finished on the
-// planner's references (supervisor: Degraded, bounded by max_recovery), the robot stands, and the still missing
-// policy then gives the supervisor's joint hold. It does not fall and never runs indefinitely on stale references.
-TEST(MpcWbcClosedLoop, PersistentPlanRejectionWhileWalkingEndsInABoundedStandingRecovery) {
+// planner's references (supervisor: Degraded, bounded by max_recovery), the robot comes to rest, and the still
+// missing policy then gives the supervisor's joint hold. It does not fall and never runs indefinitely on stale
+// references. Also from a yawed start (the recovery's heading reference is the planner's absolute yaw), and with a
+// deliberately too short bound (the supervisor's kRecoveryTimeout path).
+namespace {
+struct RecoveryRun {
+  bool fell = false;
+  long recoveries = 0;
+  int steps_at_fault = -1, steps = 0;
+  double max_recovery_time = 0.0, t_stand = -1.0, max_ori_error = 0.0;
+  safety::Mode mode = safety::Mode::Nominal;
+  std::uint32_t latched = 0;
+  double transition = -1.0;
+  planning::GaitMode planner_mode = planning::GaitMode::Walk;
+};
+RecoveryRun recoveryRun(double yaw0, double max_recovery) {
   const std::string desc = HC_G1_DESCRIPTION_DIR;
   static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
   sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
@@ -411,13 +425,17 @@ TEST(MpcWbcClosedLoop, PersistentPlanRejectionWhileWalkingEndsInABoundedStanding
                                                    sim_cfg.getDouble("standing.shoulder_roll"));
   const Eigen::VectorXd qn = q0;
   q0(2) += 0.001;
+  const Eigen::Quaterniond qy(Eigen::AngleAxisd(yaw0, Eigen::Vector3d::UnitZ()));
+  q0.segment<4>(3) << qy.x(), qy.y(), qy.z(), qy.w();  // Pinocchio (x, y, z, w)
   sim.reset(q0, Eigen::VectorXd::Zero(29));
   common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
   cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
   controllers::MpcWbcController ctl(robot, cfg, qn);
   ctl.own_fallback = false;
   ctl.setGait(planning::GaitMode::Walk, 0.1, 0.0, 0.0);
-  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  safety::SafetySettings ss;
+  ss.max_recovery = max_recovery;
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max, ss);
   controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, nullptr, &sup, robot.model().nq, robot.model().nv, robot.kNj);
   common::RobotState st;
   st.valid = true;
@@ -427,38 +445,62 @@ TEST(MpcWbcClosedLoop, PersistentPlanRejectionWhileWalkingEndsInABoundedStanding
   ctl.initialize(st);
   common::MotorCommand cmd;
   cmd.resize(23);
-  bool fell = false;
-  double max_recovery_time = 0.0, t_stand = -1.0;
-  int steps_at_fault = -1;
+  RecoveryRun r;
   for (long tick = 0; tick < 4500; ++tick) {  // 9 s
     const double t = 0.002 * static_cast<double>(tick);
     if (tick == 2500) {
       ctl.injectPlanFault(mpc::PlanFault::SolverFailure, 1000000);
-      steps_at_fault = ctl.status().steps;
+      r.steps_at_fault = ctl.status().steps;
     }
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
     st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
     loop.tick(t, g.t, sim.observe(), &st, cmd);
-    max_recovery_time = std::max(max_recovery_time, ctl.status().recovery_time);
-    if (t_stand < 0.0 && ctl.status().recoveries > 0 && !ctl.status().recovering) t_stand = t;
+    r.max_recovery_time = std::max(r.max_recovery_time, ctl.status().recovery_time);
+    if (ctl.status().recovering) r.max_ori_error = std::max(r.max_ori_error, ctl.status().orientation_error);
+    if (r.t_stand < 0.0 && ctl.status().recoveries > 0 && !ctl.status().recovering) r.t_stand = t;
     sim.setCommand(cmd);
     sim.advance(0.002);
     if (sim.groundTruth().q(2) < 0.5) {
-      fell = true;
+      r.fell = true;
       break;
     }
   }
-  std::printf("  [recovery] fell %d, recoveries %ld, steps at fault %d -> %d, longest recovery %.3f s (stood at %.3f s), supervisor %s at %.3f s\n",
-              fell, ctl.status().recoveries, steps_at_fault, ctl.status().steps, max_recovery_time, t_stand, safety::toString(sup.status().mode),
-              sup.status().transition_time);
-  EXPECT_FALSE(fell);
-  EXPECT_EQ(ctl.status().recoveries, 1);
-  EXPECT_LE(ctl.status().steps, steps_at_fault + 1);  // at most the step in progress is finished
-  EXPECT_LE(max_recovery_time, sup.settings().max_recovery);
-  EXPECT_EQ(ctl.planner().mode(), planning::GaitMode::Stand);
-  EXPECT_EQ(sup.status().mode, safety::Mode::Fallback);  // the still missing policy, once standing: joint hold
-  EXPECT_TRUE(sup.status().latched & safety::kPolicyStale);
-  EXPECT_FALSE(sup.status().latched & safety::kRecoveryTimeout);
+  r.recoveries = ctl.status().recoveries;
+  r.steps = ctl.status().steps;
+  r.mode = sup.status().mode;
+  r.latched = sup.status().latched;
+  r.transition = sup.status().transition_time;
+  r.planner_mode = ctl.planner().mode();
+  std::printf("  [recovery yaw0 %.1f, bound %.1f s] fell %d, recoveries %ld, steps at fault %d -> %d, longest recovery %.3f s (at rest at "
+              "%.3f s), max pelvis orientation error during recovery %.3f rad, supervisor %s (latched 0x%x) at %.3f s\n",
+              yaw0, max_recovery, r.fell, r.recoveries, r.steps_at_fault, r.steps, r.max_recovery_time, r.t_stand, r.max_ori_error,
+              safety::toString(r.mode), r.latched, r.transition);
+  return r;
+}
+}  // namespace
+
+TEST(MpcWbcClosedLoop, PersistentPlanRejectionWhileWalkingEndsInABoundedStandingRecovery) {
+  for (double yaw0 : {0.0, 0.6}) {
+    const RecoveryRun r = recoveryRun(yaw0, safety::SafetySettings{}.max_recovery);
+    EXPECT_FALSE(r.fell) << yaw0;
+    EXPECT_EQ(r.recoveries, 1);
+    EXPECT_LE(r.steps, r.steps_at_fault + 1);  // at most the step in progress is finished
+    EXPECT_LE(r.max_recovery_time, safety::SafetySettings{}.max_recovery);
+    EXPECT_LE(r.max_ori_error, 0.05);  // the recovery's heading reference matches the robot's (absolute yaw)
+    EXPECT_EQ(r.planner_mode, planning::GaitMode::Stand);
+    EXPECT_EQ(r.mode, safety::Mode::Fallback);  // the still missing policy, once at rest: joint hold
+    EXPECT_TRUE(r.latched & safety::kPolicyStale);
+    EXPECT_FALSE(r.latched & safety::kRecoveryTimeout);
+  }
+}
+
+TEST(MpcWbcClosedLoop, ARecoveryThatCannotFinishWithinItsBoundIsEscalatedBySupervisor) {
+  // max_recovery 0.2 s is deliberately shorter than coming to rest (~0.7 s here): the supervisor must end the
+  // recovery itself (kRecoveryTimeout) 0.2 s after it started (the 40 ms grace after the policy expired at 5.1 s).
+  const RecoveryRun r = recoveryRun(0.0, 0.2);
+  EXPECT_TRUE(r.latched & safety::kRecoveryTimeout);
+  EXPECT_TRUE(r.mode == safety::Mode::Fallback || r.mode == safety::Mode::Damping);
+  EXPECT_NEAR(r.transition, 5.1 + 0.04 + 0.2, 0.03);
 }

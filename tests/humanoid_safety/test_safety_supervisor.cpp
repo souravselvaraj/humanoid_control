@@ -252,6 +252,25 @@ TEST(SafetySupervisor, PersistentWbcViabilityConflictEscalatesTransientOneDegrad
   EXPECT_TRUE(r.sup.status().latched & safety::kViabilityConflict);
 }
 
+TEST(SafetySupervisor, ARecoveryLongerThanItsBoundEscalates) {
+  // D-041: a controller recovering from missing policies is Degraded, for at most max_recovery.
+  Rig r;
+  r.health.recovering = true;
+  const int bound = static_cast<int>(std::lround(r.sup.settings().max_recovery / r.sup.settings().period));
+  for (int i = 0; i < bound; ++i) {
+    r.tick();
+    ASSERT_EQ(r.sup.status().mode, Mode::Degraded) << i;
+  }
+  r.tick();
+  EXPECT_EQ(r.sup.status().mode, Mode::Fallback);  // double support: joint hold
+  EXPECT_TRUE(r.sup.status().latched & safety::kRecoveryTimeout);
+  Rig s;
+  s.health.recovering = true;
+  s.health.double_support = false;
+  for (int i = 0; i <= bound; ++i) s.tick();
+  s.expectDamping();  // single support: a joint hold is not assumed safe
+}
+
 TEST(SafetySupervisor, TotalTorqueAndTorqueRateAreLimited) {
   Rig r;
   r.tick();

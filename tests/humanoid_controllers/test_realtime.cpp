@@ -51,6 +51,9 @@ TEST(Realtime, MpcWorkerThreadStandsAndWalks) {
   for (long tick = 0; tick < n; ++tick) {
     std::this_thread::sleep_until(start + std::chrono::microseconds(2000 * tick));  // 500 Hz of wall time
     const double t = 0.002 * static_cast<double>(tick);
+    // Two corrupted plans on the worker thread (D-041; the fault request crosses threads through atomics, which
+    // the tsan preset checks): rejected by the gate, continued from, covered by the active policy.
+    if (tick == n / 2) ctl.injectPlanFault(mpc::PlanFault::Defect, 2);
     g = sim.groundTruth();
     st.q = g.q;
     st.v = g.v;
@@ -64,16 +67,18 @@ TEST(Realtime, MpcWorkerThreadStandsAndWalks) {
     }
   }
   const auto& s = ctl.status();
-  std::printf("  [realtime%s] fell %d, MPC outputs %ld published %ld, deadline misses %ld, inputs dropped %ld, stale %ld, steps %d\n",
-              kTsan ? ", tsan" : "", fell, s.mpc_ticks, s.mpc_published, s.deadline_misses, s.inputs_dropped, s.stale_ticks, s.steps);
+  std::printf("  [realtime%s] fell %d, MPC outputs %ld published %ld, deadline misses %ld, inputs dropped %ld, stale %ld, recoveries %ld, steps %d\n",
+              kTsan ? ", tsan" : "", fell, s.mpc_ticks, s.mpc_published, s.deadline_misses, s.inputs_dropped, s.stale_ticks, s.recoveries, s.steps);
   EXPECT_GT(s.mpc_published, 0);
   if (kTsan) return;
+  EXPECT_GE(s.mpc_ticks - s.mpc_published, 1);  // the injected plans were rejected
   EXPECT_FALSE(fell);
   EXPECT_GE(s.mpc_published, 200);
   // Wall-clock test on a non-real-time laptop kernel with other load: a late worker can leave a few stale ticks
   // (observed: 0-2 of 2000 at load average ~3). The design tolerates them (held references; the supervisor
   // escalates after 50 consecutive), so the outcome bound is well below that, not zero.
   EXPECT_LE(s.stale_ticks, 25);
+  EXPECT_EQ(s.recoveries, 0);  // a stale streak past the 40 ms grace would stop the gait (D-041)
   EXPECT_GE(s.steps, 3);
 }
 

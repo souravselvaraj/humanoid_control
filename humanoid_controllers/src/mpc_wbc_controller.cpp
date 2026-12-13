@@ -374,7 +374,9 @@ void MpcWbcController::recoveryReferences(double t) {
   com_->c_ref = ps.com;
   com_->dc_ref = ps.com_vel;
   com_->ddc_ref = ps.com_acc;
-  base_->R_ref = Eigen::AngleAxisd(ps.yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix() * base_R0_;
+  // Heading: the planner's absolute yaw (as the MPC's reference); tilt: the initial pelvis's (its yaw removed).
+  const double yaw0 = std::atan2(base_R0_(1, 0), base_R0_(0, 0));
+  base_->R_ref = Eigen::AngleAxisd(ps.yaw - yaw0, Eigen::Vector3d::UnitZ()).toRotationMatrix() * base_R0_;
   base_->w_ref = Eigen::Vector3d(0.0, 0.0, ps.yaw_rate);
   base_->dw_ref.setZero();
   am_->h_ref.setZero();

@@ -1089,3 +1089,18 @@ A first version declared the recovery complete as soon as the robot was in doubl
 - Plant mismatch options `simulation.mass_scale` (masses and inertias) and `simulation.torso_com_dx/dy` (also for finding 9).
 - `gate.*` keys in mpc.conf.
 - **Note:** `GateSettings` defaults changed: 6 judged stages instead of 3, plus the physical defect thresholds. `bench_g1_standing` (the closed solver comparison, D-021) uses the defaults, so a rerun would judge more. Its recorded results stand as recorded.
+
+**D-041 follow-ups** (after an independent review of 205beaf):
+- **Recovery heading.** `recoveryReferences` composed yaw as Rz(ψ_plan)·R0, which counts the initial yaw twice when the start is yawed (every simulation had started at yaw 0). It now uses Rz(ψ_plan − ψ0)·R0: the planner's absolute heading with the initial pelvis tilt. Test: a 0.6 rad yawed start gives a pelvis error ≤ 0.013 rad during the recovery. With the old composition it would have been about 0.6 rad.
+- **The bound exercised.** `kRecoveryTimeout` is tested in two places:
+  - supervisor unit test: Fallback in double support, Damping in single support;
+  - closed loop: a deliberately short max_recovery of 0.2 s is escalated at 5.32 s, as predicted (5.1 s expiry + 0.04 s grace + 0.2 s).
+- **Realtime path** (MPC worker thread):
+  - Faults injected through the worker give the lockstep outcomes. A 0.3 s outage ends standing with the supervisor nominal; persistent outages from 5.0 and 5.45 s end in the joint hold at 5.96 and 6.80 s, standing.
+  - `Realtime.MpcWorkerThreadStandsAndWalks` now injects two corrupted plans on the worker (rejected; the robot walks on) and asserts that no recovery is triggered.
+  - The tsan preset passes with this path.
+- **Regression:**
+  - Push comparison (standing): every survivable push (lateral 8, 14, 20 N·s; forward and backward 10 N·s) gives the baseline's peak CoM deviations exactly, with 0 rejected plans. The falls at 20–40 N·s are unchanged in outcome.
+  - Walk matrix on the KF (10 runs): all stand, same distances, drift ≤ 4.3 mm.
+  - KF innovation gate in nominal walking: 0 feet gated (max NIS 2.1; 6.1 with sensor noise; 10.9 in hierarchical single-leg). The gate is not what changed the hierarchical KF single-leg CoM error (1.3 → 6.3 mm, D-040); that cause is not identified.
+- **Not isolated noise: the quasi-static stepping run (walk matrix run 2) rejects one plan per step** (8 of 8 steps), each at the first plan after an accepted touchdown (WBC contact set 11, plan 01/10) and each with `stance_residual_plan` at 1.3–1.5 cm/s. The touchdown changes the contact mode of the horizon's first stages under the warm start. This is a contact-transition effect (finding 4): it is diagnosed there, not tuned away here.

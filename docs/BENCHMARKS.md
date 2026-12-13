@@ -1121,3 +1121,10 @@ Full data: `benchmark_logs/r2_mpc_gate.txt`.
 **Overhead** (realtime, concurrent WBC): gate 258–264 µs median, about 2.6 % of the MPC tick; 120–129 µs without the defect evaluation. No measurable effect on WBC latency or policy arrival.
 
 **Regression:** WBC demo matrix (ground truth) identical to the 94a2b95 baseline. ctest 163/163.
+- **Follow-ups:**
+  - Push comparison: survivable pushes identical to the baseline, with 0 rejected plans.
+  - KF walk matrix: all stand.
+  - Realtime fault path: same outcomes as lockstep.
+  - tsan: pass.
+  - Recovery heading verified from a 0.6 rad yawed start; the recovery-timeout path tested.
+  - One rejection per step in quasi-static stepping, at the first plan after each touchdown: to be diagnosed under finding 4.
