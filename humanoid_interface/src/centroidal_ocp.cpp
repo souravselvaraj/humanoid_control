@@ -90,7 +90,9 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
   }
   (void)L;
   stance_.assign(static_cast<std::size_t>(s_.N + 1), {true, true});
-  swing_ref_.assign(static_cast<std::size_t>(s_.N + 1), {0.0, 0.0, 0.0, 0.0});
+  foothold_.assign(static_cast<std::size_t>(s_.N + 1), {pinocchio::SE3::Identity(), pinocchio::SE3::Identity()});
+  swing_ = foothold_;
+  swing_vel_.assign(static_cast<std::size_t>(s_.N + 1), {Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()});
   x_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNxq));
   u_ref_.assign(static_cast<std::size_t>(s_.N + 1), VectorXd::Zero(kNu));
   wx_ = VectorXd::Zero(kNx);
@@ -111,12 +113,27 @@ CentroidalOcp::~CentroidalOcp() = default;
 
 void CentroidalOcp::setStance(int k, bool left, bool right) { stance_.at(static_cast<std::size_t>(k)) = {left, right}; }
 bool CentroidalOcp::stance(int k, Side side) const { return stance_.at(static_cast<std::size_t>(k))[static_cast<int>(side)]; }
-void CentroidalOcp::setAnchor(Side side, const pinocchio::SE3& pose) { anchor_[static_cast<int>(side)] = pose; }
-const pinocchio::SE3& CentroidalOcp::anchor(Side side) const { return anchor_[static_cast<int>(side)]; }
+void CentroidalOcp::setAnchor(Side side, const pinocchio::SE3& pose) {
+  for (auto& f : foothold_) f[static_cast<std::size_t>(side)] = pose;
+}
+void CentroidalOcp::setFoothold(int k, Side side, const pinocchio::SE3& pose) {
+  foothold_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)] = pose;
+}
+void CentroidalOcp::setSwingTarget(int k, Side side, const pinocchio::SE3& pose, const Eigen::Vector3d& velocity) {
+  swing_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)] = pose;
+  swing_vel_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)] = velocity;
+}
 void CentroidalOcp::setSwingReference(int k, Side side, double z_ref, double zdot_ref) {
-  auto& r = swing_ref_.at(static_cast<std::size_t>(k));
-  r[2 * static_cast<int>(side)] = z_ref;
-  r[2 * static_cast<int>(side) + 1] = zdot_ref;
+  pinocchio::SE3 T = foothold(k, side);
+  T.translation().z() += z_ref;
+  setSwingTarget(k, side, T, Eigen::Vector3d(0.0, 0.0, zdot_ref));
+}
+const pinocchio::SE3& CentroidalOcp::anchor(Side side) const { return foothold(0, side); }
+const pinocchio::SE3& CentroidalOcp::foothold(int k, Side side) const {
+  return foothold_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)];
+}
+const pinocchio::SE3& CentroidalOcp::footTarget(int k, Side side) const {
+  return stance(k, side) ? foothold(k, side) : swing_.at(static_cast<std::size_t>(k))[static_cast<std::size_t>(side)];
 }
 void CentroidalOcp::setStateReference(const VectorXd& x_ref) {
   for (auto& x : x_ref_) x = x_ref;
@@ -294,9 +311,8 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL, w.Jl[i]);
       pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL_WORLD_ALIGNED, w.Jw[i]);
     }
-    const auto& sw = swing_ref_[ks];
     for (int i = 0; i < 2; ++i) {
-      const pinocchio::SE3& A = anchor_[i];
+      const pinocchio::SE3& A = footTarget(k, static_cast<Side>(i));  // foothold (stance) or swing target
       // Cone (rows in the anchor's axes; world wrench rotated by R_A^T), scaled by 1/(m g).
       Eigen::Matrix<double, 6, 1> wl;
       wl.head<3>() = A.rotation().transpose() * u.segment<3>(6 * i);
@@ -317,15 +333,15 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       e.ug.segment<6>(kRowStance + 6 * i).setZero();
       e.mask_lg.segment<6>(kRowStance + 6 * i).setConstant(st[i] ? 1.0 : 0.0);
       e.mask_ug.segment<6>(kRowStance + 6 * i).setConstant(st[i] ? 1.0 : 0.0);
-      // Swing: vertical sole velocity tracks zdot_ref + kz (z_ref - z).
-      e.g(kRowSwing + i) = w.Jw[i].row(2).dot(w.v) - (sw[2 * i + 1] + s_.kz * (sw[2 * i] - p[i].z()));
+      // Swing: vertical sole velocity tracks zdot_ref + kz (z_ref - z) (swing target, absolute height).
+      const double zdot_ref = swing_vel_[ks][static_cast<std::size_t>(i)].z();
+      e.g(kRowSwing + i) = w.Jw[i].row(2).dot(w.v) - (zdot_ref + s_.kz * (A.translation().z() - p[i].z()));
       e.lg(kRowSwing + i) = e.ug(kRowSwing + i) = 0.0;
       e.mask_lg(kRowSwing + i) = e.mask_ug(kRowSwing + i) = st[i] ? 0.0 : 1.0;
-      // Swing-foot pose tracking (cost, PLAN.md section 4): position to the anchor raised by z_ref (world
-      // axes), orientation to the anchor's (log3, sole frame). Soft by design; the vertical motion is also
+      // Swing-foot pose tracking (cost, PLAN.md section 4): position to the swing target (world axes),
+      // orientation to the target's (log3, sole frame). Soft by design; the vertical motion is also
       // constrained by the swing row above.
       r_swing[i] = p[i] - A.translation();
-      r_swing[i].z() -= sw[2 * i];
       if (!st[i])
         e.cost += 0.5 * (r_swing[i].squaredNorm() / (s_.sigma_swing_pos * s_.sigma_swing_pos) +
                          e_rot[i].squaredNorm() / (s_.sigma_swing_ori * s_.sigma_swing_ori));
@@ -369,14 +385,14 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       for (int i = 0; i < 2; ++i) {
         const auto frame = robot_.soleFrame(static_cast<Side>(i));
         pinocchio::getFrameVelocityDerivatives(model, d, frame, pinocchio::LOCAL, w.dvq_l[i], w.dvv_l[i]);
-        const Matrix3d RA = anchor_[i].rotation();
+        const Matrix3d RA = footTarget(k, static_cast<Side>(i)).rotation();
         Eigen::Matrix<double, 16, 6> Ur;
         Ur.leftCols<3>() = cone_.leftCols<3>() * RA.transpose();
         Ur.rightCols<3>() = cone_.rightCols<3>() * RA.transpose();
         e.Gu.block<16, 6>(kRowCone + 16 * i, 6 * i) = Ur / mg_;
         // d e / d dq: position J_lin + [e_pos]x J_ang; rotation Jlog3 J_ang (LOCAL rows).
         Matrix3d Jlog;
-        pinocchio::Jlog3(anchor_[i].rotation().transpose() * R[i], Jlog);
+        pinocchio::Jlog3(RA.transpose() * R[i], Jlog);
         w.de_dq[i].topRows<3>() = w.Jl[i].topRows<3>();
         w.de_dq[i].topRows<3>().noalias() += skew(e_pos[i]) * w.Jl[i].bottomRows<3>();
         w.de_dq[i].bottomRows<3>().noalias() = Jlog * w.Jl[i].bottomRows<3>();

@@ -2,6 +2,8 @@
 // on the manifold, the standing equilibrium, and an O1 solve verified on the original problem.
 #include <gtest/gtest.h>
 
+#include <Eigen/Geometry>
+
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_interface/centroidal_ocp.hpp"
 #include "humanoid_optimization/ocp/sqp_solver.hpp"
@@ -58,7 +60,13 @@ TEST(CentroidalOcp, DerivativesMatchFiniteDifferencesOnTheManifold) {
   auto pp = standingProblem(4);
   mpc::CentroidalOcp& p = *pp;
   p.setStance(2, false, true);  // left swing at stage 2 (swing row active)
-  p.setSwingReference(2, Side::Left, 0.05, 0.2);
+  {  // general 3D swing target (walking): translated, rotated about two axes, with a 3D velocity
+    pinocchio::SE3 T = p.foothold(2, Side::Left);
+    T.translation() += Eigen::Vector3d(0.07, -0.02, 0.05);
+    T.rotation() = Eigen::AngleAxisd(0.2, Eigen::Vector3d::UnitZ()).toRotationMatrix() *
+                   Eigen::AngleAxisd(-0.1, Eigen::Vector3d::UnitY()).toRotationMatrix() * T.rotation();
+    p.setSwingTarget(2, Side::Left, T, Eigen::Vector3d(0.3, 0.0, 0.2));
+  }
   const VectorXd q0 = robot().standingConfiguration();
   std::mt19937 rng(4);
   std::uniform_real_distribution<double> ud(-1.0, 1.0);
