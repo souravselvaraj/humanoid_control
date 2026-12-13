@@ -43,10 +43,10 @@ The G1 EDU 23-DoF (rev_1_0 model) does the following in MuJoCo:
 **Walking and stepping** (MPC + weighted WBC, ground truth, lockstep, 20 s)
 - **Walk 0.1 m/s:** 1.781 m.
 - **Turn 0.2 rad/s:** 3.64 rad.
-- **Lateral 0.05 m/s:** 0.849 m.
+- **Lateral 0.05 m/s:** 0.848 m.
 - **Backward −0.05 m/s:** −0.884 m.
 - **Dynamic step in place:** 17 steps.
-- **In every run:** 0 WBC failures, 0 non-foot contacts, CoM error ≤ 2.5 mm, pelvis error ≤ 0.033 rad.
+- **In every run:** 0 WBC failures, 0 non-foot contacts, CoM error ≤ 2.9 mm, pelvis error ≤ 0.033 rad.
 
 **Timing**
 - **MPC (O1 RTI-1, N = 25, dt = 0.02 s) on the laptop:** median 6–8 ms, P99 7–11 ms per tick (lockstep). The publication gate adds about 0.26 ms median (D-041).
@@ -112,7 +112,7 @@ scripts/mpc_walk_matrix.sh; scripts/wbc_demo_matrix.sh; scripts/mpc_push_compari
   - a single invalid sensor packet latches Damping (D-040);
   - a joint pushed beyond its limit by an external force gives Damping in single support. This caused falls in foot-lift tests that the controller alone survived (D-043).
 - **Simulation idealizations:**
-  - the IMU orientation is truth plus white noise (no bias or drift);
+  - IMU biases are constant if enabled (D-046) and off by default; there is no bias drift;
   - flat ground;
   - plant friction 1.0 by default (0.4 tested once);
   - no actuator dynamics beyond the motor law and armature.
@@ -124,7 +124,7 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 - **Combined:** 50 / 0 / 0.
 - **KF with 2× noise plus constant biases fails: 37 / 3 / 10 at 30 s** (42 / 4 / 4 at 12 s). The biases are encoders 2 mrad, gyro 5 mrad/s, accelerometer 0.05 m/s² and orientation 5 mrad; they are assumptions, not G1 data.
   - **Fixed:** two of the 12 s falls came from late touchdowns that were not detected on the biased estimate (5 mm criterion during a held swing).
-  - **Open [C]/[S]:** with the gyro and orientation biases together, the MPC plan's pelvis pitch diverges over seconds, until the supervisor's 0.6 rad tilt limit gives Damping. The source is in the MPC solution, not the tracking; the responsible term is not identified.
+  - **Open [C]/[S]:** with the gyro and orientation biases together, the MPC plan's pelvis pitch diverges over seconds, until the supervisor's 0.6 rad tilt limit gives Damping. Once the tilt has grown, the MPC plan itself extends it (one seed). Cause and consequence are not separated, and the mechanism is not identified.
   - **Before hardware walking:** a real IMU bias specification, a bias-estimating estimator (E2) and this diagnosis.
 - **Re-checked with the final code:** the D-043 and D-044 results, the walk matrix, and the regenerated "Final state" logs.
 - **Correction to D-043:** a 180 N foot lift while walking survives at t = 4 s. At t = 5 s, another gait phase, it falls through the supervisor's joint-limit Damping (it survives without the supervisor). This is the same owner decision as in section 3.
@@ -136,6 +136,10 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 - **Hardware-justified limits:** the torque-rate limit (currently 2× the simulated maximum), and the ankle PR-mode limits.
 
 ## 5. Next milestones (recommended order)
+**Open [C]/[S] items first** (project rule: do not advance past them):
+- **Pelvis-pitch divergence under constant gyro + IMU-orientation biases** (D-046): 10 of 50 falls in 30 s. Find the mechanism, then add bias estimation (E2) and get the IMU's real bias specification.
+- **The supervisor's single-support joint-limit Damping.** It turns survivable foot lifts into falls: 220–250 N standing, and 180 N walking at t = 5 s, where the pre-review controller only stops (D-043, D-046). This is an owner decision.
+
 1. **Jetson measurement**, with the owner's authorization, and the policy delay T chosen from it.
 2. **Push recovery beyond the ankle strategy:**
    - crossover or inner-foot steps;

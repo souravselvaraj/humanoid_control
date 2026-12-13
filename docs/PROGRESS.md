@@ -363,7 +363,7 @@ An independent source review raised ten findings. Each was reproduced or verifie
 - **M8** is now complete in simulation: 0 RT allocations, including contact transitions.
 - **M11** now has multi-seed results (D-046):
   - PLAN's axes pass (≥ 98 % walk);
-  - the added sensor-bias axis does not: 74 % walk and 10 of 50 falls at 30 s. Gyro and IMU-orientation biases together make the MPC plan's pelvis pitch diverge. Root cause open; [C]/[S].
+  - the added sensor-bias axis does not: 74 % walk and 10 of 50 falls at 30 s. Gyro and IMU-orientation biases together make the pelvis pitch diverge. Mechanism not identified; [C]/[S].
 - **Re-checked on the final code:** the D-043 and D-044 results; the walk matrix; the "Final state" logs (regenerated).
 - **Owner decisions left open:**
   - whether a single invalid sensor packet should latch Damping (D-040);

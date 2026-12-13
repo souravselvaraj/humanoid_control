@@ -1,26 +1,40 @@
 # Review finding 9 (D-046): multi-seed robustness. MuJoCo 3.17.0, lockstep, MPC (O1 RTI-1) + weighted WBC, supervisor on. Laptop. 2026-12-13
-# scripts/robustness_seeds.py bench_results/f9_final --seeds 50 --jobs 11   (task: walk 0.1 m/s, 12 s; KF where stated)
-# per-run rows: bench_results/f9_final/runs.csv (gitignored); the summary and every non-walking run:
+# scripts/robustness_seeds.py bench_results/f9_head --seeds 50 --jobs 10   (task: walk 0.1 m/s, 12 s; KF where stated; code of the D-046 commit)
+# per-run rows: bench_results/f9_head/runs.csv (gitignored); the summary and every non-walking run:
 nominal distance 0.987 m (12 s at 0.1 m/s); outcome per axis (50 seeds; Wilson 95 % interval of the walk rate):
   mass      walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.088, max 0.104 rad
   com       walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.086, max 0.098 rad
   friction  walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.077, max 0.079 rad
   torque    walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.079, max 0.079 rad
+  noise     walk  49/50 ( 98.0 %, CI  89.5- 99.6) | stop   1 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.104, max 0.147 rad
   sensor    walk  42/50 ( 84.0 %, CI  71.5- 91.7) | stop   4 | fall   4 | no fall  92.0 % (CI  81.2- 96.8)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.130, max 0.407 rad
   delay     walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.082, max 0.082 rad
   contact   walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.081, max 0.082 rad
   solver    walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.079, max 0.079 rad
   combined  walk  50/50 (100.0 %, CI  92.9-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  92.9-100.0)
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.100, max 0.140 rad
 
-sensor    seed   4: fall x   0.078 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
-sensor    seed  16: stop x   0.583 nominal  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
-sensor    seed  19: fall x   0.494 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
-sensor    seed  23: stop x   0.409 degraded noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
-sensor    seed  25: stop x   0.420 nominal  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
-sensor    seed  36: fall x   0.239 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
-sensor    seed  46: fall x   0.173 damping  noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
-sensor    seed  48: stop x   0.586 fallback noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+noise     seed  25: stop x   0.387 nominal  tilt 0.080 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004 --estimator kf
+sensor    seed   4: fall x   0.078 damping  tilt 1.893 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  16: stop x   0.583 nominal  tilt 0.332 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  19: fall x   0.494 damping  tilt 1.176 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  23: stop x   0.409 degraded tilt 0.134 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  25: stop x   0.420 nominal  tilt 0.137 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  36: fall x   0.239 damping  tilt 1.795 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  46: fall x   0.173 damping  tilt 1.456 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
+sensor    seed  48: stop x   0.586 fallback tilt 0.214 noise_q=0.002;noise_dq=0.04;noise_gyro=0.01;noise_accel=0.1;noise_orientation=0.004;bias_q=0.002;bias_gyro=0.005;bias_accel=0.05;bias_orientation=0.005 --estimator kf
 
+# the same sweep with an intermediate version that also had a stall trigger (bench_results/f9_final, 9 axes): 449 of 450 runs identical;
+#   sensor seed 33 differs in rejection counts only (walk, same distance)
 # determinism: f9b (sensor, combined, same code) vs f9_final: 100 runs compared, 0 differ
 # the late-touchdown change (D-046) vs the pre-change sweep (f9) on the other 7 axes: 350 runs, 0 outcomes or distances changed
 # pre-change sensor axis (f9): walk 40, stop 4, fall 6 (seeds 4, 6, 11, 19, 36, 46)
@@ -84,10 +98,10 @@ t 5.80 pub 1 | measured -0.2257 | plan k=1 -0.2320 k=N/2 -0.3120 k=N -0.3365
 t 6.00 pub 1 | measured -0.3487 | plan k=1 -0.3630 k=N/2 -0.4980 k=N -0.5214
 t 6.20 pub 0 | measured -0.5943 | plan k=1 -0.6299 k=N/2 -0.8264 k=N -0.7811
 -> until ~5 s the plan returns the pitch toward the reference over the horizon; from ~5.2 s the plan's own terminal pitch
-   exceeds the measured one: the divergence is in the MPC's solution (cost/constraint trade-off from the biased
-   initial state), not in the WBC's tracking. Root cause not identified (open).
+   exceeds the measured one. An observation from one seed, not a diagnosis: a plan that extends the pitch is also
+   consistent with an already-lost state; the mechanism (MPC response to the biased state, tracking, or both) is open.
 
-## Re-check of earlier results on the final code (bench_results/f9/recheck; "standing" = no fall, the run may have stopped walking)
+## Re-check of earlier results (bench_results/f9/recheck_head.txt, recheck_head_lw; code of the D-046 commit; first run with the intermediate stall-trigger version: identical outcomes and end states; "standing" = no fall, the run may have stopped walking)
 # D-044 survive/fall pairs, standing, 0.2 s push at 2 s (impulse = 0.2 F):
 step_back_s: standing
 step_back_f: FELL

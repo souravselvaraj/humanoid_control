@@ -1306,11 +1306,11 @@ Result: **0 allocations.**
 | axis | 12 s, 50 seeds: walk / stop / fall | 30 s | max pelvis tilt at 30 s (no-fall runs; nominal 0.079 rad) |
 |---|---|---|---|
 | mass, com, friction, torque, delay, contact, solver | 50 / 0 / 0 each (walk CI 92.9–100 %) | 10 seeds each: 10 / 0 / 0 | ≤ 0.100 rad |
-| noise | not run at 12 s | 49 / 1 / 0 (walk 98 %, CI 89.5–99.6 %) | median 0.115, max 0.163 rad |
+| noise | 49 / 1 / 0 | 49 / 1 / 0 (walk 98 %, CI 89.5–99.6 %) | median 0.115, max 0.163 rad |
 | sensor | 42 / 4 / 4 (walk 84 %, CI 71.5–91.7 %) | **37 / 3 / 10** (walk 74 %, CI 60.4–84.1 %; no fall 80 %) | median 0.136, max 0.407 rad |
 | combined | 50 / 0 / 0 | 50 / 0 / 0 | median 0.105, max 0.140 rad |
 
-- **PLAN M10 (≥ 90 % success near nominal):** met on every axis PLAN lists, at 12 s, with noise at 30 s.
+- **PLAN M10 (≥ 90 % success near nominal):** met on every axis PLAN lists, at 12 s and at 30 s.
 - **The added sensor-bias axis is not met.**
 - **Censoring is real.** The 12 s runs understated the sensor-axis failures by more than half, because its falls come late: between 4.7 and 26 s.
 
@@ -1345,12 +1345,19 @@ The 1.5 mm criterion lies below P99.
   - gyro + orientation biases: falls in 2 of 2 seeds;
   - gyro + accelerometer, or accelerometer + orientation: no fall;
   - all biases except encoders: falls in 4 of 4.
-- **Source check** (seed 4; temporary diagnostic build): until about 5 s the plan brings the pitch back toward the zero reference within the horizon. From about 5.2 s the plan's own terminal pitch exceeds the measured one (−0.16 against −0.11 rad at 5.4 s; −0.52 against −0.35 rad at 6.0 s). **The divergence is in the MPC's solution from the biased initial state, not in the WBC's tracking.** Which cost or constraint term drives it is not identified.
+- **Source check** (seed 4; temporary diagnostic build): until about 5 s the plan brings the pitch back toward the zero reference within the horizon. From about 5.2 s the plan's own terminal pitch exceeds the measured one (−0.16 against −0.11 rad at 5.4 s; −0.52 against −0.35 rad at 6.0 s). *Observation, not a diagnosis:* once the tilt has grown (about 0.1 rad), the MPC's own plan extends it. This rests on one seed, and the plan returned toward upright while the tilt was already elevated. A plan that extends the pitch is equally consistent with a state that is already lost, so cause and consequence are not separated. The mechanism, whether the MPC's response to the biased initial state, the tracking, or their interaction, is not identified.
 - **Not done:** `sigma_ori`, `max_tilt` and the bias magnitudes were **not** tuned to clear the sweep.
 - **Consequences:**
   - an IMU whose orientation and rate biases are both at the assumed level would make walking fail within about 30 s in 20 % of cases;
   - a hardware IMU's bias specification, a bias-estimating estimator (PLAN's E2, invariant EKF with biases) and the MPC-side mechanism are prerequisites for hardware walking.
 - **Stops.** The 3–4 sensor-axis *stops* and the one noise-axis stop are the bounded recovery working as designed (D-041): stale policies, the gait stopped, standing, no fall.
+
+**Did each perturbation take effect?** (checked on single runs)
+- **Solver:** 43–74 WBC failures per 12 s run (1 % of about 6000 ticks is 60), and 3–20 MPC rejections per run (injected failures plus gate rejections).
+- **Contact:** a 60 ms delay raises the max pelvis error from 0.031 to 0.045 rad and the longest mismatch from 20 to 32 ms, and costs 1 cm of the walked distance.
+- **Delay:** the plant reports, for example, command delay 0.008 s and observation delay 0.003 s (3 steps).
+- **Torque: the axis is non-binding at this task.** Peak |τ| is 0.48 of the URDF effort, so 0.6 of a −20 % limit, and the tilt equals nominal.
+- **No failure boundary located.** The all-pass axes do not locate one, so there are no success curves. Harder tasks (faster walking, pushes) or wider ranges would be needed.
 
 **Not covered:**
 - realtime solve times in the loop (lockstep; the delay axis covers command and observation delays only);

@@ -1014,7 +1014,7 @@ ThreadSanitizer (`tsan` preset): triple-buffer stress and the realtime closed lo
 
 **In every run:**
 - 0 WBC failures, 0 non-foot contacts, supervisor nominal;
-- max CoM error 0.5–2.5 mm, max pelvis error ≤ 0.033 rad.
+- max CoM error 0.5–2.9 mm, max pelvis error ≤ 0.033 rad.
 
 **On the KF estimate:** the same matrix gives the same outcomes. Drift is ≤ 4.3 mm (xy) and 2.0 mm (z); world-velocity RMS 5–10 mm/s; orientation ≤ 1 mrad.
 
@@ -1183,7 +1183,7 @@ Bisected survived impulse while standing, N·s; full data in `benchmark_logs/r10
 | delays: command U(2, 10) ms, observation U(0, 4) ms | 50 / 0 / 0 | 10 / 0 / 0 |
 | touchdown detection U(0, 60) ms late, μ U(0.5, 1.0) | 50 / 0 / 0 | 10 / 0 / 0 |
 | 1 % injected MPC and WBC solver failures | 50 / 0 / 0 | 10 / 0 / 0 |
-| KF, 2× sensor noise | — | 50 seeds: 49 / 1 / 0 |
+| KF, 2× sensor noise | 49 / 1 / 0 | 50 seeds: 49 / 1 / 0 |
 | KF, 2× noise + constant biases | 42 / 4 / 4 (walk CI 71.5–91.7 %) | 50 seeds: **37 / 3 / 10** (walk CI 60.4–84.1 %) |
 | KF, combined at moderate levels | 50 / 0 / 0 | 50 seeds: 50 / 0 / 0 |
 
@@ -1198,5 +1198,6 @@ Bisected survived impulse while standing, N·s; full data in `benchmark_logs/r10
   | sensor-bias | median 0.136 rad, max 0.407 rad |
 
 - **Late-touchdown fix** (5 mm criterion during a held swing): sensor-axis falls at 12 s went from 6 to 4. Every other axis is unchanged.
-- **Open failure:** gyro and orientation biases together make the MPC plan diverge in pelvis pitch, until the supervisor's 0.6 rad tilt limit latches Damping.
+- **Open failure:** with gyro and orientation biases together, the pelvis pitch diverges over seconds until the supervisor's 0.6 rad tilt limit latches Damping. Once the tilt has grown, the MPC plan extends it (one seed); the mechanism is not identified.
+- **Torque axis non-binding** at this task (peak 0.48 of the URDF effort). The all-pass axes locate no failure boundary.
 - **Determinism:** identical code, identical rows (100 of 100 compared).
