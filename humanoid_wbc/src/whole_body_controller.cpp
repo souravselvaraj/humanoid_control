@@ -1,0 +1,295 @@
+#include "humanoid_wbc/whole_body_controller.hpp"
+
+#include "humanoid_contact/wrench_cone.hpp"
+
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
+#include <pinocchio/algorithm/crba.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/jacobian.hpp>
+#include <pinocchio/algorithm/kinematics.hpp>
+#include <pinocchio/algorithm/rnea.hpp>
+#include <pinocchio/spatial/explog.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+
+namespace hc::wbc {
+
+namespace {
+double usSince(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+}
+constexpr double kGravity = 9.81;
+}  // namespace
+
+WholeBodyController::WholeBodyController(const model::RobotModel& robot, WbcSettings settings)
+    : robot_(robot), s_(settings), data_(robot.model()), solver_(qp::makeDenseQpBackend(settings.backend), settings.lex) {
+  const auto& m = robot_.model();
+  state_.model = &m;
+  state_.data = &data_;
+  state_.nv = m.nv;
+  state_.nj = model::RobotModel::kNj;
+}
+
+int WholeBodyController::addContact(const ContactSpec& spec) {
+  const auto& m = robot_.model();
+  if (!m.existFrame(spec.frame)) throw std::invalid_argument("WBC contact " + spec.name + ": unknown frame " + spec.frame);
+  Contact c;
+  c.spec = spec;
+  c.frame = m.getFrameId(spec.frame);
+  const double mu_p = spec.mu / std::sqrt(2.0);
+  if (spec.type == ContactSpec::Type::Surface6D) c.cone = contact::rectangleWrenchCone(mu_p, spec.half_x, spec.half_y);
+  else c.cone = contact::pointFrictionPyramid(mu_p);
+  contacts_.push_back(c);
+  J_.emplace_back(6, m.nv);
+  rhs_.emplace_back();
+  return static_cast<int>(contacts_.size()) - 1;
+}
+
+void WholeBodyController::setContactActive(int i, bool active) {
+  Contact& c = contacts_.at(static_cast<std::size_t>(i));
+  if (active && !c.active) c.capture_anchor = true;
+  c.active = active;
+}
+
+void WholeBodyController::setContactActive(int i, bool active, const pinocchio::SE3& anchor) {
+  Contact& c = contacts_.at(static_cast<std::size_t>(i));
+  c.active = active;
+  c.capture_anchor = false;
+  c.anchor = anchor;
+}
+
+Task& WholeBodyController::addTask(std::unique_ptr<Task> task) {
+  for (const auto& t : tasks_)
+    if (t->name() == task->name()) throw std::invalid_argument("WBC: duplicate task name " + task->name());
+  tasks_.push_back(std::move(task));
+  return *tasks_.back();
+}
+
+Task& WholeBodyController::task(const std::string& name) {
+  for (auto& t : tasks_)
+    if (t->name() == name) return *t;
+  throw std::invalid_argument("WBC: no task " + name);
+}
+
+// All model terms for this tick (Pinocchio; spatial quantities [lin; ang], frames LOCAL_WORLD_ALIGNED).
+void WholeBodyController::computeTerms(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
+  const auto& m = robot_.model();
+  const Eigen::VectorXd zero = Eigen::VectorXd::Zero(m.nv);
+  pinocchio::crba(m, data_, q);  // includes model.armature (D-025)
+  M_ = data_.M;
+  M_.triangularView<Eigen::StrictlyLower>() = M_.transpose().triangularView<Eigen::StrictlyLower>();
+  pinocchio::nonLinearEffects(m, data_, q, v);
+  pinocchio::computeCentroidalMapTimeVariation(m, data_, q, v);
+  pinocchio::jacobianCenterOfMass(m, data_, q, false);
+  pinocchio::computeJointJacobians(m, data_, q);
+  pinocchio::forwardKinematics(m, data_, q, v, zero);  // data.a = drift accelerations (a = 0)
+  pinocchio::updateFramePlacements(m, data_);
+  pinocchio::centerOfMass(m, data_, q, v, zero, false);  // com, vcom, acom (drift)
+}
+
+const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eigen::VectorXd& v, double t) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto& m = robot_.model();
+  const int nv = m.nv, nj = model::RobotModel::kNj;
+  const double mg = robot_.mass() * kGravity;
+  WbcOutput& out = out_;
+  out = WbcOutput{};
+  computeTerms(q, v);
+
+  // ---- layout ------------------------------------------------------------------------------------------
+  WbcState& st = state_;
+  st.q = q;
+  st.v = v;
+  st.t = t;
+  st.contact_offset.assign(contacts_.size(), -1);
+  st.contact_dim.assign(contacts_.size(), 0);
+  int nz = nv, ncone = 0, ncrow = 0;
+  for (std::size_t i = 0; i < contacts_.size(); ++i) {
+    Contact& c = contacts_[i];
+    st.contact_dim[i] = c.spec.type == ContactSpec::Type::Surface6D ? 6 : 3;
+    if (!c.active) continue;
+    if (c.capture_anchor) {
+      c.anchor = data_.oMf[c.frame];
+      c.capture_anchor = false;
+    }
+    st.contact_offset[i] = nz;
+    nz += st.contact_dim[i];
+    ncone += static_cast<int>(c.cone.rows());
+    ncrow += st.contact_dim[i];
+  }
+  st.tau_offset = nz;
+  nz += nj;
+  st.nz = nz;
+
+  // ---- scaling D (z = D z~): forces by m g, moments by m g x 0.1 m, torques by their limits ---------------
+  D_.setOnes(nz);
+  for (std::size_t i = 0; i < contacts_.size(); ++i) {
+    const int o = st.contact_offset[i];
+    if (o < 0) continue;
+    D_.segment(o, 3).setConstant(mg);
+    if (st.contact_dim[i] == 6) D_.segment(o + 3, 3).setConstant(0.1 * mg);
+  }
+  const Eigen::VectorXd& effort = robot_.limits().effort;
+  D_.tail(nj) = effort;
+
+  // ---- hard equalities: dynamics and stabilized contact acceleration ------------------------------------
+  E_.setZero(nv + ncrow, nz);
+  e_.resize(nv + ncrow);
+  E_.topLeftCorner(nv, nv) = M_;
+  E_.block(6, st.tau_offset, nj, nj) = -Eigen::MatrixXd::Identity(nj, nj);  // - S^T tau
+  e_.head(nv) = -data_.nle;
+  int row = nv;
+  for (std::size_t i = 0; i < contacts_.size(); ++i) {
+    const int o = st.contact_offset[i];
+    if (o < 0) continue;
+    Contact& c = contacts_[i];
+    const int dim = st.contact_dim[i];
+    J_[i].setZero();
+    pinocchio::getFrameJacobian(m, data_, c.frame, pinocchio::LOCAL_WORLD_ALIGNED, J_[i]);
+    const pinocchio::Motion drift = pinocchio::getFrameClassicalAcceleration(m, data_, c.frame, pinocchio::LOCAL_WORLD_ALIGNED);
+    const pinocchio::SE3& X = data_.oMf[c.frame];
+    Eigen::Matrix<double, 6, 1> target;
+    target.head<3>() = -drift.linear() - s_.contact_kd * (J_[i].topRows<3>() * v) + s_.contact_kp * (c.anchor.translation() - X.translation());
+    target.tail<3>() = -drift.angular() - s_.contact_kd * (J_[i].bottomRows<3>() * v) +
+                       s_.contact_kp * pinocchio::log3(Eigen::Matrix3d(c.anchor.rotation() * X.rotation().transpose()));
+    rhs_[i] = target;
+    E_.block(0, o, nv, dim) = -J_[i].topRows(dim).transpose();  // - J_i^T lambda_i
+    E_.block(row, 0, dim, nv) = J_[i].topRows(dim);
+    e_.segment(row, dim) = target.head(dim);
+    row += dim;
+  }
+
+  // ---- hard inequalities: cones, torque limits, joint viability ------------------------------------------
+  const int nc = ncone + 2 * 0 + nj + nj;
+  C_.setZero(nc, nz);
+  l_.setConstant(nc, -qp::kInf);
+  u_.setConstant(nc, qp::kInf);
+  row = 0;
+  for (std::size_t i = 0; i < contacts_.size(); ++i) {
+    const int o = st.contact_offset[i];
+    if (o < 0) continue;
+    const Contact& c = contacts_[i];
+    const Eigen::Matrix3d RT = data_.oMf[c.frame].rotation().transpose();  // world -> contact axes
+    const int rows = static_cast<int>(c.cone.rows());
+    if (st.contact_dim[i] == 6) {
+      C_.block(row, o, rows, 3) = c.cone.leftCols(3) * RT;
+      C_.block(row, o + 3, rows, 3) = c.cone.rightCols(3) * RT;
+    } else {
+      C_.block(row, o, rows, 3) = c.cone * RT;
+    }
+    u_.segment(row, rows).setZero();
+    row += rows;
+  }
+  for (int j = 0; j < nj; ++j, ++row) {  // |tau_j| <= effort_j
+    C_(row, st.tau_offset + j) = 1.0;
+    l_(row) = -effort(j);
+    u_(row) = effort(j);
+  }
+  const auto& L = robot_.limits();
+  for (int j = 0; j < nj; ++j, ++row) {  // joint viability on a_j (MATHEMATICS §11, simplified Del Prete)
+    const double qj = q(7 + j), vj = v(6 + j), dt = s_.period, h = s_.viability_horizon, amax = s_.max_joint_acceleration;
+    double lo = std::max((-L.v_max(j) - vj) / dt, -amax), hi = std::min((L.v_max(j) - vj) / dt, amax);
+    const double plo = 2.0 * (L.q_min(j) - qj - vj * h) / (h * h), phi = 2.0 * (L.q_max(j) - qj - vj * h) / (h * h);
+    const double nlo = std::max(lo, plo), nhi = std::min(hi, phi);
+    if (nlo <= nhi) {
+      lo = nlo;
+      hi = nhi;
+    } else {
+      ++out.viability_conflicts;  // position bound contradicts the velocity bound: keep the velocity bound
+    }
+    C_(row, 6 + j) = 1.0;
+    l_(row) = lo;
+    u_(row) = hi;
+  }
+
+  // ---- task levels -----------------------------------------------------------------------------------------
+  std::map<int, std::vector<Task*>> by_level;
+  for (auto& tk : tasks_) {
+    if (!tk->active) continue;
+    tk->update(st);
+    by_level[s_.mode == WbcMode::Weighted ? 1 : tk->level].push_back(tk.get());
+  }
+  levels_.resize(by_level.size());
+  std::size_t li = 0;
+  for (auto& [lvl, tlist] : by_level) {
+    int rows = 0;
+    for (Task* tk : tlist) rows += tk->dim();
+    WeightedRows& W = levels_[li++];
+    W.B.setZero(rows, nz);
+    W.r.resize(rows);
+    int r = 0;
+    for (Task* tk : tlist) {
+      for (int k = 0; k < tk->dim(); ++k, ++r) {
+        const double sw = std::sqrt(std::max(0.0, tk->weight(k)));
+        W.B.row(r) = sw * tk->A.row(k).cwiseProduct(D_.transpose());
+        W.r(r) = sw * tk->b(k);
+      }
+    }
+  }
+  // Scaled hard constraints.
+  const Eigen::MatrixXd Es = E_ * D_.asDiagonal();
+  const Eigen::MatrixXd Cs = C_ * D_.asDiagonal();
+  out.setup_us = usSince(t0);
+
+  // ---- solve ---------------------------------------------------------------------------------------------
+  const auto t1 = std::chrono::steady_clock::now();
+  out.lex = solver_.solve(Es, e_, Cs, l_, u_, levels_, zs_);
+  out.solve_us = usSince(t1);
+  out.status = out.lex.status;
+  z_ = D_.cwiseProduct(zs_);
+  out.a = z_.head(nv);
+  out.tau = z_.tail(nj);
+  out.wrench.assign(contacts_.size(), Eigen::Matrix<double, 6, 1>::Zero());
+  for (std::size_t i = 0; i < contacts_.size(); ++i) {
+    const int o = st.contact_offset[i];
+    if (o >= 0) out.wrench[i].head(st.contact_dim[i]) = z_.segment(o, st.contact_dim[i]);
+  }
+  for (const auto& W : levels_) out.level_residual.push_back((W.B * zs_ - W.r).norm());
+  verify(out);
+  out.total_us = usSince(t0);
+  return out;
+}
+
+// Independent verification in physical units (not the solver's report).
+void WholeBodyController::verify(WbcOutput& out) {
+  const auto& m = robot_.model();
+  const int nv = m.nv, nj = model::RobotModel::kNj;
+  const double mg = robot_.mass() * kGravity;
+  const WbcState& st = state_;
+  Eigen::VectorXd dyn = M_ * out.a + data_.nle;
+  dyn.tail(nj) -= out.tau;
+  double contact = 0.0, cone = 0.0;
+  for (std::size_t i = 0; i < contacts_.size(); ++i) {
+    const int o = st.contact_offset[i];
+    if (o < 0) continue;
+    const int dim = st.contact_dim[i];
+    dyn -= J_[i].topRows(dim).transpose() * out.wrench[i].head(dim);
+    contact = std::max(contact, (J_[i].topRows(dim) * out.a - rhs_[i].head(dim)).lpNorm<Eigen::Infinity>() /
+                                    std::max(1.0, rhs_[i].head(dim).lpNorm<Eigen::Infinity>()));
+    const Eigen::Matrix3d RT = data_.oMf[contacts_[i].frame].rotation().transpose();
+    Eigen::VectorXd wl(dim);
+    wl.head(3) = RT * out.wrench[i].head<3>();
+    if (dim == 6) wl.tail(3) = RT * out.wrench[i].tail<3>();
+    cone = std::max(cone, (contacts_[i].cone * wl).maxCoeff() / mg);
+  }
+  out.dynamics_residual = dyn.lpNorm<Eigen::Infinity>() / std::max(1.0, data_.nle.lpNorm<Eigen::Infinity>());
+  out.contact_residual = contact;
+  out.cone_violation = std::max(0.0, cone);
+  out.torque_violation = std::max(0.0, ((out.tau.cwiseAbs() - robot_.limits().effort).cwiseQuotient(robot_.limits().effort)).maxCoeff());
+  const bool solved = out.status == LexStatus::Ok || out.status == LexStatus::LaterLevelQpFailure;
+  out.degraded = out.status == LexStatus::LaterLevelQpFailure;
+  if (!solved) out.reason = toString(out.status);
+  else if (out.dynamics_residual > s_.tol_dynamics) out.reason = "dynamics residual";
+  else if (out.contact_residual > s_.tol_contact) out.reason = "contact residual";
+  else if (out.cone_violation > s_.tol_cone) out.reason = "cone violation";
+  else if (out.torque_violation > s_.tol_torque) out.reason = "torque limit";
+  out.ok = solved && out.reason.empty();
+  (void)nv;
+}
+
+}  // namespace hc::wbc

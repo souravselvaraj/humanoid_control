@@ -33,4 +33,13 @@ WrenchConeMatrix rectangleWrenchCone(double mu, double X, double Y) {
   return U;
 }
 
+FrictionPyramidMatrix pointFrictionPyramid(double mu) {
+  FrictionPyramidMatrix P;
+  P << 1, 0, -mu,  //  f_x - mu f_z <= 0
+      -1, 0, -mu,  // -f_x - mu f_z <= 0
+      0, 1, -mu,   //  f_y - mu f_z <= 0
+      0, -1, -mu;  // -f_y - mu f_z <= 0
+  return P;
+}
+
 }  // namespace hc::contact

@@ -37,6 +37,11 @@ humanoid_model/                     robot_model (Pinocchio: G1 rev_1_0, dimensio
 humanoid_contact/                   wrench_cone: 16-row rectangular-sole cone (friction pyramid, CoP, torsion)
 humanoid_interface/                 centroidal_ocp: CentroidalOcp : NonlinearOcp, the kinematic-centroidal G1 problem
                                     (one pinocchio::Data per stage; MATHEMATICS §9)
+humanoid_wbc/                       whole-body controller: lexicographic_solver (strict / weighted levels, rank-revealing
+                                    null spaces; MATHEMATICS §11), whole_body_controller (dynamics, contacts on any frame,
+                                    cones, torque limits, viability; independent verification), task.hpp/tasks.hpp (frame
+                                    position/orientation, CoM, momentum, posture subset, wrench, torque, acceleration)
+humanoid_controllers/               wbc_demo_controller: standing demos with independent references (M4); MPC+WBC later
 humanoid_mujoco/                    SIMULATION ONLY (links MuJoCo): mujoco_model (load the MJCF with the fetched meshes),
                                     state_map (Pinocchio <-> MuJoCo coordinates by joint name; T(q); armature copy;
                                     MATHEMATICS §10), simulator (lockstep plant: motor law per physics step, delays,
@@ -45,6 +50,7 @@ apps/g1_sim.cpp                     headless G1 simulation launcher (config file
 humanoid_examples/humanoid_g1/
   description/                      rev_1_0 URDF + MJCF (byte-identical to upstream), SOURCE.md provenance, license
   config/simulation.conf            robot, standing posture, plant options, PD fixture gains
+  config/wbc.conf, wbc_weighted.conf  WBC levels, weights, gains (hierarchical / weighted)
 tools/replay.py                     OPTIONAL (uv group viz): render/view qpos logs with MuJoCo 3.17.0 (D-027)
 
 tests/                              one GoogleTest executable per file, by module:
@@ -62,6 +68,8 @@ humanoid_optimization_nlp_ipm    -> humanoid_optimization          (experimental
 humanoid_model                   PUBLIC Pinocchio, Eigen
 humanoid_contact                 PUBLIC Eigen
 humanoid_interface               -> humanoid_model, humanoid_contact, humanoid_optimization
+humanoid_wbc                     -> humanoid_optimization (dense QP: HPIPM, ProxQP), humanoid_model, humanoid_contact, humanoid_common
+humanoid_controllers             -> humanoid_wbc, humanoid_model, humanoid_common
 humanoid_common                  INTERFACE Eigen (header-only)
 humanoid_mujoco                  PUBLIC humanoid_common, MuJoCo, Pinocchio, Eigen (HC_WITH_MUJOCO; never linked by control libraries)
 humanoid_warnings                INTERFACE: warning flags for our own targets only

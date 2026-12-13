@@ -590,3 +590,35 @@ This supersedes PLAN §6.7's "single weighted QP; HQP only if a requirement appe
 - PLAN §15 numbers robustness M10 and SDK2 M11/M12. The hardware milestones keep PLAN's numbers and **remain pending**.
 
 **Git.** Ordinary commits and pushes to `origin/main` are authorized for this session, with no attribution trailer.
+
+## D-030 WBC design decisions and findings (M4, 2026-12-13)
+**No force sensing (hardware constraint, restated by the owner).** The G1 has no foot force or torque sensors.
+- No controller input may come from contact forces.
+- Touchdown is detected kinematically: the swing sole within 1.5 mm of the stance sole's height for 2 ticks.
+- The foot wrenches in the WBC are its decision variables λ, i.e. planned values, not measurements.
+- MuJoCo contact forces (`GroundTruth::foot_wrench`) are evaluation telemetry only. They are never fed back.
+- The estimator (M5) must work from encoders, IMU and kinematics, with joint-torque residuals possible later.
+- The WBC demos currently run on ground-truth q and v, and every output labels that state as GROUND TRUTH.
+
+**Backend and regularization**
+- **HPIPM dense is the default.** ProxQP as the level-QP backend fails on degenerate reduced QPs: random lexicographic problems 2 of 40, and the G1 single-support cases with active friction rows. As an independent reference it failed to converge on 32–37 of 40 cascades at 1e-8..1e-10.
+- **Regularization acts only on each level's free directions** (H = XᵀX + ε Z Zᵀ, Z = null(X)).
+- **ε = 1e-7 in the scaled variables.** At 1e-10 and 1e-8, HPIPM stalls on single-support friction cases. When inequalities couple a task to its free directions, the level optimum is biased by O(ε): 4e-4 m/s² on a 2 m/s² CoP-limited CoM acceleration at 1e-7. Preservation of each level's achieved rows is exact regardless.
+
+**Test tolerance amendments** (changed after observing results; original values kept here):
+- *Equilibrium:* |a| ≤ 1e-6 became ≤ 1e-3 rad/s². Level-4 torque minimization trades a little posture acceleration for torque: 9.5e-6 hierarchical, 3.1e-4 weighted. Not a solver error.
+- *Ideal-plant foot drift:* ≤ 1e-4 m became ≤ 3e-4 m with contact_kp = 0, plus a new ≤ 1e-5 m case with contact_kp = 100. Velocity-level stabilization leaves the Euler drift of 1.1e-4 m; the position term removes it (1.4e-10 m).
+- *Top-level task residuals in the level-change test:* ≤ 1e-6 became ≤ 2e-3 (m/s², rad/s²). This is the ε bias above with the CoP at the heel. Measured 4.8e-6 and 7.1e-4.
+
+**Contact model in the closed loop** (ground truth, MuJoCo plant)
+- **contact_kp = 0 in the standing demos.** The anchors captured at t = 0 were 1.7 mm above the settled soles (initial clearance plus sinkage). With kp = 100 that bias produced a static CoM error of 0.8 mm and a 0.85 % force mismatch. With kp = 0 the double-support demos track to below 0.05 mm.
+- **Stepping is not settled.** kp 100 with foothold anchors survived 20 s; kp 0 fell at 10 s. This is unresolved. The next experiment re-captures anchors after settling and changes one parameter at a time (PROGRESS, M4 open items).
+- **Touchdown anchors are footholds on the terrain:** measured x, y and yaw, ground height, sole flat. A measured pose of a lightly loaded foot would hold the foot above the surface.
+
+**Reference generation**
+- **Feed-forward:** velocity and acceleration feed-forward on every analytic and interpolated reference. Without it, CoM lag was 1.9–2.2 cm in the squat and shifts; with it, 0.9 and 4.2 mm.
+- **LIP-feasible weight shifts:** accelerating the CoM away from above a foot needs the CoP outboard of it, so a ≤ ω² Y. Shift durations are derived from this bound with a 40 % margin, for example 2.5 s foot-to-foot. A 1.5 s shift demanded 0.52 m/s² against about 0.30 available, and the level-1 CoM task was then met with arm-generated angular momentum while the pelvis orientation diverged.
+
+**Corrections and unimplemented items**
+- **Angular-momentum damping now sits at level 4 (redundancy).** The claim that "at level 2 it forbade swing-leg motion" is **not supported**: the level change was made in the same edit as the feed-forward, and its effect was not isolated.
+- **MATHEMATICS §11's recovery step 2 is not implemented** (a retry with contact consistency demoted to a task). The controller currently reports the failure, reuses the last valid torque for at most 5 ticks (10 ms), then falls back to a joint PD hold, and counts every such tick.

@@ -1,0 +1,58 @@
+// Reusable WBC tasks (MATHEMATICS §11): a task is a linear residual r(z) = A z - b on the decision vector
+// z = [a; lambda_1..k (active contacts); tau] with a weight. It knows nothing about priorities in the solver
+// or the QP backend: the controller groups tasks by `level` (hierarchical mode) or puts all into one level
+// (weighted mode). Tasks can be (de)activated and moved between levels at run time.
+#pragma once
+
+#include <pinocchio/multibody/data.hpp>
+#include <pinocchio/multibody/model.hpp>
+
+#include <Eigen/Core>
+
+#include <string>
+#include <vector>
+
+namespace hc::wbc {
+
+// Everything tasks need for one tick, computed once by the controller (Pinocchio LOCAL base velocity,
+// frame quantities in LOCAL_WORLD_ALIGNED: world axes at the frame origin; spatial vectors [lin; ang]).
+struct WbcState {
+  const pinocchio::Model* model = nullptr;
+  pinocchio::Data* data = nullptr;  // kinematics, Jacobians, M, b, CoM, centroidal map are up to date
+  Eigen::VectorXd q, v;
+  int nv = 0, nj = 0;
+  // Layout of z.
+  int nz = 0, tau_offset = 0;
+  std::vector<int> contact_offset;  // per contact: column of its wrench in z, or -1 if inactive
+  std::vector<int> contact_dim;     // 6 (surface) or 3 (point)
+  double t = 0.0;                   // controller time [s] (reference evaluation)
+};
+
+class Task {
+ public:
+  Task(std::string name, int dim) : name_(std::move(name)), dim_(dim) { weight = Eigen::VectorXd::Ones(dim); }
+  virtual ~Task() = default;
+  // Fill A (dim x nz) and b (dim) for the current state. Called only if active.
+  virtual void update(const WbcState& s) = 0;
+  const std::string& name() const { return name_; }
+  int dim() const { return dim_; }
+
+  int level = 1;             // priority (1 = highest); ignored in weighted mode
+  Eigen::VectorXd weight;    // diagonal weight W (per row, >= 0); a row with weight 0 is ignored
+  bool active = true;
+  Eigen::MatrixXd A;
+  Eigen::VectorXd b;
+
+ protected:
+  void resize(const WbcState& s) {
+    if (A.rows() != dim_ || A.cols() != s.nz) A.resize(dim_, s.nz);
+    A.setZero();
+    if (b.size() != dim_) b.resize(dim_);
+  }
+
+ private:
+  std::string name_;
+  int dim_;
+};
+
+}  // namespace hc::wbc

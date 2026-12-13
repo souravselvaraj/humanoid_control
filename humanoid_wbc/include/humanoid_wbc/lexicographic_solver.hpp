@@ -24,7 +24,7 @@ struct WeightedRows {  // one priority level: minimize ||B z - r||^2 (weights al
 
 struct LexSettings {
   double rank_tol = 1e-9;         // relative to the largest |R_ii| of each rank-revealing QR
-  double epsilon = 1e-10;         // Tikhonov term eps ||y||^2 of every level QP (scaled variables)
+  double epsilon = 1e-10;         // eps ||Z^T y||^2 on the directions a level leaves free (Z = null of its rows)
   double consistency_tol = 1e-8;  // |E zbar - e|_inf / max(1, |e|_inf) above this: inconsistent equalities
   double inherited_tol = 1e-7;    // levels k > 1: bound violations of the previous solution up to this size
                                   // (the QP tolerance) are accepted so that y = 0 stays feasible

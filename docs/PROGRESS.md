@@ -250,3 +250,33 @@ These are M11/M12 by design.
 **Not done:** a live C++ viewer (needs GL development packages; D-027).
 
 **Next:** M4, the weighted and hierarchical WBC.
+
+## M4 — Whole-body controller (2026-12-13; validated subset, stepping open)
+**Done**
+- **`humanoid_wbc`:**
+  - `LexicographicSolver`: strict hierarchy and weighted mode, exact preservation, rank-revealing; MATHEMATICS §11.
+  - `WholeBodyController`: full floating-base dynamics with armature; hard contact acceleration; wrench cones (6D surface or 3D point, on any frame); torque limits; joint viability; independent verification.
+  - Reusable tasks: frame position and orientation, CoM, centroidal momentum, posture over any joint subset, contact wrench, torque, acceleration.
+- **Dense QP backends** (HPIPM, ProxQP) in `humanoid_optimization`.
+- **`humanoid_controllers::WbcDemoController`:** configurable levels and weights; demos; bounded failure handling.
+- **`g1_sim --controller wbc`:** telemetry CSV.
+
+**Tests**
+- `test_lexicographic` (7): analytic cases and an independent HPIPM equality cascade.
+- `test_wbc` (6): equilibrium, ideal-plant squat, hierarchy preservation vs weighted compromise, task activation and level changes, contact activation, backend agreement.
+- 114 tests pass.
+
+**Demonstrations** (MuJoCo, GROUND-TRUTH state, no delays; BENCHMARKS "M4")
+- **Pass with 0 failures, both modes:** double-support standing, squat, forward shift, lateral shift, arm motion, single-leg balance.
+- **Single-leg caveat in hierarchical mode:** arm torque at its limit for 343 ticks and latency max 2.36 ms.
+
+**Open, M4 not complete**
+- **Step in place falls.** Stepping is unresolved: the first step is clean; later steps lose pelvis orientation during weight shifts. Next experiments, one change each (advisor plan):
+  1. kp 100 with foothold anchors, the LIP shift and anchors captured after settling;
+  2. angular-momentum task off;
+  3. `max_joint_acceleration` 100.
+  - Plus a one-tick plant consistency test (τ → `mj_forward`; qacc vs a, wrench vs λ) and sole flatness and speed at touchdown.
+- **Disturbance-recovery demo** with the WBC (`--push`): not yet run as a measured experiment.
+- **Contact-consistency demotion retry** (MATHEMATICS §11 step 2): not implemented.
+- **Hierarchical latency maxima** above 2 ms in single support.
+- **Not RT-clean:** WBC allocations (Eigen temporaries, ProxQP and HPIPM re-creation on dimension change) are not yet measured.

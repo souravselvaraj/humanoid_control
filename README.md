@@ -40,7 +40,13 @@ build/release/apps/g1_sim --duration 3 --push 1.0 0.1 80 0 0               # 80 
 uv sync --locked --group viz                                               # optional: replay/visualization tools
 uv run --locked --group viz python tools/replay.py /tmp/g1.bin --video /tmp/g1.mp4
 ```
-Configuration: `humanoid_examples/humanoid_g1/config/*.conf` (INI-style; `--config FILE`).
+WBC demonstrations (ground-truth state; MuJoCo plant):
+```bash
+build/release/apps/g1_sim --controller wbc --demo squat --duration 10 --log /tmp/squat.bin --csv /tmp/squat.csv
+#   demos: stand | squat | shift_x | shift_y | arms | single_leg | step (step in place: known failure, M4 open)
+#   --mode weighted --wbc-config humanoid_examples/humanoid_g1/config/wbc_weighted.conf   (weighted WBC)
+```
+Configuration: `humanoid_examples/humanoid_g1/config/*.conf` (INI-style; `--config FILE`, `--wbc-config FILE`).
 
 ## Documentation
 | File | Contents |

@@ -463,11 +463,13 @@ Levels 1..p. For level k, with z = z̄_{k−1} + N_{k−1} y:
 - **Rank deficiency:** rank(B_k) < rows. Only the independent directions are removed, so redundant or rank-deficient tasks need no special case.
 - **Infeasible lower levels:** a task that cannot be met simply keeps a residual. Higher levels are unaffected.
 - **Inequalities:** they stay in every level's QP, so lower levels can never buy their objective with a hard-constraint violation.
-- **Regularization:** ε ‖y‖², with ε ≪ the smallest task weight, makes each QP strictly convex. The value *achieved* at each level is what is preserved, so ε can only make a level suboptimal by O(ε), never break preservation. The last level adds a regularization task so that the final z is unique.
+- **Regularization:** see "Regularization actually used" below. The value *achieved* at each level is what is preserved, so ε can only make a level suboptimal by O(ε), never break preservation. A final regularization task (torque, posture) makes the final z unique.
 
 **Weighted mode.** The same computation with every task in one level (p = 1).
 
 **Recovery when the hard set is infeasible or inconsistent** (for example a contact-mode change against the plant state, or torque limits against the stabilization):
 1. The tick is reported with the reason. Nothing is silently relaxed.
-2. The controller retries once, with contact acceleration consistency demoted to the highest-priority *task* level while the wrench and torque constraints stay hard. The result is labelled degraded.
-3. If that also fails, the safety layer's bounded fallback takes over (§ safety).
+2. *Planned, not implemented (D-030):* retry once with contact acceleration consistency demoted to the highest-priority *task* level, wrench and torque constraints still hard, labelled degraded.
+3. *Implemented now:* the last valid torque is reused for at most 5 ticks (10 ms), then a joint PD hold takes over. Both are counted in the telemetry. The safety layer's bounded fallback (§ safety) will replace this.
+
+**Regularization actually used** (D-030): ε ‖Zᵀ y‖² on the directions the level leaves free (Z = null(X)), ε = 1e-7 in scaled variables. When hard inequalities couple a task to free directions, a level's own optimum is biased by O(ε). Preservation of the achieved rows is exact.

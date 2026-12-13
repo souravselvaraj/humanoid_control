@@ -14,4 +14,9 @@ using WrenchConeMatrix = Eigen::Matrix<double, 16, 6>;
 
 WrenchConeMatrix rectangleWrenchCone(double mu_pyramid, double half_x, double half_y);
 
+// Point contact: friction pyramid |f_x|, |f_y| <= mu f_z in the contact frame's axes as P f <= 0 (4 rows;
+// f_z >= 0 is implied). Pass mu / sqrt(2) for the pyramid inscribed in a Coulomb cone of coefficient mu.
+using FrictionPyramidMatrix = Eigen::Matrix<double, 4, 3>;
+FrictionPyramidMatrix pointFrictionPyramid(double mu_pyramid);
+
 }  // namespace hc::contact

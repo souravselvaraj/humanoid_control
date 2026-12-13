@@ -1,0 +1,126 @@
+// Torque-level whole-body controller (MATHEMATICS §11), weighted or strict hierarchical over the same
+// tasks. Decision vector z = [a (nv); lambda_i of ACTIVE contacts; tau (nj)]. Hard constraints at every
+// level: floating-base dynamics with armature, stabilized contact acceleration, contact wrench cones
+// (inactive contacts carry no wrench), torque limits, joint viability. Every solution is verified
+// independently (physical units) before it is reported usable.
+#pragma once
+
+#include "humanoid_model/robot_model.hpp"
+#include "humanoid_wbc/lexicographic_solver.hpp"
+#include "humanoid_wbc/task.hpp"
+
+#include <pinocchio/multibody/data.hpp>
+#include <pinocchio/spatial/se3.hpp>
+
+#include <Eigen/Core>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace hc::wbc {
+
+// A contact on any frame of the model (feet, hands, knees, ...): 6D surface or 3D point.
+struct ContactSpec {
+  enum class Type { Surface6D, Point3D };
+  std::string name;
+  std::string frame;            // Pinocchio frame; for surfaces the rectangle centre with the sole's axes
+  Type type = Type::Surface6D;
+  double mu = 0.6;              // Coulomb coefficient (the inscribed pyramid uses mu / sqrt(2))
+  double half_x = 0.085 * 0.85, half_y = 0.025 * 0.85;  // surface rectangle half-extents [m]
+};
+
+enum class WbcMode { Weighted, Hierarchical };
+
+struct WbcSettings {
+  WbcMode mode = WbcMode::Hierarchical;
+  std::string backend = "hpipm";   // dense QP backend: hpipm | proxqp (M4 benchmark)
+  double contact_kp = 0.0;         // contact stabilization (hard constraint): position gain [1/s^2]
+  double contact_kd = 10.0;        // velocity gain [1/s]
+  double period = 0.002;           // control period [s] (joint velocity viability)
+  double viability_horizon = 0.05; // look-ahead for the position viability bound [s]
+  double max_joint_acceleration = 1000.0;  // |a_j| cap [rad/s^2] (bounded viability rows)
+  // Level-QP regularization epsilon on the directions a level leaves free, in the SCALED variables (task
+  // Hessians are O(1) there). Measured on the G1 (BENCHMARKS "M4"): eps <= 1e-8 makes HPIPM stall on
+  // single-support problems with active friction rows (flat directions next to active inequalities);
+  // 1e-7 is reliable. When inequalities couple a level's task to its free directions, the level optimum
+  // is biased by O(eps): measured 4e-4 m/s^2 on a CoP-limited 2 m/s^2 CoM acceleration at 1e-7 (4e-3 at
+  // 1e-6). Preservation of every level's ACHIEVED rows is exact regardless of eps.
+  LexSettings lex = LexSettings{1e-9, 1e-7, 1e-8, 1e-7};
+  // Verification tolerances (physical units, MATHEMATICS §11).
+  double tol_dynamics = 1e-6;      // relative to max(1, |b|_inf) [N, N m]
+  double tol_contact = 1e-6;       // [m/s^2, rad/s^2] relative to max(1, |rhs|_inf)
+  double tol_cone = 1e-6;          // relative to m g
+  double tol_torque = 1e-6;        // relative to the effort limit
+};
+
+struct WbcOutput {
+  bool ok = false;               // usable: solved and independently verified
+  bool degraded = false;         // a lower level failed numerically; higher levels and hard rows hold
+  LexStatus status = LexStatus::Ok;
+  std::string reason;            // why not ok
+  Eigen::VectorXd a, tau;
+  std::vector<Eigen::Matrix<double, 6, 1>> wrench;  // per contact [f; tau] world axes (zero if inactive; point: tau = 0)
+  // Independent verification at the returned z (physical units).
+  double dynamics_residual = 0.0, contact_residual = 0.0, cone_violation = 0.0, torque_violation = 0.0;
+  int viability_conflicts = 0;   // joints whose position bound contradicted the velocity bound (velocity won)
+  std::vector<double> level_residual;  // ||W^{1/2}(A z - b)|| per level
+  LexInfo lex;
+  double setup_us = 0.0, solve_us = 0.0, total_us = 0.0;
+};
+
+class WholeBodyController {
+ public:
+  WholeBodyController(const model::RobotModel& robot, WbcSettings settings);
+
+  int addContact(const ContactSpec& spec);                  // returns its index (inactive)
+  // Activate: the anchor (stabilization target) is the frame pose measured at the next solve.
+  void setContactActive(int contact, bool active);
+  // Activate with an explicit anchor: the foothold on the terrain (e.g. from a planner). Preferred at
+  // touchdown: a lightly loaded foot measured a fraction of a millimetre above the surface would otherwise
+  // be held there by the position stabilization (D-030).
+  void setContactActive(int contact, bool active, const pinocchio::SE3& anchor);
+  const pinocchio::SE3& contactAnchor(int contact) const { return contacts_[static_cast<std::size_t>(contact)].anchor; }
+  bool contactActive(int contact) const { return contacts_[static_cast<std::size_t>(contact)].active; }
+  const ContactSpec& contact(int i) const { return contacts_[static_cast<std::size_t>(i)].spec; }
+  int numContacts() const { return static_cast<int>(contacts_.size()); }
+
+  Task& addTask(std::unique_ptr<Task> task);
+  Task& task(const std::string& name);
+  template <class T> T& taskAs(const std::string& name) { return dynamic_cast<T&>(task(name)); }
+
+  // One control tick at state (q, v) (Pinocchio coordinates) and controller time t.
+  const WbcOutput& solve(const Eigen::VectorXd& q, const Eigen::VectorXd& v, double t);
+
+  const WbcState& state() const { return state_; }
+  WbcSettings& settings() { return s_; }
+  const model::RobotModel& robot() const { return robot_; }
+
+ private:
+  struct Contact {
+    ContactSpec spec;
+    pinocchio::FrameIndex frame = 0;
+    bool active = false, capture_anchor = false;
+    pinocchio::SE3 anchor;
+    Eigen::MatrixXd cone;  // rows x dim, in the contact frame's axes
+  };
+  void computeTerms(const Eigen::VectorXd& q, const Eigen::VectorXd& v);
+  void verify(WbcOutput& out);
+
+  const model::RobotModel& robot_;
+  WbcSettings s_;
+  pinocchio::Data data_;
+  std::vector<Contact> contacts_;
+  std::vector<std::unique_ptr<Task>> tasks_;
+  LexicographicSolver solver_;
+  WbcState state_;
+  WbcOutput out_;
+  // Workspaces.
+  Eigen::MatrixXd M_, E_, C_, Jc_;
+  Eigen::VectorXd e_, l_, u_, D_, z_, zs_, drift_;
+  std::vector<Eigen::Matrix<double, 6, Eigen::Dynamic>> J_;      // per contact frame Jacobian (LWA)
+  std::vector<Eigen::Matrix<double, 6, 1>> rhs_;                  // per contact acceleration target
+  std::vector<WeightedRows> levels_;
+};
+
+}  // namespace hc::wbc

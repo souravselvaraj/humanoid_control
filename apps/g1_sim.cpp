@@ -1,9 +1,12 @@
 // g1_sim: launch the G1 in MuJoCo headless (no ROS, no Python).
-//   g1_sim [--config FILE] [--controller pd] [--duration S] [--log FILE] [--log-every N]
-//          [--push T0 DURATION FX FY FZ]   (force on the pelvis CoM, world axes, N)
-// Prints the plant configuration, the run summary and the real-time factor. The replay log (--log) can be
-// rendered with tools/replay.py.
+//   g1_sim [--config FILE] [--controller pd|wbc] [--demo stand|squat|shift_x|shift_y|arms|single_leg|step]
+//          [--wbc-config FILE] [--mode hierarchical|weighted] [--backend hpipm|proxqp] [--duration S]
+//          [--log FILE] [--log-every N] [--csv FILE] [--push T0 DURATION FX FY FZ]  (pelvis CoM force, world, N)
+// The WBC runs on GROUND-TRUTH state (labelled in the output) until the estimator exists (M5). Prints the
+// plant configuration, a run summary and the real-time factor; --csv writes per-tick telemetry; the replay
+// log (--log) can be rendered with tools/replay.py.
 #include "humanoid_common/config.hpp"
+#include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 
@@ -14,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 using namespace hc;
 
@@ -42,7 +46,8 @@ sim::SimulatorOptions simulatorOptions(const common::Config& c) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", controller = "pd", log_path;
+  std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", controller = "pd", log_path, csv_path, demo = "stand";
+  std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc.conf", mode_override, backend_override;
   double duration = 5.0;
   int log_every = 10;
   double push[5] = {-1, 0, 0, 0, 0};
@@ -58,9 +63,14 @@ int main(int argc, char** argv) {
     else if (a == "--log") log_path = next();
     else if (a == "--log-every") log_every = std::stoi(next());
     else if (a == "--push") for (double& p : push) p = std::stod(next());
+    else if (a == "--demo") demo = next();
+    else if (a == "--wbc-config") wbc_config = next();
+    else if (a == "--mode") mode_override = next();
+    else if (a == "--backend") backend_override = next();
+    else if (a == "--csv") csv_path = next();
     else {
-      std::fprintf(stderr, "usage: g1_sim [--config FILE] [--controller pd] [--duration S] [--log FILE] [--log-every N] "
-                           "[--push T0 DURATION FX FY FZ]\n");
+      std::fprintf(stderr, "usage: g1_sim [--config FILE] [--controller pd|wbc] [--demo NAME] [--wbc-config FILE] [--mode M] [--backend B] "
+                           "[--duration S] [--log FILE] [--log-every N] [--csv FILE] [--push T0 DURATION FX FY FZ]\n");
       return 2;
     }
   }
@@ -73,24 +83,75 @@ int main(int argc, char** argv) {
   q0(2) += cfg.getDouble("standing.clearance");
   simulator.reset(q0, Eigen::VectorXd::Zero(robot.model().nv));
   if (!log_path.empty()) simulator.openLog(log_path, log_every);
-  if (controller != "pd") throw std::runtime_error("unknown controller " + controller + " (available: pd)");
+  if (controller != "pd" && controller != "wbc") throw std::runtime_error("unknown controller " + controller + " (pd | wbc)");
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
   cmd.q_des = q0.tail(robot.kNj);
   cmd.kp.setConstant(cfg.getDouble("pd.kp"));
   cmd.kd.setConstant(cfg.getDouble("pd.kd"));
   for (const auto& k : cfg.unusedKeys()) std::fprintf(stderr, "warning: unused config key %s\n", k.c_str());
-  std::printf("# g1_sim: config %s, controller %s, duration %.2f s\n# plant: %s\n", config_path.c_str(), controller.c_str(), duration,
-              simulator.describe().c_str());
+  std::unique_ptr<controllers::WbcDemoController> wbc;
+  common::Config wcfg;
+  if (controller == "wbc") {
+    wcfg = common::Config::fromFile(wbc_config);
+    if (!mode_override.empty()) wcfg.set("wbc.mode", mode_override);
+    if (!backend_override.empty()) wcfg.set("wbc.backend", backend_override);
+    wbc = std::make_unique<controllers::WbcDemoController>(robot, wcfg, controllers::demoFromString(demo));
+    common::RobotState s0;
+    const auto g0 = simulator.groundTruth();
+    s0.q = g0.q;
+    s0.v = g0.v;
+    s0.source = common::RobotState::Source::GroundTruth;
+    s0.valid = true;
+    wbc->initialize(s0);
+  }
+  std::printf("# g1_sim: config %s, controller %s%s, duration %.2f s\n# plant: %s\n", config_path.c_str(), controller.c_str(),
+              controller == "wbc" ? (" (demo " + demo + ", mode " + wcfg.getString("wbc.mode") + ", backend " + wcfg.getString("wbc.backend") +
+                                     ", state: GROUND TRUTH)").c_str() : "",
+              duration, simulator.describe().c_str());
+  std::FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
+  if (csv)
+    std::fprintf(csv, "t,phase,ok,fallback,com_ref_x,com_ref_y,com_ref_z,com_x,com_y,com_z,ori_err,lambda_l_fz,lambda_r_fz,gt_l_fz,gt_r_fz,"
+                      "contact_l,contact_r,swing_ref_z,swing_z,tau_ratio_max,tau_sat_joint,solve_us,total_us,dyn_res,levels,status,reason,"
+                      "plant_contacts_l,plant_contacts_r,applied_tau_ratio\n");
 
   const double control_dt = 0.002;  // 500 Hz command rate
   const auto t0 = std::chrono::steady_clock::now();
   bool fell = false;
+  std::vector<double> lat;
+  double worst_com = 0.0, worst_tau = 0.0, worst_dyn = 0.0;
   for (double t = 0.0; t < duration - 1e-9; t += control_dt) {
     const bool pushing = push[0] >= 0 && t >= push[0] && t < push[0] + push[1];
     Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
     if (pushing) w.head<3>() << push[2], push[3], push[4];
     simulator.setExternalWrench("pelvis", w);
+    const auto gt = simulator.groundTruth();
+    if (wbc) {
+      common::RobotState st;
+      st.q = gt.q;
+      st.v = gt.v;
+      st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
+      st.source = common::RobotState::Source::GroundTruth;
+      st.valid = true;
+      const auto& out = wbc->update(t, st, cmd);
+      const auto& ds = wbc->status();
+      lat.push_back(out.total_us);
+      if (t > 0.5) worst_com = std::max(worst_com, (ds.com - ds.com_ref).norm());
+      Eigen::Index tj = 0;
+      const double tr = (out.tau.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff(&tj);
+      // Applied feed-forward torque (the WBC torque on usable ticks, a reused one otherwise; the PD
+      // fallback's torque is computed by the motors and is not included).
+      const double applied = ds.fallback ? 0.0 : (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff();
+      worst_tau = std::max(worst_tau, applied);
+      if (out.ok) worst_dyn = std::max(worst_dyn, out.dynamics_residual);
+      if (csv)
+        std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f\n", t,
+                     ds.phase.c_str(), out.ok, ds.fallback, ds.com_ref.x(), ds.com_ref.y(), ds.com_ref.z(), ds.com.x(), ds.com.y(), ds.com.z(),
+                     ds.orientation_error, out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), ds.contact[0],
+                     ds.contact[1], ds.swing_ref.z(), ds.swing.z(), tr, robot.jointNames()[static_cast<std::size_t>(tj)].c_str(), out.solve_us,
+                     out.total_us, out.dynamics_residual, out.level_residual.size(), wbc::toString(out.status), out.reason.empty() ? "-" : out.reason.c_str(),
+                     gt.foot_contacts[0], gt.foot_contacts[1], applied);
+    }
     simulator.setCommand(cmd);
     simulator.advance(control_dt);
     const auto g = simulator.groundTruth();
@@ -99,6 +160,16 @@ int main(int argc, char** argv) {
       std::printf("FALL detected at t = %.3f s (base height %.3f m)\n", g.t, g.q(2));
       break;
     }
+  }
+  if (csv) std::fclose(csv);
+  if (wbc) {
+    std::sort(lat.begin(), lat.end());
+    auto pct = [&](double p) { return lat.empty() ? 0.0 : lat[std::min(lat.size() - 1, static_cast<std::size_t>(p * static_cast<double>(lat.size())))]; };
+    const auto& ds = wbc->status();
+    std::printf("wbc: ticks %zu | failures %ld, fallback ticks %ld | max CoM tracking error %.4f m (t > 0.5 s) | max applied |tau|/effort %.2f | "
+                "worst dynamics residual %.1e | latency median %.0f us, P95 %.0f, P99 %.0f, max %.0f\n",
+                lat.size(), ds.wbc_failures, ds.fallback_ticks, worst_com, worst_tau, worst_dyn, pct(0.5), pct(0.95), pct(0.99),
+                lat.empty() ? 0.0 : lat.back());
   }
   const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   simulator.closeLog();

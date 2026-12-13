@@ -75,8 +75,13 @@ LexInfo LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen::Vector
       continue;
     }
     X_.noalias() = L.B * N_;  // rows x k
+    // Regularize only the directions this level does not determine (Z = null(X)): the level's objective
+    // is optimized exactly on range(X^T) (no bias on achievable tasks), while H stays positive definite
+    // so the solver is not left with flat directions next to active inequalities. Z is also the
+    // preservation basis used below.
+    nullSpaceAndParticular(X_, Eigen::VectorXd::Zero(X_.rows()), s_.rank_tol, Nnew_, nullptr);
     H_.noalias() = X_.transpose() * X_;
-    H_.diagonal().array() += s_.epsilon;
+    H_.noalias() += s_.epsilon * (Nnew_ * Nnew_.transpose());
     g_.noalias() = X_.transpose() * (L.B * zbar_ - L.r);
     Cn_.noalias() = C * N_;
     Cz_.noalias() = C * zbar_;
@@ -113,8 +118,6 @@ LexInfo LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen::Vector
     zbar_.noalias() += N_ * y_;
     li.residual = (L.B * zbar_ - L.r).norm();
     // Preserve this level exactly: restrict to null(B N).
-    const int rk = nullSpaceAndParticular(X_, Eigen::VectorXd::Zero(X_.rows()), s_.rank_tol, Nnew_, nullptr);
-    (void)rk;
     N_ = N_ * Nnew_;
     li.dof_after = static_cast<int>(N_.cols());
     info.levels.push_back(li);

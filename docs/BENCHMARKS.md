@@ -702,3 +702,51 @@ O2's structure is therefore the better GPU or many-core target. Its algorithmic 
 - Separately, kp 150 on all joints falls with armature too: the chain's toppling stiffness about the ankles falls below m g h ≈ 214 N m/rad. That is physics, not numerics.
 
 **External wrench test.** In free fall, the CoM velocity change after 0.1 s matches (g + F/m) T within one physics step.
+
+## M4 — whole-body controller in MuJoCo (2026-12-13, laptop; GROUND-TRUTH state)
+**Setup**
+- **Plant:** `apps/g1_sim --controller wbc --demo D` with the M3 plant (1 ms physics, armature 0.01, μ 1.0).
+- **Control:** 500 Hz pure feed-forward torque (kp = kd = 0). Ground-truth q and v (no estimator yet). No delays.
+- **Configs:** `config/wbc.conf` (hierarchical) and `config/wbc_weighted.conf` (weighted: same tasks and gains, relative weights).
+- **Build:** Release, CPU not pinned.
+- **Log:** `benchmark_logs/m4_wbc_matrix.txt`.
+- **Verification:** every usable tick passes the controller's independent checks (dynamics residual ≤ 1e-6 relative; measured ≤ 5e-14).
+
+**Demonstrations, hierarchical WBC with HPIPM dense** (levels: 1 CoM; 2 pelvis orientation; 3 swing foot, arms; 4 posture, angular-momentum damping, torque)
+
+| demo | failures / fallback ticks | max CoM tracking error | max applied τ/τ_max | WBC latency median / P95 / P99 / max |
+|---|---|---|---|---|
+| stand 5 s | 0 / 0 | < 0.05 mm | 0.07 | 198 / 226 / 331 / 542 µs |
+| squat 8 cm, 4 s period | 0 / 0 | < 0.05 mm | 0.15 | 190 / 217 / 237 / 813 µs |
+| forward shift ±3 cm | 0 / 0 | 1.7 mm | 0.18 | 196 / 226 / 246 / 542 µs |
+| lateral shift ±7 cm | 0 / 0 | 4.1 mm | 0.26 | 193 / 229 / 255 / 1455 µs |
+| arm motion while standing | 0 / 0 | < 0.05 mm | 0.13 | 196 / 237 / 258 / 494 µs |
+| single-leg balance (4 s on one foot) | 0 / 0 | 6.1 mm | **1.00 (arms at limit, 343 ticks)** | 209 / 305 / **1321 / 2362** µs |
+| step in place | **falls** (stepping unresolved; see PROGRESS) | — | — | — |
+
+**Weighted WBC with HPIPM** (`wbc_weighted.conf`)
+
+| demo | failures | max CoM error | max τ/τ_max | latency median / P99 / max |
+|---|---|---|---|---|
+| stand | 0 | 0.5 mm | 0.08 | 119 / 150 / 271 µs |
+| squat | 0 | 7.9 mm | 0.15 | 116 / 153 / 460 µs |
+| forward shift | 0 | 2.0 mm | 0.18 | 124 / 155 / 362 µs |
+| lateral shift | 0 | 4.4 mm | 0.18 | 125 / 170 / 383 µs |
+| arms | 0 | 1.1 mm | 0.13 | 119 / 157 / 453 µs |
+| single-leg balance | 0 | 6.2 mm | 0.32 | 99 / 166 / 354 µs |
+
+Run with the hierarchical weights (all equal to 1), weighted mode loses the CoM: 7.8 cm error in the squat, and single-leg balance falls. That run is in the log; it was an unfair comparison.
+
+**Backend choice (measured on the actual WBC): HPIPM dense.**
+- **ProxQP in hierarchical mode fails on almost every tick.** The degenerate reduced level QPs drive it to its iteration cap, with latency from milliseconds to seconds; the fallback keeps the robot standing.
+- **ProxQP in weighted mode** (one QP) matches HPIPM in both results and latency (median 111–121 µs).
+- **Fairness caveat (PLAN §6.7).** ProxQP is baseline-ISA Eigen, HPIPM uses AVX2 BLASFEO. The hierarchical result is a convergence failure, not a speed difference.
+
+**Hierarchical vs weighted (measured)**
+- **Hierarchy** meets the level-1 CoM to the limits of the hardware. In single support it drives the arms to their torque limits and costs more solver time (P99 1.3 ms).
+- **Weighted** trades millimetres of CoM accuracy for lower effort and latency (P99 ≤ 170 µs). The operational baseline is weighted, or hierarchical where strict priority is required. Both pass the double-support and single-leg demos.
+
+**Latency.**
+- Medians are 0.1–0.2 ms against the 2 ms period.
+- Hierarchical maxima reach 2.36 ms in single-leg, which exceeds the period. With zero command delay this is not yet a real-time result: lockstep simulation does not feed latency back.
+- The Jetson is unmeasured.
