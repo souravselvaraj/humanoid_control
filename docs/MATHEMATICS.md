@@ -379,3 +379,10 @@ Every block is checked against central finite differences on the manifold.
 - Stage cost: Σ_k ‖W_x (x_k ⊖ x_ref)‖² + ‖W_u (u_k − u_ref)‖², where W = diag(1/σ) with physical tolerances σ.
 - Terminal cost: 10× the state term.
 - u_ref is the gravity-compensating split: f_i = (0, 0, m g/2) and τ_i = −(p_i − c) × f_i, so the total moment about the CoM vanishes.
+- **Swing-foot pose tracking** (stages k < N with foot i in swing; PLAN §4, soft by design):
+  - ½‖r_p‖²/σ_sp² + ½‖r_o‖²/σ_so², where r_p = p_i − (p_A + z_ref e_z) in world axes and r_o = log₃(R_Aᵀ R_i) in sole axes;
+  - σ_sp = 5 mm, σ_so = 0.02 rad;
+  - Gauss–Newton terms: ∂r_p/∂δq = J_LWA,lin and ∂r_o/∂δq = Jlog₃(R_Aᵀ R_i) J_LOCAL,ang, the same blocks as the stance error e;
+  - the gradient is checked by central finite differences on a swing stage.
+
+  Without it, nothing holds the swing sole except its vertical velocity row. In the step-in-place trace it wandered 126 mm laterally and rolled 0.30 rad. It landed 43 mm and 125 mrad off the anchor, and the stabilized stance rows then dragged the loaded foot back at K_c e ≈ 0.43 m/s (DECISIONS D-020, amendment).

@@ -247,6 +247,8 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
     e.ubx = robot_.limits().q_max;
   }
 
+  Vector3d e_pos[2], e_rot[2];  // sole pose errors w.r.t. the anchor (sole frame), stages k < N
+  Vector3d r_swing[2];          // swing-foot position error in world axes, stages k < N
   if (!terminal) {
     // ---- velocity: A_b v_b = m hbar - A_j v_j (LU; no inverse) ---------------------------------------
     const auto vj = u.tail(kNj);
@@ -293,7 +295,6 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL_WORLD_ALIGNED, w.Jw[i]);
     }
     const auto& sw = swing_ref_[ks];
-    Vector3d e_pos[2], e_rot[2];
     for (int i = 0; i < 2; ++i) {
       const pinocchio::SE3& A = anchor_[i];
       // Cone (rows in the anchor's axes; world wrench rotated by R_A^T), scaled by 1/(m g).
@@ -320,6 +321,14 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       e.g(kRowSwing + i) = w.Jw[i].row(2).dot(w.v) - (sw[2 * i + 1] + s_.kz * (sw[2 * i] - p[i].z()));
       e.lg(kRowSwing + i) = e.ug(kRowSwing + i) = 0.0;
       e.mask_lg(kRowSwing + i) = e.mask_ug(kRowSwing + i) = st[i] ? 0.0 : 1.0;
+      // Swing-foot pose tracking (cost, PLAN.md section 4): position to the anchor raised by z_ref (world
+      // axes), orientation to the anchor's (log3, sole frame). Soft by design; the vertical motion is also
+      // constrained by the swing row above.
+      r_swing[i] = p[i] - A.translation();
+      r_swing[i].z() -= sw[2 * i];
+      if (!st[i])
+        e.cost += 0.5 * (r_swing[i].squaredNorm() / (s_.sigma_swing_pos * s_.sigma_swing_pos) +
+                         e_rot[i].squaredNorm() / (s_.sigma_swing_ori * s_.sigma_swing_ori));
     }
 
     if (derivatives) {
@@ -409,6 +418,17 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
     e.gx.tail(kNv).noalias() = w.Jd.transpose() * W2.cwiseProduct(w.dq);
     e.Hxx.bottomRightCorner(kNv, kNv).noalias() = w.Jd.transpose() * W2.asDiagonal() * w.Jd;
     if (!terminal) {
+      // Swing-foot tracking: d p / d dq = J_LWA,lin; d log3(R_A^T R) / d dq = Jlog3 J_LOCAL,ang (= de_dq rows 3-5).
+      const double wp = 1.0 / (s_.sigma_swing_pos * s_.sigma_swing_pos), wo = 1.0 / (s_.sigma_swing_ori * s_.sigma_swing_ori);
+      for (int i = 0; i < 2; ++i) {
+        if (stance_[ks][static_cast<std::size_t>(i)]) continue;
+        const auto Jp = w.Jw[i].topRows<3>();
+        const auto Jo = w.de_dq[i].bottomRows<3>();
+        e.gx.tail(kNv).noalias() += wp * Jp.transpose() * r_swing[i];
+        e.gx.tail(kNv).noalias() += wo * Jo.transpose() * e_rot[i];
+        e.Hxx.bottomRightCorner(kNv, kNv).noalias() += wp * Jp.transpose() * Jp;
+        e.Hxx.bottomRightCorner(kNv, kNv).noalias() += wo * Jo.transpose() * Jo;
+      }
       e.gu = wu_.array().square().matrix().cwiseProduct(u - u_ref);
       e.Huu.setZero();
       e.Huu.diagonal() = wu_.array().square().matrix();

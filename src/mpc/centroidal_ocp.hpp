@@ -6,6 +6,8 @@
 //   general [cone_L 16 | cone_R 16 | stance_L 6 | stance_R 6 | swing_L 1 | swing_R 1]
 //   input boxes [w_L 6 | w_R 6 (swing: = 0) | v_j 23 (URDF velocity limits)]
 //   state boxes (k >= 1) [q_j 23 (URDF position limits; HARD here, D-019 deviation 1)]
+// Cost (Gauss-Newton): state and input references; on swing stages k < N also the swing-sole pose
+// (position to the anchor raised by z_ref, orientation to the anchor's).
 // Every stage owns its pinocchio::Data and scratch, so evaluate() of different stages may run in
 // parallel. Derivatives are analytic (Pinocchio) and checked by finite differences in the tests.
 #pragma once
@@ -32,6 +34,8 @@ struct CentroidalSettings {
   // Cost tolerances sigma (weight 1/sigma^2), physical units.
   double sigma_hlin = 0.05, sigma_hang = 0.05, sigma_pos = 0.01, sigma_ori = 0.05, sigma_joint = 0.2;
   double sigma_force = 50.0, sigma_torque = 5.0, sigma_jvel = 1.0;
+  // Swing-foot pose tracking (stages k < N with the foot in swing): position [m], orientation [rad].
+  double sigma_swing_pos = 0.005, sigma_swing_ori = 0.02;
   double terminal_factor = 10.0;
 };
 
