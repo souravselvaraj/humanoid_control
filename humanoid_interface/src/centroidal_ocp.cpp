@@ -506,4 +506,54 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
   }
 }
 
+CentroidalOcp::StageDiagnostics CentroidalOcp::stageDiagnostics(int k, const Eigen::VectorXd& x, const Eigen::VectorXd& u) const {
+  StageDiagnostics d;
+  const auto ks = static_cast<std::size_t>(k);
+  const bool terminal = k == s_.N;
+  ocp::StageEvaluation e;
+  e.allocate(structure(k), kNxq, kNx);
+  const Eigen::VectorXd uu = terminal ? Eigen::VectorXd::Zero(kNu) : u;
+  evaluate(k, x, uu, false, e);
+  const double tf = terminal ? s_.terminal_factor : 1.0;
+  const Eigen::VectorXd& xr = x_ref_[ks];
+  Eigen::VectorXd dq(robot_.model().nv);
+  pinocchio::difference(robot_.model(), xr.tail(kNq), x.tail(kNq), dq);
+  auto sq = [](double v) { return v * v; };
+  for (int i = 0; i < 3; ++i) {
+    d.cost[0] += 0.5 * tf * sq(wx_(i) * (x(i) - xr(i)));
+    d.cost[1] += 0.5 * tf * sq(wx_(3 + i) * (x(3 + i) - xr(3 + i)));
+    d.cost[2] += 0.5 * tf * sq(wx_(6 + i) * dq(i));
+    d.cost[3] += 0.5 * tf * sq(wx_(9 + i) * dq(3 + i));
+  }
+  for (int i = 6; i < kNv; ++i) d.cost[4] += 0.5 * tf * sq(wx_(6 + i) * dq(i));
+  if (!terminal) {
+    const Eigen::VectorXd& ur = u_ref_[ks];
+    for (int f = 0; f < 2; ++f)
+      for (int i = 0; i < 3; ++i) {
+        d.cost[5] += 0.5 * sq(wu_(6 * f + i) * (uu(6 * f + i) - ur(6 * f + i)));
+        d.cost[6] += 0.5 * sq(wu_(6 * f + 3 + i) * (uu(6 * f + 3 + i) - ur(6 * f + 3 + i)));
+      }
+    for (int i = 12; i < kNu; ++i) d.cost[7] += 0.5 * sq(wu_(i) * (uu(i) - ur(i)));
+  }
+  double sum = 0.0;
+  for (int g = 0; g < 8; ++g) sum += d.cost[static_cast<std::size_t>(g)];
+  d.cost[8] = std::max(0.0, e.cost - sum);  // swing-foot pose (the only remaining term)
+  if (!terminal) {
+    for (int r = kRowCone; r < kRowCone + 32; ++r)
+      if (e.mask_ug(r) > 0.0 && e.g(r) > e.ug(r) - 1e-5) ++d.cone_active;
+    for (int i = 0; i < kNj; ++i) {
+      const int r = 12 + i;
+      if (uu(r) < e.lbu(r) + 1e-4 || uu(r) > e.ubu(r) - 1e-4) ++d.joint_velocity_active;
+    }
+    for (int f = 0; f < 2; ++f) {
+      const int r = 6 * f + 2;
+      if (stance_[ks][static_cast<std::size_t>(f)] && std::isfinite(e.ubu(r)) && uu(r) > e.ubu(r) - 1e-3) ++d.normal_force_cap_active;
+    }
+  }
+  if (k > 0)
+    for (Eigen::Index i = 0; i < e.xb.size(); ++i)
+      if (e.xb(i) < e.lbx(i) + 1e-4 || e.xb(i) > e.ubx(i) - 1e-4) ++d.joint_position_active;
+  return d;
+}
+
 }  // namespace hc::mpc

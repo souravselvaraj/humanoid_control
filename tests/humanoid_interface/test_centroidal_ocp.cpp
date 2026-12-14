@@ -207,3 +207,47 @@ TEST(CentroidalOcp, SqpConvergesAfterAPushAndIsVerified) {
   EXPECT_LT(std::abs(xs.back()(0)), 0.2);  // the push is being absorbed
 }
 
+
+// Diagnostics (D-047): the cost groups of stageDiagnostics add up to the stage cost evaluate() reports, each group
+// responds to its own perturbation, and an input pushed onto a bound is counted as active.
+TEST(CentroidalOcp, StageDiagnosticsDecomposeTheStageCost) {
+  auto pp = standingProblem(3);
+  mpc::CentroidalOcp& p = *pp;
+  // A swing stage (stage 1 left foot) with a swing target, so the swing group is exercised too.
+  p.setStance(1, false, true);
+  p.setSwingReference(1, Side::Left, 0.05, 0.0);
+  const VectorXd x0 = mpc::CentroidalOcp::stateFromConfiguration(robot().standingConfiguration());
+  std::mt19937 rng(3);
+  std::normal_distribution<double> n(0.0, 1.0);
+  VectorXd dx(35);
+  for (int i = 0; i < 35; ++i) dx(i) = 0.02 * n(rng);
+  VectorXd x(36);
+  p.integrate(1, x0, dx, x);
+  VectorXd u = p.gravityCompensation(x);
+  for (int i = 0; i < 35; ++i) u(i) += (i < 12 ? 5.0 : 0.1) * n(rng);
+  u.segment<6>(0).setZero();  // swing foot: no wrench
+  for (int k = 0; k <= 3; ++k) {
+    ocp::StageEvaluation e;
+    e.allocate(p.structure(k), 36, 35);
+    p.evaluate(k, x, u, false, e);
+    const auto d = p.stageDiagnostics(k, x, u);
+    double sum = 0.0;
+    for (double c : d.cost) {
+      EXPECT_GE(c, 0.0);
+      sum += c;
+    }
+    EXPECT_NEAR(sum, e.cost, 1e-9 * (1.0 + e.cost)) << "stage " << k;
+    if (k == 1) {
+      EXPECT_GT(d.cost[8], 0.0);  // swing pose
+    }
+    if (k < 3) {
+      EXPECT_GT(d.cost[5], 0.0);  // forces off their reference
+      EXPECT_GT(d.cost[7], 0.0);  // joint velocities
+    }
+  }
+  // A joint velocity at its URDF bound is an active constraint.
+  VectorXd ub = u;
+  ub(12) = robot().limits().v_max(0);
+  EXPECT_GE(p.stageDiagnostics(2, x, ub).joint_velocity_active, 1);
+  EXPECT_EQ(p.stageDiagnostics(2, x, u).joint_velocity_active, 0);
+}

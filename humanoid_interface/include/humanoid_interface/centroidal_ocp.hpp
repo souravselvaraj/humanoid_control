@@ -112,6 +112,18 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   };
   SoleState soleState(const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;
 
+  // Diagnostics (allocates; NOT for real-time use; D-047): stage k's cost by group and its active constraints at
+  // (x, u) (u ignored at k = N). Groups of 1/2 |W (.)|^2, terminal factor included: hbar lin, hbar ang, base
+  // position, base orientation, joints, contact forces, sole torques, joint velocities, swing-foot pose.
+  struct StageDiagnostics {
+    std::array<double, 9> cost{};
+    int cone_active = 0;               // stance wrench-cone rows within 1e-5 m g of their bound
+    int joint_position_active = 0;     // joint position bounds within 1e-4 rad (k >= 1)
+    int joint_velocity_active = 0;     // joint velocity bounds within 1e-4 rad/s
+    int normal_force_cap_active = 0;   // lift-off normal-force caps within 1e-3 N
+  };
+  StageDiagnostics stageDiagnostics(int k, const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;
+
   const CentroidalSettings& settings() const { return s_; }
   const model::RobotModel& robot() const { return robot_; }
   const contact::WrenchConeMatrix& cone() const { return cone_; }

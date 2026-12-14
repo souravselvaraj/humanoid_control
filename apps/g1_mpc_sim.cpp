@@ -15,6 +15,10 @@
 #include "safety_app.hpp"
 #include "sim_config.hpp"
 
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+
 #include <Eigen/Geometry>
 
 #include <algorithm>
@@ -42,6 +46,47 @@ struct Stats {
   }
   double max() { return v.empty() ? std::nan("") : *std::max_element(v.begin(), v.end()); }
 };
+
+// Diagnostics (D-047): ground-truth substitution per channel. Bits of a channel mask:
+enum Channel : unsigned { kOri = 1u, kOmega = 2u, kVel = 4u, kPos = 8u, kJoints = 16u };
+unsigned parseChannels(const std::string& list) {
+  unsigned m = 0;
+  std::size_t a = 0;
+  while (a <= list.size()) {
+    const std::size_t b = std::min(list.find(',', a), list.size());
+    const std::string c = list.substr(a, b - a);
+    if (c == "ori") m |= kOri;
+    else if (c == "omega") m |= kOmega;
+    else if (c == "vel") m |= kVel;
+    else if (c == "pos") m |= kPos;
+    else if (c == "joints") m |= kJoints;
+    else if (c == "all") m |= kOri | kOmega | kVel | kPos | kJoints;
+    else if (c == "none" || c.empty()) {}
+    else throw std::runtime_error("unknown channel " + c + " (ori, omega, vel, pos, joints, all, none)");
+    a = b + 1;
+  }
+  return m;
+}
+// out = the estimate with the channels in `mask` taken from the truth (Pinocchio conventions: q base (p, quat xyzw),
+// v LOCAL [lin; ang]). Linear velocity is substituted in world axes and expressed in out's own orientation; the
+// estimate keeps its time stamp and validity.
+void mixState(const common::RobotState& est, const Eigen::VectorXd& gq, const Eigen::VectorXd& gv, unsigned mask, common::RobotState& out) {
+  out = est;
+  auto rot = [](const Eigen::VectorXd& q) { return Eigen::Quaterniond(q(6), q(3), q(4), q(5)).normalized().toRotationMatrix(); };
+  const Eigen::Vector3d v_world = (mask & kVel) ? Eigen::Vector3d(rot(gq) * gv.head<3>()) : Eigen::Vector3d(rot(est.q) * est.v.head<3>());
+  if (mask & kOri) out.q.segment<4>(3) = gq.segment<4>(3);
+  if (mask & kPos) out.q.head<3>() = gq.head<3>();
+  if (mask & kOmega) out.v.segment<3>(3) = gv.segment<3>(3);
+  if (mask & kJoints) {
+    out.q.tail(gq.size() - 7) = gq.tail(gq.size() - 7);
+    out.v.tail(gv.size() - 6) = gv.tail(gv.size() - 6);
+  }
+  out.v.head<3>() = rot(out.q).transpose() * v_world;
+}
+Eigen::Vector3d rpy(const Eigen::Matrix3d& R) {  // ZYX: R = Rz(yaw) Ry(pitch) Rx(roll)
+  return Eigen::Vector3d(std::atan2(R(2, 1), R(2, 2)), std::asin(std::clamp(-R(2, 0), -1.0, 1.0)), std::atan2(R(1, 0), R(0, 0)));
+}
+Eigen::Matrix3d baseRotation(const Eigen::VectorXd& q) { return Eigen::Quaterniond(q(6), q(3), q(4), q(5)).normalized().toRotationMatrix(); }
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -61,6 +106,11 @@ int main(int argc, char** argv) {
   std::string plan_fault;       // --inject-plan-fault: non_finite | initial_state | defect | late_friction | solver
   double plan_fault_t = -1.0, plan_fault_dur = 0.0;
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
+  // Diagnostics (D-047): synchronized logs, ground-truth substitution per channel and consumer, absolute base reference.
+  std::string diag_csv_path, horizon_csv_path, mix_all, mix_mpc, mix_wbc, mix_contact;
+  bool abs_base_ref = false;
+  std::string oracle_gyro = "none", oracle_ori = "none";
+  double drift_pos[2] = {0.0, 0.0};  // synthetic horizontal base-position ramp [m/s] on the ground-truth state (diagnostics)  // kf | ctl | both: the true bias removed for that consumer
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -104,6 +154,19 @@ int main(int argc, char** argv) {
       plan_fault_dur = std::stod(next());
     }
     else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
+    else if (a == "--diag-csv") diag_csv_path = next();        // 500 Hz: true vs estimated base state, WBC references and feedback
+    else if (a == "--horizon-csv") horizon_csv_path = next();  // per MPC solve: whole-horizon orientation, momentum, wrenches, cost, active rows
+    else if (a == "--mix") mix_all = next();                   // CHANNELS (ori,omega,vel,pos,joints,all): truth for every consumer (KF)
+    else if (a == "--mix-mpc") mix_mpc = next();               // ... for the MPC's measured state only
+    else if (a == "--mix-wbc") mix_wbc = next();               // ... for the WBC (and the supervisor) only
+    else if (a == "--mix-contact") mix_contact = next();       // ... for touchdown / contact-loss detection only
+    else if (a == "--abs-base-ref") abs_base_ref = true;
+    else if (a == "--oracle-gyro") oracle_gyro = next();    // kf | ctl | both | none: the simulator's true gyro bias removed (diagnostics)
+    else if (a == "--oracle-ori") oracle_ori = next();
+    else if (a == "--drift-pos") {  // VX VY: ground-truth state with base position + (VX, VY) t for every consumer (no KF)
+      drift_pos[0] = std::stod(next());
+      drift_pos[1] = std::stod(next());
+    }      // ... the true IMU orientation bias removed       // WBC pelvis orientation reference absolute (planner heading, initial tilt)
     else if (a == "--print-footholds") print_footholds = true;
     else if (a == "--realtime") realtime = true;
     else if (a == "--duration") duration = std::stod(next());
@@ -157,6 +220,7 @@ int main(int argc, char** argv) {
   ctl.use_policy_references = ccfg.getBool("mpc.use_policy_references", true);
   ctl.use_policy_feedforward = ccfg.getBool("mpc.use_policy_feedforward", true);
   if (realtime) ctl.setScheduler(controllers::MpcScheduler::Realtime);
+  ctl.diag_absolute_base_reference = abs_base_ref;
   if (gait == "stand") ctl.setGait(planning::GaitMode::Stand);
   else if (gait == "step") ctl.setGait(planning::GaitMode::StepInPlace);
   else if (gait == "walk") ctl.setGait(planning::GaitMode::Walk, vx, vy, wz);
@@ -174,7 +238,22 @@ int main(int argc, char** argv) {
   safety::SafetySupervisor supervisor(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max,
                                       safetySettings(ccfg));
   EstimationErrors est_err;
-  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, estimator == "kf" ? &kf : nullptr, use_safety ? &supervisor : nullptr,
+  // Ground-truth substitution (diagnostics, D-047): the app runs the KF itself and hands the loop the mixed states.
+  const unsigned m_all = parseChannels(mix_all), m_mpc = m_all | parseChannels(mix_mpc), m_wbc = m_all | parseChannels(mix_wbc),
+                 m_contact = m_all | parseChannels(mix_contact);
+  for (const auto* o : {&oracle_gyro, &oracle_ori})
+    if (*o != "none" && *o != "kf" && *o != "ctl" && *o != "both") throw std::runtime_error("--oracle-* expects kf, ctl, both or none");
+  const bool app_kf = estimator == "kf" && ((m_mpc | m_wbc | m_contact) != 0 || oracle_gyro != "none" || oracle_ori != "none");
+  // Oracle bias handling (diagnostics, D-047): "kf" removes the true bias from the KF's input only (the controller still
+  // sees it: added back to the estimate); "ctl" removes it from the controller's state only; "both" from both.
+  const bool og_kf = oracle_gyro == "kf" || oracle_gyro == "both", og_ctl_add = oracle_gyro == "kf", og_ctl_sub = oracle_gyro == "ctl";
+  const bool oo_kf = oracle_ori == "kf" || oracle_ori == "both", oo_ctl_add = oracle_ori == "kf", oo_ctl_sub = oracle_ori == "ctl";
+  common::RobotObservation obs_kf = simulator.observe();
+  common::RobotState kf_view;
+  if (app_kf && realtime) throw std::runtime_error("--mix* is a lockstep diagnostic");
+  if (!horizon_csv_path.empty() && realtime) throw std::runtime_error("--horizon-csv is a lockstep diagnostic");
+  common::RobotState st_mpc, st_contact;
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, estimator == "kf" && !app_kf ? &kf : nullptr, use_safety ? &supervisor : nullptr,
                                                               robot.model().nq, robot.model().nv, robot.kNj);
   {
     const auto g0 = simulator.groundTruth();
@@ -209,6 +288,25 @@ int main(int argc, char** argv) {
                       "sole_r_z,mpc_ticked,mpc_published,mpc_reason,mpc_us,wbc_us,tau_ratio,other_contacts,steps,cop_margin_mm,friction_use,mpc_copx_l,mpc_copy_l,mpc_copx_r,mpc_copy_r,"
                       "gate_us,init_err,def_hlin,def_hang,def_pos,def_ori,def_joint,def_stage,stance_res_plan,stance_res0_lin,stance_res0_ang,cone_viol,"
                       "st_hang,st_pos,st_ori,stage_profile_hang,stage_profile_pos,stage_profile_ori\n");
+
+  // Diagnostic logs (D-047). Frames: roll/pitch/yaw ZYX of the pelvis in the world; omega LOCAL (pelvis axes);
+  // velocities, positions, momenta and wrenches in world axes. "est" = the state the WBC used this tick.
+  std::FILE* diag = diag_csv_path.empty() ? nullptr : std::fopen(diag_csv_path.c_str(), "w");
+  std::FILE* hcsv = horizon_csv_path.empty() ? nullptr : std::fopen(horizon_csv_path.c_str(), "w");
+  pinocchio::Data diag_data(robot.model());
+  if (diag)
+    std::fprintf(diag, "t,true_roll,true_pitch,true_yaw,est_roll,est_pitch,est_yaw,true_wx,true_wy,true_wz,est_wx,est_wy,est_wz,"
+                       "true_vx,true_vy,true_vz,est_vx,est_vy,est_vz,true_px,true_py,true_pz,est_px,est_py,est_pz,"
+                       "true_Lx,true_Ly,true_Lz,est_Lx,est_Ly,est_Lz,mpc0_Lx,mpc0_Ly,mpc0_Lz,ref_roll,ref_pitch,ref_yaw,"
+                       "ref_wx,ref_wy,ref_wz,err_x,err_y,err_z,am_href_x,am_href_y,am_href_z,am_hdref_x,am_hdref_y,am_hdref_z,"
+                       "conf_l,conf_r,contact_l,contact_r,pol_stance_l,pol_stance_r,pol_fz_l,pol_fz_r,pol_tx_l,pol_ty_l,pol_tx_r,pol_ty_r,"
+                       "wbc_fz_l,wbc_fz_r,gt_fz_l,gt_fz_r,true_cx,true_cy,true_cz,est_cx,est_cy,est_cz,policy_ok,stale,recovering,"
+                       "safety_mode,nis_l,nis_r,steps,sole_lx,sole_ly,sole_lz,sole_rx,sole_ry,sole_rz,anchor_lx,anchor_ly,anchor_lz,anchor_rx,anchor_ry,"
+                       "anchor_rz,foothold_lx,foothold_ly,foothold_lz,foothold_rx,foothold_ry,foothold_rz,true_sole_lx,true_sole_ly,true_sole_rx,true_sole_ry\n");
+  if (hcsv)
+    std::fprintf(hcsv, "t,published,reason,x0_pitch,x0_Ly,pitch,roll,Ly,Lx,fz_l,fz_r,ty_l,ty_r,cost_hlin,cost_hang,cost_pos,cost_ori,"
+                       "cost_joint,cost_force,cost_torque,cost_jvel,cost_swing,active_cone,active_qpos,active_qvel,active_fzcap,"
+                       "active_cone_stage0\n");
 
   const double dt = 0.002;
   std::mt19937_64 fault_rng(static_cast<std::uint64_t>(cfg.getDouble("simulation.seed")) * 7919u + 3u);
@@ -280,11 +378,113 @@ int main(int argc, char** argv) {
     st.q = gt.q;  // ground truth (used only without the estimator), with its own time
     st.v = gt.v;
     st.t_ns = static_cast<int64_t>(std::llround(gt.t * 1e9));
+    if (estimator == "none" && (drift_pos[0] != 0.0 || drift_pos[1] != 0.0)) {  // a drifting position estimate (D-047)
+      st.q(0) += drift_pos[0] * gt.t;
+      st.q(1) += drift_pos[1] * gt.t;
+    }
+    if (app_kf) {  // diagnostics: the loop's own order (observation check, then the KF), then the substitution
+      obs_kf = obs;
+      const Eigen::Vector3d& bg = simulator.biasGyro();
+      const Eigen::Vector3d& bo = simulator.biasOrientation();
+      const Eigen::Quaterniond Qb(Eigen::AngleAxisd(bo.norm(), bo.norm() > 0 ? Eigen::Vector3d(bo.normalized()) : Eigen::Vector3d::UnitX()));
+      auto rotateImu = [](Eigen::Vector4d& wxyz, const Eigen::Quaterniond& r) {
+        const Eigen::Quaterniond q = Eigen::Quaterniond(wxyz(0), wxyz(1), wxyz(2), wxyz(3)) * r;
+        wxyz << q.w(), q.x(), q.y(), q.z();
+      };
+      if (og_kf) obs_kf.imu.gyro -= bg;
+      if (oo_kf) rotateImu(obs_kf.imu.quat_wxyz, Qb.inverse());
+      if (!use_safety || supervisor.checkObservation(gt.t, obs_kf) == 0) kf.update(obs_kf, ctl.contactConfidence());
+      kf_view = kf.state();  // the G1 pelvis IMU frame is the base frame (no mounting rotation)
+      if (og_ctl_add) kf_view.v.segment<3>(3) += bg;
+      if (og_ctl_sub) kf_view.v.segment<3>(3) -= bg;
+      if (oo_ctl_add || oo_ctl_sub) {
+        Eigen::Quaterniond qb(kf_view.q(6), kf_view.q(3), kf_view.q(4), kf_view.q(5));
+        qb = qb * (oo_ctl_add ? Qb : Qb.inverse());
+        kf_view.q.segment<4>(3) << qb.x(), qb.y(), qb.z(), qb.w();
+      }
+      mixState(kf_view, gt.q, gt.v, m_wbc, st);
+      mixState(kf_view, gt.q, gt.v, m_mpc, st_mpc);
+      mixState(kf_view, gt.q, gt.v, m_contact, st_contact);
+      ctl.diag_mpc_state = &st_mpc;
+      ctl.diag_contact_state = &st_contact;
+    }
     // The operational tick (review finding 3): observation check -> estimator -> state check -> controller ->
     // supervisor. The estimate keeps its own time stamp (never the simulator's clock).
     const auto& out = loop.tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
-    if (estimator == "kf") est_err.add(loop.state(), gt);
+    if (estimator == "kf") est_err.add(app_kf ? kf.state() : loop.state(), gt);
     const auto& s = ctl.status();
+    if (diag) {
+      const common::RobotState& used = loop.state();
+      const Eigen::Matrix3d Rt = baseRotation(gt.q), Re = baseRotation(used.q);
+      const Eigen::Vector3d at = rpy(Rt), ae = rpy(Re), ar = rpy(s.base_R_ref);
+      const Eigen::Vector3d vt = Rt * gt.v.head<3>(), ve = Re * used.v.head<3>();
+      const Eigen::Vector3d ct = pinocchio::centerOfMass(robot.model(), diag_data, gt.q);
+      pinocchio::computeCentroidalMomentum(robot.model(), diag_data, gt.q, gt.v);
+      const Eigen::Vector3d Lt = diag_data.hg.angular();
+      const Eigen::Vector3d ce = pinocchio::centerOfMass(robot.model(), diag_data, used.q);
+      pinocchio::computeCentroidalMomentum(robot.model(), diag_data, used.q, used.v);
+      const Eigen::Vector3d Le = diag_data.hg.angular();
+      const Eigen::Vector3d Lm = realtime ? Eigen::Vector3d::Constant(std::nan("")) : Eigen::Vector3d(robot.mass() * ctl.mpc().lastMeasuredState().segment<3>(3));
+      const auto& w0 = s.sample.wrench[0];
+      const auto& w1 = s.sample.wrench[1];
+      std::fprintf(diag, "%.3f", t);
+      auto p3 = [&](const Eigen::Vector3d& v) { std::fprintf(diag, ",%.6g,%.6g,%.6g", v(0), v(1), v(2)); };
+      p3(at); p3(ae); p3(gt.v.segment<3>(3)); p3(used.v.segment<3>(3)); p3(vt); p3(ve); p3(gt.q.head<3>()); p3(used.q.head<3>());
+      p3(Lt); p3(Le); p3(Lm); p3(ar); p3(s.base_w_ref); p3(s.base_error); p3(s.am_h_ref); p3(s.am_hdot_ref);
+      std::fprintf(diag, ",%.3f,%.3f,%d,%d,%d,%d,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.2f", ctl.contactConfidence()[0],
+                   ctl.contactConfidence()[1], s.contact[0], s.contact[1], s.sample.stance[0], s.sample.stance[1], w0(2), w1(2), w0(3), w0(4),
+                   w1(3), w1(4), out.ok ? out.wrench[0](2) : 0.0, out.ok ? out.wrench[1](2) : 0.0, gt.foot_wrench[0](2), gt.foot_wrench[1](2));
+      p3(ct); p3(ce);
+      std::fprintf(diag, ",%d,%d,%d,%d,%.3g,%.3g,%d", s.policy_ok, s.stale, s.recovering, static_cast<int>(supervisor.status().mode),
+                   kf.status().nis[0], kf.status().nis[1], s.steps);
+      // Estimated soles (the state the WBC used; last touchdown detection), WBC contact anchors, planner footholds, true soles.
+      p3(s.sole[0]); p3(s.sole[1]);
+      p3(ctl.wbc().contactAnchor(0).translation()); p3(ctl.wbc().contactAnchor(1).translation());
+      p3(ctl.planner().foothold(0).translation()); p3(ctl.planner().foothold(1).translation());
+      pinocchio::framesForwardKinematics(robot.model(), diag_data, gt.q);
+      for (int i = 0; i < 2; ++i) {
+        const Eigen::Vector3d ts = diag_data.oMf[robot.soleFrame(static_cast<model::Side>(i))].translation();
+        std::fprintf(diag, ",%.6g,%.6g", ts(0), ts(1));
+      }
+      std::fprintf(diag, "\n");
+    }
+    if (hcsv && s.mpc_ticked) {
+      const auto& xs = ctl.mpc().plannedStates();
+      const auto& us = ctl.mpc().plannedInputs();
+      const auto& ocp = ctl.mpc().ocp();
+      const int N = static_cast<int>(us.size());
+      auto qpitch = [](const Eigen::VectorXd& x) { return rpy(baseRotation(x.tail(30)))(1); };
+      auto qroll = [](const Eigen::VectorXd& x) { return rpy(baseRotation(x.tail(30)))(0); };
+      std::array<double, 9> cost{};
+      int act[4] = {0, 0, 0, 0}, cone0 = 0;
+      std::string prof[8];
+      char b[32];
+      for (int k = 0; k <= N; ++k) {
+        const auto& x = xs[static_cast<std::size_t>(k)];
+        const auto d = ocp.stageDiagnostics(k, x, us[static_cast<std::size_t>(std::min(k, N - 1))]);
+        for (std::size_t g = 0; g < 9; ++g) cost[g] += d.cost[g];
+        act[0] += d.cone_active; act[1] += d.joint_position_active; act[2] += d.joint_velocity_active; act[3] += d.normal_force_cap_active;
+        if (k == 0) cone0 = d.cone_active;
+        const double vals[4] = {qpitch(x), qroll(x), robot.mass() * x(4), robot.mass() * x(3)};
+        for (int j = 0; j < 4; ++j) {
+          std::snprintf(b, sizeof b, k ? ";%.4g" : "%.4g", vals[j]);
+          prof[j] += b;
+        }
+        if (k < N) {
+          const auto& u = us[static_cast<std::size_t>(k)];
+          const double uv[4] = {u(2), u(8), u(4), u(10)};
+          for (int j = 0; j < 4; ++j) {
+            std::snprintf(b, sizeof b, k ? ";%.4g" : "%.4g", uv[j]);
+            prof[4 + j] += b;
+          }
+        }
+      }
+      std::fprintf(hcsv, "%.3f,%d,%s,%.5g,%.5g", t, s.mpc_info.published, s.mpc_info.published ? "-" : s.mpc_info.reason, qpitch(xs[0]),
+                   robot.mass() * xs[0](4));
+      for (int j = 0; j < 8; ++j) std::fprintf(hcsv, ",%s", prof[j].c_str());
+      for (double c : cost) std::fprintf(hcsv, ",%.5g", c);
+      std::fprintf(hcsv, ",%d,%d,%d,%d,%d\n", act[0], act[1], act[2], act[3], cone0);
+    }
     wbc_us.add(out.total_us);
     reg_stats.add(ctl.wbc(), out);
     if (s.mpc_ticked) {
@@ -372,6 +572,8 @@ int main(int argc, char** argv) {
     }
   }
   if (csv) std::fclose(csv);
+  if (diag) std::fclose(diag);
+  if (hcsv) std::fclose(hcsv);
   const auto& s = ctl.status();
   std::printf("mpc: ticks %ld, published %ld, rejected %ld", s.mpc_ticks, s.mpc_published, s.mpc_ticks - s.mpc_published);
   for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);

@@ -45,6 +45,7 @@ struct SimulatorOptions {
   // Noise standard deviations (0 = off). The MJCF's documented sensor noise is gyro 5e-4, accel 1e-2.
   double noise_q = 0.0, noise_dq = 0.0, noise_gyro = 0.0, noise_accel = 0.0, noise_orientation = 0.0;
   uint64_t seed = 1;
+  uint64_t noise_seed = 0;          // measurement-noise stream; 0: seed (re-roll controls, D-047)
   // Deliberate plant/model mismatch (robustness experiments; the controllers keep the URDF model):
   double mass_scale = 1.0;          // every body's mass AND inertia scaled by this (mj_setTotalmass)
   double torso_com_dx = 0.0, torso_com_dy = 0.0;  // torso_link CoM shift [m] (its inertia about its CoM unchanged)
@@ -53,6 +54,10 @@ struct SimulatorOptions {
   // Constant sensor biases, drawn once from the seed (standard deviations): encoders [rad], gyro [rad/s],
   // accelerometer [m/s^2], orientation [rad] (a fixed body-frame rotation of the IMU quaternion).
   double bias_q = 0.0, bias_gyro = 0.0, bias_accel = 0.0, bias_orientation = 0.0;
+  // Fixed bias offsets added to the drawn ones (controlled experiments, D-047): gyro [rad/s], accelerometer [m/s^2],
+  // orientation [rad] (rotation vector of the body-frame rotation), all in the IMU frame.
+  Eigen::Vector3d bias_gyro_offset = Eigen::Vector3d::Zero(), bias_accel_offset = Eigen::Vector3d::Zero(),
+                  bias_orientation_offset = Eigen::Vector3d::Zero();
 };
 
 struct GroundTruth {
@@ -89,6 +94,11 @@ class Simulator {
   const mjData& data() const { return *d_; }
   const StateMap& stateMap() const { return map_; }
   std::string describe() const;                // plant options in effect (for logs)
+  // The sensor biases in effect (drawn + fixed offsets). EVALUATION ONLY: never an estimator's input.
+  const Eigen::Vector3d& biasGyro() const { return bias_gyro_; }
+  const Eigen::Vector3d& biasAccel() const { return bias_accel_; }
+  const Eigen::Vector3d& biasOrientation() const { return bias_ori_; }
+  const Eigen::VectorXd& biasJoints() const { return bias_q_; }
   // The current contacts that are not foot-on-floor, as "bodyA <-> bodyB" (diagnostics; allocates).
   std::vector<std::string> otherContactPairs() const;
 

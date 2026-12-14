@@ -86,6 +86,10 @@ class CentroidalMpc {
     fault_ticks_ = ticks;
   }
   const Eigen::VectorXd& lastMeasuredState() const { return x_; }
+  // The last solve's iterate (stage 0 = the time of that solve), published or not, until the next update() shifts it
+  // (diagnostics).
+  const std::vector<Eigen::VectorXd>& plannedStates() const { return xs_; }
+  const std::vector<Eigen::VectorXd>& plannedInputs() const { return us_; }
 
  private:
   void configure(double t, const planning::GaitPlanner& plan);

@@ -14,7 +14,7 @@ constexpr int kNj = StateMap::kNj;
 
 Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const pinocchio::Model& pm,
                      const Eigen::VectorXd& effort, const SimulatorOptions& options)
-    : m_(loadModel(mjcf, mesh_dir)), d_(mj_makeData(m_.get())), map_(*m_, pm), effort_(effort), opt_(options), rng_(options.seed) {
+    : m_(loadModel(mjcf, mesh_dir)), d_(mj_makeData(m_.get())), map_(*m_, pm), effort_(effort), opt_(options), rng_(options.noise_seed != 0 ? options.noise_seed : options.seed) {
   if (!(opt_.timestep > 0.0) || opt_.command_delay < 0.0 || opt_.observation_delay < 0.0)
     throw std::invalid_argument("Simulator: timestep must be > 0 and delays >= 0");
   if (effort_.size() != kNj) throw std::invalid_argument("Simulator: effort must have one entry per joint");
@@ -70,6 +70,10 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
       bias_accel_(i) = opt_.bias_accel * n(prng);
       bias_ori_(i) = opt_.bias_orientation * n(prng);
     }
+    // Fixed offsets after the draws: the drawn values of a seed do not depend on them.
+    bias_gyro_ += opt_.bias_gyro_offset;
+    bias_accel_ += opt_.bias_accel_offset;
+    bias_ori_ += opt_.bias_orientation_offset;
   }
   if (!(opt_.torque_scale > 0.0)) throw std::invalid_argument("Simulator: torque_scale must be > 0");
   effort_ *= opt_.torque_scale;  // the plant's actuators (the controllers keep the URDF limits)
@@ -98,7 +102,7 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   cmd_head_ = cmd_count_ = 0;
   active_.resize(kNj);  // zero torque, zero gains until the first command arrives
   seq_ = 0;
-  rng_.seed(opt_.seed);  // a reset run reproduces the noise sequence too
+  rng_.seed(opt_.noise_seed != 0 ? opt_.noise_seed : opt_.seed);  // a reset run reproduces the noise sequence too
   obs_next_ = obs_count_ = 0;
   // Fill the observation delay line with the initial state (a controller starting at t = 0 sees it).
   mj_step1(m_.get(), d_.get());
@@ -270,10 +274,11 @@ std::string Simulator::describe() const {
      << (floor >= 0 ? m_->geom_friction[3 * floor] : -1.0) << "; command delay " << opt_.command_delay << " s; observation delay "
      << opt_.observation_delay << " s (" << obs_delay_steps_ << " steps; sensing adds one step); noise q " << opt_.noise_q << " dq "
      << opt_.noise_dq << " gyro " << opt_.noise_gyro << " accel " << opt_.noise_accel << " orientation " << opt_.noise_orientation
-     << "; seed " << opt_.seed << "; total mass " << mj_getTotalmass(m_.get()) << " kg (mass scale " << opt_.mass_scale
+     << "; seed " << opt_.seed << " (noise stream " << (opt_.noise_seed != 0 ? opt_.noise_seed : opt_.seed) << "); total mass " << mj_getTotalmass(m_.get()) << " kg (mass scale " << opt_.mass_scale
      << "), torso CoM shift (" << opt_.torso_com_dx << ", " << opt_.torso_com_dy << ") m, link mass noise " << opt_.link_mass_noise
      << ", torque scale " << opt_.torque_scale << ", biases q " << opt_.bias_q << " gyro " << opt_.bias_gyro << " accel " << opt_.bias_accel
-     << " orientation " << opt_.bias_orientation;
+     << " orientation " << opt_.bias_orientation << "; biases in effect (IMU frame): gyro (" << bias_gyro_.transpose() << ") rad/s, accel ("
+     << bias_accel_.transpose() << ") m/s^2, orientation (" << bias_ori_.transpose() << ") rad, joints max |" << bias_q_.cwiseAbs().maxCoeff() << "| rad";
   return os.str();
 }
 

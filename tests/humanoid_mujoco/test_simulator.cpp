@@ -378,3 +378,39 @@ TEST(Simulator, ImuBiasesAreConstantAndAppliedOnce) {
     EXPECT_LT((biased->groundTruth().q - plain->groundTruth().q).norm(), 1e-12);
   }
 }
+
+// Fixed bias offsets (D-047) add to the drawn biases without changing the draws: with zero standard deviations the
+// biases in effect are exactly the offsets, and the observation differs from the unbiased one by them.
+TEST(Simulator, FixedBiasOffsetsAreAppliedExactly) {
+  sim::SimulatorOptions b;
+  b.seed = 7;
+  b.bias_gyro_offset = Eigen::Vector3d(0.0, 0.005, 0.0);
+  b.bias_accel_offset = Eigen::Vector3d(0.05, 0.0, 0.0);
+  b.bias_orientation_offset = Eigen::Vector3d(0.01, 0.0, 0.0);
+  auto biased = makeSim(b);
+  sim::SimulatorOptions u;
+  u.seed = 7;
+  auto plain = makeSim(u);
+  EXPECT_EQ(biased->biasGyro(), b.bias_gyro_offset);
+  EXPECT_EQ(biased->biasAccel(), b.bias_accel_offset);
+  EXPECT_EQ(biased->biasOrientation(), b.bias_orientation_offset);
+  for (auto* x : {biased.get(), plain.get()}) {
+    x->reset(standing(), Eigen::VectorXd::Zero(29));
+    x->setCommand(pdHold(standing()));
+    x->advance(0.05);
+  }
+  const auto& ob = biased->observe();
+  const auto& op = plain->observe();
+  EXPECT_LT((ob.imu.gyro - op.imu.gyro - b.bias_gyro_offset).norm(), 1e-12);
+  EXPECT_LT((ob.imu.accel - op.imu.accel - b.bias_accel_offset).norm(), 1e-12);
+  const Eigen::Quaterniond qb(ob.imu.quat_wxyz(0), ob.imu.quat_wxyz(1), ob.imu.quat_wxyz(2), ob.imu.quat_wxyz(3));
+  const Eigen::Quaterniond qp(op.imu.quat_wxyz(0), op.imu.quat_wxyz(1), op.imu.quat_wxyz(2), op.imu.quat_wxyz(3));
+  const Eigen::AngleAxisd dr(qp.conjugate() * qb);  // body-frame bias rotation
+  EXPECT_LT((dr.angle() * dr.axis() - b.bias_orientation_offset).norm(), 1e-9);
+  // A drawn bias plus an offset: the draw is unchanged by the offset.
+  sim::SimulatorOptions d = b;
+  d.bias_gyro = 0.01;
+  sim::SimulatorOptions d0 = u;
+  d0.bias_gyro = 0.01;
+  EXPECT_LT((makeSim(d)->biasGyro() - makeSim(d0)->biasGyro() - b.bias_gyro_offset).norm(), 1e-15);
+}

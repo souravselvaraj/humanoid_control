@@ -26,6 +26,7 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   o.noise_accel = c.getDouble("simulation.noise_accel");
   o.noise_orientation = c.getDouble("simulation.noise_orientation");
   o.seed = static_cast<uint64_t>(c.getDouble("simulation.seed"));
+  o.noise_seed = static_cast<uint64_t>(c.getDouble("simulation.noise_seed", 0.0));
   o.mass_scale = c.getDouble("simulation.mass_scale", 1.0);
   o.torso_com_dx = c.getDouble("simulation.torso_com_dx", 0.0);
   o.torso_com_dy = c.getDouble("simulation.torso_com_dy", 0.0);
@@ -35,6 +36,15 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   o.bias_gyro = c.getDouble("simulation.bias_gyro", 0.0);
   o.bias_accel = c.getDouble("simulation.bias_accel", 0.0);
   o.bias_orientation = c.getDouble("simulation.bias_orientation", 0.0);
+  auto vec3 = [&](const char* key) {
+    if (!c.has(key)) return Eigen::Vector3d::Zero().eval();
+    const Eigen::VectorXd v = c.getVector(key);
+    if (v.size() != 3) throw std::runtime_error(std::string(key) + " needs 3 values");
+    return Eigen::Vector3d(v).eval();
+  };
+  o.bias_gyro_offset = vec3("simulation.bias_gyro_offset");
+  o.bias_accel_offset = vec3("simulation.bias_accel_offset");
+  o.bias_orientation_offset = vec3("simulation.bias_orientation_offset");
   return o;
 }
 

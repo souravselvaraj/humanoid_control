@@ -92,6 +92,11 @@ struct MpcWbcStatus {
   // Tracking
   Eigen::Vector3d com_ref = Eigen::Vector3d::Zero(), com = Eigen::Vector3d::Zero();
   double orientation_error = 0.0;
+  // WBC pelvis-orientation and angular-momentum task references and feedback of this tick (diagnostics, D-047):
+  // R_ref, w_ref (world), the error log3(R_ref R^T) (world axes), h_ref / hdot_ref angular parts [N m s, N m].
+  Eigen::Matrix3d base_R_ref = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d base_w_ref = Eigen::Vector3d::Zero(), base_error = Eigen::Vector3d::Zero();
+  Eigen::Vector3d am_h_ref = Eigen::Vector3d::Zero(), am_hdot_ref = Eigen::Vector3d::Zero();
   std::array<Eigen::Vector3d, 2> swing_ref{{Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()}};
   std::array<Eigen::Vector3d, 2> sole{{Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()}};
 };
@@ -150,6 +155,14 @@ class MpcWbcController {
   const std::array<double, 2>& contactConfidence() const { return confidence_.value; }
 
   bool shadow = false;
+  // Diagnostics (D-047; simulation only, never operational): alternative states for single consumers. When set, the
+  // MPC's measured state (diag_mpc_state) or the kinematic touchdown / contact-loss detection (diag_contact_state)
+  // use that state instead of update()'s, which the WBC keeps. The pointee must stay valid during update().
+  const common::RobotState* diag_mpc_state = nullptr;
+  const common::RobotState* diag_contact_state = nullptr;
+  // Diagnostics (D-047): the WBC's pelvis orientation reference is the absolute one of the recovery references (the
+  // planner's heading, the initial tilt) instead of the policy's orientation (which starts at the measured state).
+  bool diag_absolute_base_reference = false;
   // Diagnostics (D-036): use only part of the policy. references: CoM position/velocity, pelvis orientation and
   // rate, angular momentum, joint posture; feedforward: CoM acceleration, angular momentum rate, wrenches.
   bool use_policy_references = true, use_policy_feedforward = true;

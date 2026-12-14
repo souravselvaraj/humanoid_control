@@ -713,6 +713,12 @@ void MpcWbcController::setPolicyReferences(double t) {
     com_->ddc_ref.setZero();
     am_->hdot_ref.setZero();
   }
+  if (diag_absolute_base_reference) {  // diagnostics (D-047): the recovery references' absolute pelvis orientation
+    const planning::PlanSample ps = planner_.sample(t);
+    const double yaw0 = std::atan2(base_R0_(1, 0), base_R0_(0, 0));
+    base_->R_ref = Eigen::AngleAxisd(ps.yaw - yaw0, Eigen::Vector3d::UnitZ()).toRotationMatrix() * base_R0_;
+    base_->w_ref = Eigen::Vector3d(0.0, 0.0, ps.yaw_rate);
+  }
 }
 
 const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotState& state, common::MotorCommand& cmd) {
@@ -755,6 +761,11 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
   st_.com_ref = com_->c_ref;
   if (state_ok) st_.com = wbc_->state().data->com[0];
   st_.orientation_error = base_->error.norm();
+  st_.base_R_ref = base_->R_ref;
+  st_.base_w_ref = base_->w_ref;
+  st_.base_error = base_->error;
+  st_.am_h_ref = am_->h_ref.tail<3>();
+  st_.am_hdot_ref = am_->hdot_ref.tail<3>();
   return out;
 }
 
@@ -786,7 +797,8 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
       in_->publish();
     } else {
       const int slot = freePendingSlot();
-      st_.mpc_info = mpc_->initialize(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+      const common::RobotState& ms = diag_mpc_state != nullptr ? *diag_mpc_state : state;
+      st_.mpc_info = mpc_->initialize(t, ms.q, ms.v, planner_, pending_[static_cast<std::size_t>(slot)]);
       st_.mpc_ticked = true;
       ++st_.mpc_ticks;
       if (st_.mpc_info.published) {
@@ -800,7 +812,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
   } else if (mpc_started_) {
     std::array<bool, 2> touch{};
     std::array<pinocchio::SE3, 2> soles;
-    detectTouchdown(state, touch, soles);
+    detectTouchdown(diag_contact_state != nullptr ? *diag_contact_state : state, touch, soles);
     applyGaitEvents(planner_.update(t, touch, soles));
     contactLossAndRecontact(t, touch, soles);
     recoveryStep(t, state);
@@ -817,7 +829,8 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
         in_->publish();
       } else {
         const int slot = freePendingSlot();
-        st_.mpc_info = mpc_->update(t, state.q, state.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+        const common::RobotState& ms = diag_mpc_state != nullptr ? *diag_mpc_state : state;
+        st_.mpc_info = mpc_->update(t, ms.q, ms.v, planner_, pending_[static_cast<std::size_t>(slot)]);
         st_.max_shift = std::max(st_.max_shift, st_.mpc_info.shifted);
         st_.mpc_ticked = true;
         ++st_.mpc_ticks;
