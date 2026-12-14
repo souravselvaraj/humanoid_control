@@ -1337,3 +1337,15 @@ Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 
 - Optimized RTI-1 reproduces the original exactly (outcome, end position, rejections, bursts, tilt, WBC failures, supervisor mode) on every seed of every set, as the bitwise equivalence predicts.
 - RTI-2 removes every stop and every rejection burst of the sensor-axis sets and reduces the worst CoM tracking error 13×. On the ten axes all arms walk; the remaining rejections there are the solver axis's injected failures.
 - WBC failures, torque saturation (max |τ|/effort ≤ 0.74) and non-foot contacts (0) do not differ materially between arms.
+- **Adaptive arm** (lockstep, 6 jobs at a time each pinned to one P-core, serial pool; its extra iterations depend on wall-clock time, and in lockstep every certified plan counts as on time, so this shows which iterations the deadline check refused under that load): held-out 95 / 5 / 0 (224 extra iterations taken, 2241 refused; the five stops are RTI-1's), independent 99 / 1 / 0, untouched 100 / 0 / 0 (269 taken, 2405 refused; 2049 rejected plans, 46 bursts), ten axes 200 / 0 / 0. Under this load it behaves like RTI-1; alone with 3 threads it walked the five stopped seeds without a rejected plan (realtime table above). Its outcome is machine-timing dependent.
+
+**Realtime on untouched seeds 301–310** (60 s each, pinned as above, interleaved; binary `opt4_d1e19ca`, allocation-free MPC, lateness bound 10 ms; `bench_results/lat_final/realtime_untouched`):
+| arm | walk / stop / fall | rejected (bursts) | request → publication P50 / P99 / P99.9 / max [ms] | > 20 ms | arrivals on time / late / expired |
+|---|---|---|---|---|---|
+| baseline RTI-1 (`c5ec2b6`) | 10 / 0 / 0 | 237 (5) | 8.44 / 10.71 / 11.93 / 26.17 | 7 | (not classified in that binary) |
+| optimized RTI-2, 3 threads | 10 / 0 / 0 | **0** | 9.71 / **12.93** / 14.33 / 25.83 | 2 (0.01 %) | 29 488 / 2 / 0 |
+| optimized adaptive, 3 threads | 10 / 0 / 0 | **0** | 5.20 / 8.02 / 11.87 / 17.93 | 0 | 29 489 / 0 / 0 |
+
+**Unpinned realtime** (no affinity at all; seeds 133, 184, 195): RTI-2 on 3 threads 0 / 0 / 3 (falls within 3 s; MPC median 176 ms, control tick P99 22 ms, wake-up lateness up to 1.4 s); on 2 threads 0 / 0 / 3; serial 0 / 2 / 1 (MPC 15–22 ms median on E-cores, control tick P99 3.2 ms). See D-053 addendum: pinning is required on this hybrid CPU; realtime with a pool now refuses to start without helper CPUs.
+
+**Sustained lateness** (MPC worker pinned to the 2.5 GHz LP-E core 14, RTI-1 ≈ 29 ms per request, seeds 133 and 184, 60 s): baseline (late policies always activated) stop / stop at x 0.17 / 0.16 m, supervisor nominal; lateness bound 10 ms: fall at 2.8 s / joint-hold fallback (1700 expired); **revised bound (policy validity, 80 ms): stop at 3.23 m / walks 60 s (5.79 m)**, supervisor nominal, 1 expired (the cold start) and ~2000 late policies per run.

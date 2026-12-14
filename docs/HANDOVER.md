@@ -26,7 +26,9 @@ Details live in `docs/PROGRESS.md`, `docs/DECISIONS.md` (D-021 … D-046), `docs
 - **RTI-2 fits the 20 ms period on this laptop.** Realtime with the WBC running, 3 threads, pinned P-cores: request → publication P99 13.2 ms (baseline 17.6 ms), max 15.5 ms, 0 of 14 745 requests over 20 ms; control tick P99 ≤ 0.70 ms.
 - **RTI-2 removes the stops.** Held-out, independent and untouched seed sets: 100/0/0 each, 0 rejected plans; RTI-1 95/5/0, 99/1/0, 100/0/0. Ten axes: 200/200 for every arm.
 - **Adaptive RTI** now counts its deadline from the request, keeps a certified plan if an extra iteration fails, and walks the five stopped seeds without a rejected plan.
-- **Late policies are explicit:** on time, late (activated, ≤ 10 ms), expired (never activated), rejected. This is a behaviour change for overloaded runs (an expired policy is no longer activated); the cold-start policy is typically late or expired in realtime.
+- **Late policies are explicit:** on time, late (activated on receipt while the policy can still be sampled, ≤ 80 ms late by default), expired (never activated), rejected. A first 10 ms bound was measured to turn a slow worker's safe stop into a fallback or a fall and was revised (D-053 addendum).
+- **Pinning is required for realtime RTI-2 on this laptop** (unpinned it falls); realtime with a pool refuses to start without helper CPUs. **RTI-1 stays the shipped default;** RTI-2 is a pinned profile:
+  `g1_mpc_sim ... --realtime --cpu-rt 3 --cpu-mpc 4 --set mpc.iterations=2 --set mpc.threads=3 --set mpc.thread_cpus=5,2` (P-cores 0–5 on the Core Ultra 7 255H).
 - **Hierarchical WBC jitter** (item 10): investigated, options added (off), no fix; not taken under the MPC (D-054).
 - **EKF observability** computed (D-055). **Faster walking** (D-056): 0.4 m/s on ground truth with RTI-2; on the EKF it falls, located in the WBC's use of the estimated orientation; open.
 - **Not done:** HPIPM warm starting or state reuse (HPIPM is now about 70 % of an RTI-2 request); the Jetson; any hardware step.
@@ -133,7 +135,7 @@ build/release/apps/g1_mpc_sim --gait walk --vx 0.1 --duration 20 --estimator ekf
   - forward pushes trigger only when the CoM is already at the toes;
   - the MPC rarely gives a valid plan for the imposed schedule change.
 - **The MPC without stepping is 1–7 % below WBC-only** in standing push thresholds (D-037).
-- **M9 speed:** about 0.14 m/s maximum with the current stride limit and timing. 0.4 m/s was not attempted.
+- **M9 speed:** about 0.14 m/s maximum with the shipped stride limit and timing. With faster gait timings (D-056) RTI-2 walks 0.4 m/s on ground truth (RTI-1 stops), but on the EKF 0.2 / 0.3 / 0.4 m/s give 7 / 0 / 0 walks of 10 (sensor axis) and 0.4 m/s falls even with clean sensors; the WBC's use of the estimated orientation is where it fails (ablation). Open.
 - **Hierarchical WBC:**
   - stepping: 0.22 rad pelvis excursions and 1846 near-limit ticks;
   - falls after a 10 N·s backward push.
@@ -142,10 +144,11 @@ build/release/apps/g1_mpc_sim --gait walk --vx 0.1 --duration 20 --estimator ekf
 - **Late-touchdown timeout:** now exercised (a 400 ms detection delay; D-043).
 - **Never exercised closed loop:** the contact-consistency demotion retry (MATHEMATICS §11); per-level QP timing; the one-tick plant test.
 - **Hierarchical-WBC refinement** (exact lexicographic optimum, D-039): available but off. It raises torque jitter 8–30 %, and refined to convergence the hierarchical stepping demo fell.
+- **Hierarchical-WBC torque jitter (D-054):** stepping per-tick P99 10.4 kN·m/s against 0.2 weighted. Centred regularization, torque and wrench continuity options are implemented (off) and none fixes it; the observed mechanism (contact-bound switching across levels) is a hypothesis; a hierarchy redesign is the owner's call.
 - **Owner decisions (2026-12-13), state:**
   - a single invalid packet no longer latches Damping (D-050, simulation; bridging is off by default in `SafetySettings`, on in `mpc.conf`);
   - a joint pushed beyond its limit no longer damps while its recovery is certified, progressing and within 0.5 s (D-051, simulation; off by default in `SafetySettings`). The remaining walking foot-lift falls are the controller's own (no supervisor: same onsets).
-- **Held-out sensor-axis stops (D-048, D-052):** 5 of 100 60-s EKF runs stop after a burst of gate rejections at a touchdown. RTI-2 removes them (100 / 0 / 0) but misses the 20 ms deadline (P99 23.6 ms pinned; 12–21 % deadline misses in realtime). Adaptive RTI within the deadline is marginal: it helps or not depending on CPU frequency and load. **Owner trade-off:** cheaper iterations, a 30 ms period, or accept the safe stops.
+- **Held-out sensor-axis stops (D-048, D-052, D-053):** RTI-1 stops in 5 of 100 held-out runs (and 1 of 100 independent ones). **RTI-2 removes every stop (100 / 0 / 0 on the held-out, independent and untouched sets) and now meets the 20 ms deadline on this laptop** (realtime, 3 threads, pinned: P99 13.2 ms, 0 of 14 745 over 20 ms). Adaptive RTI's outcome still depends on machine timing (alone with 3 threads it walks the five seeds; under parallel load it reproduces RTI-1). The Jetson is unmeasured.
 - **Prolonged sensing loss while walking is not solved (D-050, D-052):** single support damps and falls; a joint hold started in an unload window can collapse seconds later, and neither a load-share nor a DCM criterion predicts it.
 - **Simulation idealizations:**
   - IMU biases are constant if enabled (D-046) and off by default; there is no bias drift;
@@ -174,7 +177,7 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 
 ## 5. Next milestones (recommended order)
 **Open items first:**
-- **Owner decisions needed:** whether to ship RTI-2 on 3 threads as the simulation default (D-053: deadline and robustness met on this laptop; see section 5 note); the hierarchy redesign for WBC continuity (D-054).
+- **Owner decisions needed:** adopting the pinned RTI-2 profile as the default (D-053: robustness and deadline met when the control thread, the MPC worker and two helpers each have a P-core; unpinned it fails on this hybrid CPU); the hierarchy redesign for WBC continuity (D-054).
 - ~~the RTI-2 / deadline trade-off (D-052)~~: resolved by D-053 on the laptop; the Jetson is unmeasured.
 - **Stated as not solved:** prolonged sensing loss while walking (D-052).
 - *Closed:* the IMU-bias divergence (D-047–D-049), the single-packet Damping latch (D-050), and the supervisor-induced joint-limit falls (D-051).

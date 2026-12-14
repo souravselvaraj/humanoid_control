@@ -50,8 +50,8 @@ struct PolicySample {
 // Arrival class of an MPC output at the control thread (D-053). Controller time throughout (the clock the policy is
 // sampled on). A certified plan computed from the state at t0 is due at t0 + delay:
 //   OnTime   - received by t0 + delay: activated at t0 + delay;
-//   Late     - received later, by t0 + delay + max_lateness: activated on receipt (counted; its age at activation is
-//              delay + lateness, bounded by delay + max_lateness, which must lie within the validated policy delays);
+//   Late     - received later, by t0 + delay + max_lateness: activated on receipt (counted; it is fresher than the policy it
+//              replaces); the default bound is the policy's validity (it can still be sampled);
 //   Expired  - received after that: discarded, never activated (the previous policy, or the recovery, stays in force);
 //   Rejected - not certified (solver status or gate).
 // Dropped requests (never solved) and budget-refused adaptive iterations are counted separately.

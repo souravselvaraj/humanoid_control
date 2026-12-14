@@ -49,12 +49,14 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.threads = c.getInt("mpc.threads", s.threads);
   s.pool_spin_us = c.getDouble("mpc.pool_spin_us", s.pool_spin_us);
   s.pool_hold = c.getBool("mpc.pool_hold", s.pool_hold);
+
   const std::string cpus = c.getString("mpc.thread_cpus", "");
   for (std::size_t a = 0; a < cpus.size();) {
     const std::size_t b = std::min(cpus.find(',', a), cpus.size());
     if (b > a) s.thread_cpus.push_back(std::stoi(cpus.substr(a, b - a)));
     a = b + 1;
   }
+
   s.unload_time = c.getDouble("gait.unload_time");
   s.lip_input_reference = c.getBool("gait.lip_reference", true);
   // Publication gate (D-041): defect thresholds per group [m/s, m^2/s, m, rad, rad]; initial-state tolerance.
@@ -209,8 +211,11 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   mpc_start_ = c.getDouble("mpc.start_time");
   mpc_period_ = c.getDouble("mpc.dt");
   policy_delay_ = c.getDouble("mpc.policy_delay");
-  // A late policy is activated only within this lateness (its age then stays within policy_delay + max_lateness; D-053).
-  max_lateness_ = c.getDouble("mpc.max_policy_lateness", max_lateness_);
+  allow_unpinned_pool_ = c.getBool("mpc.allow_unpinned_pool", false);
+  // A late certified policy is activated on receipt while it still covers the current time: it is fresher than the one it
+  // replaces, and discarding it was measured to be worse under sustained overload (D-053 addendum: a 10 ms bound turned a
+  // slow worker's safe stop into a fallback or a fall). Default: the policy's validity after its due time.
+  max_lateness_ = c.getDouble("mpc.max_policy_lateness", c.getDouble("mpc.policy_validity") - policy_delay_);
   if (max_lateness_ < 0.0) throw std::invalid_argument("mpc.max_policy_lateness must be >= 0");
   unload_time_ = c.getDouble("gait.unload_time");
   if (policy_delay_ < 0.0 || policy_delay_ > (kPendingSlots - 2) * mpc_period_ + 1e-12)
@@ -237,6 +242,11 @@ MpcWbcController::~MpcWbcController() {
 
 void MpcWbcController::setScheduler(MpcScheduler sched) {
   if (worker_.joinable()) throw std::logic_error("MpcWbcController::setScheduler: already running");
+  // D-053 addendum: in realtime, pool helpers spin during a request; unpinned they may share a core with the control thread
+  // or the worker, or sit on slow cores of a hybrid CPU (measured: realtime RTI-2 with unpinned threads fell within 3 s).
+  if (sched == MpcScheduler::Realtime && mpc_->settings().threads > 1 && mpc_->settings().thread_cpus.empty() && !allow_unpinned_pool_)
+    throw std::invalid_argument("realtime with mpc.threads > 1 needs mpc.thread_cpus (one dedicated CPU per helper, not the "
+                                "control or MPC worker CPU; D-053) or mpc.allow_unpinned_pool = true (experiments)");
   scheduler_ = sched;
   if (sched != MpcScheduler::Realtime) return;
   MpcInput in;

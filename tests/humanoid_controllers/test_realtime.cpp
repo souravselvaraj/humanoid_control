@@ -304,3 +304,24 @@ TEST(Realtime, LatePoliciesAreBoundedAndExpiredOnesNeverActivated) {
   EXPECT_FALSE(expired.expired_activated);
   EXPECT_FALSE(expired.fell);
 }
+
+// D-053 addendum: in realtime, a pool without helper CPUs is refused (unpinned spinning helpers starved the control thread
+// and the worker; measured), unless explicitly allowed for experiments.
+TEST(Realtime, PoolWithoutHelperCpusIsRefused) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  const Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                         sim_cfg.getDouble("standing.shoulder_roll"));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  cfg.set("mpc.threads", "2");
+  {
+    controllers::MpcWbcController ctl(robot, cfg, q0);
+    EXPECT_THROW(ctl.setScheduler(controllers::MpcScheduler::Realtime), std::invalid_argument);
+    EXPECT_NO_THROW(ctl.setScheduler(controllers::MpcScheduler::Lockstep));  // lockstep: no paced loop to starve
+  }
+  cfg.set("mpc.allow_unpinned_pool", "true");
+  controllers::MpcWbcController ctl(robot, cfg, q0);
+  EXPECT_NO_THROW(ctl.setScheduler(controllers::MpcScheduler::Realtime));
+}
