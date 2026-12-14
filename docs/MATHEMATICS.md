@@ -428,7 +428,7 @@ with T̂_it = max(this request's measured iteration, 0.98 · T̂_it of the previ
 
 **Certified candidate.** If the plan before an extra iteration passed the gate (the transition trigger), it is kept; if the extra iteration ends in a QP failure or a gate rejection, the kept plan is published (same request: same measured state, references and contact schedule) and the warm start continues from it.
 
-**Arrival classes** (control thread, controller time; `mpc::classifyArrival`). A certified output for t₀ is due at t₀ + T_d (T_d = `policy_delay`). Received by then: on time (activated at t₀ + T_d). Received within a further `max_policy_lateness` L: late, activated on receipt; its age at activation is at most T_d + L, which L = 10 ms keeps within the 30 ms delay D-036 validated. Received later: expired, never activated. Uncertified: rejected.
+**Arrival classes** (control thread, controller time; `mpc::classifyArrival`). A certified output for t₀ is due at t₀ + T_d (T_d = `policy_delay`). Received by then: on time (activated at t₀ + T_d). Received within a further `max_policy_lateness` L: late, activated on receipt (it is fresher than the policy it replaces). Received later: expired, never activated. Uncertified: rejected. Default L = policy validity − T_d (80 ms): a late policy is used while it can still be sampled. A first choice, L = 10 ms (age within the 30 ms D-036 validated), was measured to be worse under sustained overload, where discarding policies left only the weaker planner-reference recovery (D-053 addendum).
 
 ## 10. Pinocchio ↔ MuJoCo state and dynamics conventions (`sim::StateMap`)
 **Coordinates.**
