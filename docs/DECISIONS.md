@@ -1661,4 +1661,28 @@ Not NMPC dynamics, optimization or WBC tracking alone. `sigma_ori`, `max_tilt` a
 **Joint hold under prolonged sensing loss** (D-050 found one hold, started in the unload before a lift-off, collapsing 3 s later).
 - *Load share:* "double support" for Fallback was tried with the requirement that both feet carry at least 20 % of the commanded vertical load (no force sensors: the WBC's certified contact forces). It damped both unload-window cases, including one hold that had stood: one more fall. Kept as an option (`min_support_fraction`, 0).
 - *Capturability:* Fallback requires the DCM at least 1 cm inside the two-foot support polygon (`min_hold_dcm_inside`; on in the simulation configuration). It is a necessary condition: a frozen posture with the DCM outside cannot stand. It changed no outcome: the collapsing hold had its DCM inside at the escalation and fell 3 s later. That is a slow failure of the frozen posture with one foot lightly loaded, not an instantaneous capturability violation.
+- **Load-sensitivity correction (after review).** The adaptive budget tests wall-clock time, so lockstep outcomes depend on CPU frequency and load. The 100-seed sets ran 6 at a time unpinned, so their adaptive outcome is not reproducible. The five stopped seeds, rerun with each run pinned to its own P-core (`taskset`, unprivileged; binary and configuration snapshotted in `bench_results/pinned_final`):
+  | runs | RTI-1 | RTI-2 | adaptive (19 ms) |
+  |---|---|---|---|
+  | 3 at a time (cores 1/3/5) | 5 stop; P99 ≈ 11 ms | (core shared: timing invalid) | **5 walk**; 8–19 extra iterations each; P99 ≈ 12.4, max 18.6–20.0 ms |
+  | 5 at a time (cores 1–5) | 5 stop; median 9.4, P99 12.0, max 14.7 ms | 5 walk; median 19.7, **P99 23.6, max 26.8 ms** | **5 stop**; 0–1 extra iterations |
+  | `--realtime`, 30 s, 2 seeds, 2 cores each | 2 stop; 1–2 deadline misses; policy age P99 14 ms | 2 walk; **180 and 302 deadline misses** (12–21 % of solves); age P99 32–42 ms | 1 walks, 1 stops; 1–2 misses |
+  **Conclusion (replaces the one above):** within the 20 ms deadline adaptive RTI is marginal on this laptop; whether it helps flips with the turbo frequency and load, so it is not a dependable fix. RTI-2 removes the stops but its solves miss the deadline. In realtime its late policies are activated on arrival and the robot walked, at a latency outside what D-036 validated. The trade-off stands, and the Jetson will be slower.
+- **The DCM hold condition is off in the simulation configuration** (`min_hold_dcm_inside = inf`): it changed no outcome, the same standard applied to the WBC recovery task. It stays available.
 - **Prolonged sensing loss while walking is not solved.** Escalation in single support damps and falls (10 of 22 onsets). In double support the joint hold stands at 11 of 12 onsets for the 8 s simulated. No criterion tested predicts the remaining failure. Logs: `benchmark_logs/r12_packet_faults.txt` (addendum).
+
+### Corrections after review (2026-12-14), applying to D-050 to D-052
+- **Joint hold supervision (D-050).**
+  - In Fallback with no usable state (the estimator invalid after an outage) the tilt check had been skipped. It now uses a valid packet's IMU quaternion; the G1 pelvis IMU has no mounting rotation (D-034).
+  - In Fallback a joint beyond its velocity limit escalates to Damping (the hold is failing). Only the controller-derived faults stay latched.
+  - On a bridged tick with a corrupt packet the total-torque clamp had been skipped (NaN-safe, but unclamped). It now uses the state's joints, the estimator's extrapolation.
+  - Unit test `SafetySupervisor.BridgedClampFallbackTiltVelocityAndDepthCeiling`.
+- **Severity ceiling (D-051):** `joint_recovery_max_depth` = 0.15 rad in the simulation configuration (struct default unbounded). A violation deeper than that is severe at once. It is a candidate tied to MuJoCo's soft range limits: every survived foot lift stayed within 0.119 rad; the falls had a median of 0.16 rad. It is **not** a G1 stop angle. The foot-lift outcomes are unchanged with it.
+- **Wording (D-051):** what is shown is that *the supervisor no longer damps* recoverable violations. The WBC recovery task is off, so no controller-side recovery was added.
+- **WBC cost:** the disabled recovery task had kept its 23 zero-weight rows in the least-squares problem (+25 % WBC time). A task with weight 0 is now inactive (no rows). Back to back on one core, against `6b64c4a`: median 235–237 vs 225–227 µs, P99 375–389 vs 366–375 µs.
+- **Regression at HEAD with the shipped configuration** (bridging, joint-limit recovery, re-anchoring on):
+  - walk matrix on ground truth and on the KF: identical to the committed logs (end positions within 0.0 mm), except walk-then-stop (0.5–1.4 mm, the D-049 re-anchoring after the stop);
+  - walk matrix on the EKF: all stand, supervisor Nominal, but 16 instead of 17 steps and more gate rejections on clean sensors (2–14 per run against 0–8);
+  - realtime: four cases Nominal, but overruns 0–27 per 15 000 ticks (the committed log had 0–1) and tick-work P99 1.1–1.4 ms (was 0.91–1.26). Not investigated further; this is stock-kernel laptop timing.
+- **Not done:** the observability of the EKF (MATHEMATICS §15) is argued, not computed. No rank or Gramian check along trajectories has been run.
+- **Process:** pinned binaries had read the live `mpc.conf` during the earlier sweeps, which was edited between some of them. Each D-052 table states its configuration; from now on the configuration is snapshotted with the binary (`bench_results/pinned_final`).

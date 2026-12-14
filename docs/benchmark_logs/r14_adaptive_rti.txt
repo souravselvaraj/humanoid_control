@@ -64,3 +64,44 @@ nominal distance 2.789 m (30 s at 0.1 m/s); outcome per axis (100 seeds; Wilson 
   sensor    walk  99/100 ( 99.0 %, CI  94.6- 99.8) | stop   1 | fall   0 | no fall 100.0 % (CI  96.3-100.0)
             MPC time per tick: P99 over runs median 14.0 ms, worst P99 17.4 ms, max 23.4 ms | rejection bursts (>= 3) 8, longest 6 solves | adaptive extra iterations 9, refused by the budget 1033
             max pelvis tilt (ground truth) of the runs without a fall: median 0.094, max 0.113 rad
+
+## 4. Load-controlled reruns of the 5 stopped seeds (after review; binary+config snapshot bench_results/pinned_final)
+### each run pinned to its own P-core, 5 at a time
+adaptive_s133  planner mode stand x 0.3867 | MPC per tick median 9.34 ms, P99 12.01, max 17.95 | extra iterations 1
+adaptive_s163  planner mode stand x 0.3861 | MPC per tick median 9.43 ms, P99 12.10, max 17.98 | extra iterations 1
+adaptive_s184  planner mode stand x 0.3774 | MPC per tick median 9.44 ms, P99 11.98, max 13.62 | extra iterations 0
+adaptive_s195  planner mode stand x 0.3824 | MPC per tick median 9.38 ms, P99 11.97, max 17.45 | extra iterations 1
+adaptive_s196  planner mode stand x 0.3890 | MPC per tick median 9.46 ms, P99 11.95, max 14.32 | extra iterations 0
+rti1_s133      planner mode stand x 0.3867 | MPC per tick median 9.35 ms, P99 12.06, max 13.75 | extra iterations 0
+rti1_s163      planner mode stand x 0.3861 | MPC per tick median 9.41 ms, P99 12.03, max 13.03 | extra iterations 0
+rti1_s184      planner mode stand x 0.3774 | MPC per tick median 9.40 ms, P99 12.02, max 13.58 | extra iterations 0
+rti1_s195      planner mode stand x 0.3824 | MPC per tick median 9.40 ms, P99 12.03, max 13.54 | extra iterations 0
+rti1_s196      planner mode stand x 0.3890 | MPC per tick median 9.48 ms, P99 12.14, max 14.66 | extra iterations 0
+rti2_s133      planner mode stepping x 5.7829 | MPC per tick median 19.68 ms, P99 23.58, max 26.59 | extra iterations 0
+rti2_s163      planner mode stepping x 5.7835 | MPC per tick median 19.64 ms, P99 23.54, max 26.84 | extra iterations 0
+rti2_s184      planner mode stepping x 5.7739 | MPC per tick median 19.71 ms, P99 23.44, max 26.43 | extra iterations 0
+rti2_s195      planner mode stepping x 5.7933 | MPC per tick median 19.57 ms, P99 23.82, max 25.77 | extra iterations 0
+rti2_s196      planner mode stepping x 5.7973 | MPC per tick median 19.76 ms, P99 23.81, max 26.39 | extra iterations 0
+### 3 at a time (cores 1/3/5; the RTI-2 runs shared core 3: their timing is invalid)
+adaptive_s133  planner mode stepping x 5.7831 | MPC per tick median 10.00 ms, P99 12.37, max 18.57 | extra iterations 10
+adaptive_s163  planner mode stepping x 5.7834 | MPC per tick median 9.92 ms, P99 12.54, max 19.07 | extra iterations 8
+adaptive_s184  planner mode stepping x 5.7743 | MPC per tick median 9.83 ms, P99 12.36, max 19.46 | extra iterations 8
+adaptive_s195  planner mode stepping x 5.7831 | MPC per tick median 9.33 ms, P99 11.92, max 20.00 | extra iterations 12
+adaptive_s196  planner mode stepping x 5.7997 | MPC per tick median 9.42 ms, P99 12.10, max 19.09 | extra iterations 19
+rti1_s133      planner mode stand x 0.3867 | MPC per tick median 8.38 ms, P99 10.59, max 13.46 | extra iterations 0
+rti1_s163      planner mode stand x 0.3861 | MPC per tick median 7.98 ms, P99 10.81, max 13.16 | extra iterations 0
+rti1_s184      planner mode stand x 0.3774 | MPC per tick median 8.36 ms, P99 11.15, max 12.81 | extra iterations 0
+rti1_s195      planner mode stand x 0.3824 | MPC per tick median 8.18 ms, P99 11.09, max 12.56 | extra iterations 0
+rti1_s196      planner mode stand x 0.3890 | MPC per tick median 7.86 ms, P99 10.89, max 13.21 | extra iterations 0
+rti2_s133      planner mode stepping x 5.7829 | MPC per tick median 18.69 ms, P99 43.12, max 152.95 | extra iterations 0
+rti2_s163      planner mode stepping x 5.7835 | MPC per tick median 29.19 ms, P99 43.87, max 136.46 | extra iterations 0
+rti2_s184      planner mode stepping x 5.7739 | MPC per tick median 33.11 ms, P99 44.19, max 156.98 | extra iterations 0
+rti2_s195      planner mode stepping x 5.7933 | MPC per tick median 34.77 ms, P99 44.74, max 153.32 | extra iterations 0
+rti2_s196      planner mode stepping x 5.7973 | MPC per tick median 32.80 ms, P99 44.10, max 50.15 | extra iterations 0
+### --realtime, 30 s, two at a time on core pairs 2,3 and 4,5
+adaptive_s133  planner mode stand x 0.3853 | MPC policy arrival age median 10.0 ms, P99 16.0, max 48.0 | deadline misses 1
+adaptive_s196  planner mode stepping x 2.7792 | MPC policy arrival age median 12.0 ms, P99 18.0, max 50.0 | deadline misses 2
+rti1_s133      planner mode stand x 0.3853 | MPC policy arrival age median 10.0 ms, P99 14.0, max 44.0 | deadline misses 2
+rti1_s196      planner mode stand x 0.3913 | MPC policy arrival age median 10.0 ms, P99 14.0, max 42.0 | deadline misses 1
+rti2_s133      planner mode stepping x 2.7800 | MPC policy arrival age median 18.0 ms, P99 32.0, max 48.0 | deadline misses 180
+rti2_s196      planner mode stepping x 2.7788 | MPC policy arrival age median 20.0 ms, P99 42.0, max 50.0 | deadline misses 302

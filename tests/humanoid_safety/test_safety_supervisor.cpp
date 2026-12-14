@@ -2,6 +2,8 @@
 // documented motor command; non-critical checks degrade and recover; clamps keep the total torque in limits.
 #include "humanoid_safety/safety_supervisor.hpp"
 
+#include <Eigen/Geometry>
+
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -459,5 +461,68 @@ TEST(SafetySupervisor, JointLimitRecoveryIsCertifiedProgressingAndBounded) {
     r->obs.joints.q(0) = 1.08;
     r->tick();
     r->expectDamping();
+  }
+}
+
+// D-050/D-051 corrections: (a) on a bridged tick with a corrupt packet the total-torque limit is applied with the state's
+// joints (never skipped, never NaN); (b) in Fallback with no usable state the tilt comes from a valid packet's IMU
+// quaternion; (c) a joint beyond its velocity limit under the hold escalates to Damping; (d) a violation deeper than
+// joint_recovery_max_depth is severe at once.
+TEST(SafetySupervisor, BridgedClampFallbackTiltVelocityAndDepthCeiling) {
+  {  // (a) (the torque-rate limit made non-binding so that the effort clamp acts)
+    LinkRig r;
+    r.settings.max_torque_rate = 1e9;
+    r.sup = safety::SafetySupervisor(r.effort, r.qmin, r.qmax, r.vmax, r.settings);
+    r.link();
+    r.obs.joints.dq(0) = std::numeric_limits<double>::quiet_NaN();
+    r.obs.t_ns = static_cast<int64_t>(std::llround(r.t * 1e9));
+    r.sup.assessObservation(r.t, r.obs);
+    r.st.t_ns = r.obs.t_ns;
+    r.st.measurement_t_ns = r.measured_ns;
+    r.cmd.tau_ff.setConstant(80.0);  // beyond the 50 N m effort
+    r.cmd.kp.setZero();
+    r.cmd.kd.setZero();
+    r.sup.apply(r.t, r.obs, r.st, r.health, r.cmd);
+    EXPECT_TRUE(r.cmd.tau_ff.allFinite());
+    EXPECT_LE(r.cmd.tau_ff.cwiseAbs().maxCoeff(), 50.0 + 1e-12);
+    EXPECT_TRUE(r.sup.status().faults & safety::kTorqueClamped);
+  }
+  {  // (b) Fallback after a lost link, then fresh packets with an invalid state and a tilted IMU
+    LinkRig r;
+    r.link();
+    r.obs.joints.dq(0) = std::numeric_limits<double>::quiet_NaN();
+    for (int k = 0; k < 8; ++k) r.link();
+    ASSERT_EQ(r.sup.status().mode, Mode::Fallback);
+    r.obs.joints.dq(0) = 0.0;
+    r.st.valid = false;  // the estimator left invalid by the outage
+    const Eigen::Quaterniond tilted(Eigen::AngleAxisd(0.8, Eigen::Vector3d::UnitX()));
+    r.obs.imu.quat_wxyz << tilted.w(), tilted.x(), tilted.y(), tilted.z();
+    r.link();
+    r.expectDamping();
+    EXPECT_TRUE(r.sup.status().latched & safety::kBaseTilt);
+  }
+  {  // (c)
+    LinkRig r;
+    r.link();
+    r.obs.joints.dq(0) = std::numeric_limits<double>::quiet_NaN();
+    for (int k = 0; k < 8; ++k) r.link();
+    ASSERT_EQ(r.sup.status().mode, Mode::Fallback);
+    r.obs.joints.dq(0) = 20.0;  // beyond 1.2 x 10 rad/s
+    r.link();
+    r.expectDamping();
+    EXPECT_TRUE(r.sup.status().latched & safety::kJointVelocity);
+  }
+  {  // (d)
+    Rig r;
+    r.settings.joint_limit_recovery = true;
+    r.settings.joint_recovery_max_depth = 0.15;
+    r.sup = safety::SafetySupervisor(r.effort, r.qmin, r.qmax, r.vmax, r.settings);
+    r.health.double_support = false;
+    r.obs.joints.q(0) = 1.10;  // 0.10 beyond: recoverable
+    r.tick();
+    EXPECT_EQ(r.sup.status().mode, Mode::Degraded);
+    r.obs.joints.q(0) = 1.20;  // 0.20 beyond the ceiling
+    r.tick();
+    r.expectDamping();
   }
 }

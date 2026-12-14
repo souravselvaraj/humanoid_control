@@ -117,7 +117,7 @@ The other `g1_wbc_{weighted,hier}_*.mp4` files and `old/` are earlier renders of
 - **Owner decisions (2026-12-13), state:**
   - a single invalid packet no longer latches Damping (D-050, simulation; bridging is off by default in `SafetySettings`, on in `mpc.conf`);
   - a joint pushed beyond its limit no longer damps while its recovery is certified, progressing and within 0.5 s (D-051, simulation; off by default in `SafetySettings`). The remaining walking foot-lift falls are the controller's own (no supervisor: same onsets).
-- **Held-out sensor-axis stops (D-048, D-052):** 5 of 100 60-s EKF runs stop after a burst of gate rejections at a touchdown. RTI-2 removes them (100 / 0 / 0) but its P99 (22–23 ms) misses the 20 ms deadline. Adaptive RTI within the deadline does not help. **Owner trade-off:** cheaper iterations, a 30 ms period, or accept the safe stops.
+- **Held-out sensor-axis stops (D-048, D-052):** 5 of 100 60-s EKF runs stop after a burst of gate rejections at a touchdown. RTI-2 removes them (100 / 0 / 0) but misses the 20 ms deadline (P99 23.6 ms pinned; 12–21 % deadline misses in realtime). Adaptive RTI within the deadline is marginal: it helps or not depending on CPU frequency and load. **Owner trade-off:** cheaper iterations, a 30 ms period, or accept the safe stops.
 - **Prolonged sensing loss while walking is not solved (D-050, D-052):** single support damps and falls; a joint hold started in an unload window can collapse seconds later, and neither a load-share nor a DCM criterion predicts it.
 - **Simulation idealizations:**
   - IMU biases are constant if enabled (D-046) and off by default; there is no bias drift;

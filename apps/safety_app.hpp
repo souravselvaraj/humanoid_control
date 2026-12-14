@@ -30,6 +30,7 @@ inline safety::SafetySettings safetySettings(const common::Config& c) {
   s.joint_limit_recovery = c.getBool("safety.joint_limit_recovery", s.joint_limit_recovery);
   s.joint_recovery_time = c.getDouble("safety.joint_recovery_time", s.joint_recovery_time);
   s.joint_recovery_brake_time = c.getDouble("safety.joint_recovery_brake_time", s.joint_recovery_brake_time);
+  s.joint_recovery_max_depth = c.getDouble("safety.joint_recovery_max_depth", s.joint_recovery_max_depth);
   s.min_support_fraction = c.getDouble("safety.min_support_fraction", s.min_support_fraction);
   s.min_hold_dcm_inside = c.getDouble("safety.min_hold_dcm_inside", s.min_hold_dcm_inside);
   return s;

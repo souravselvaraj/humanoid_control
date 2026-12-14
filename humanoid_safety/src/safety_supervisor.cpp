@@ -173,6 +173,13 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
     const Eigen::Quaterniond qb(state.q(6), state.q(3), state.q(4), state.q(5));  // Pinocchio (x, y, z, w)
     st_.tilt = std::acos(std::clamp(qb.normalized().toRotationMatrix()(2, 2), -1.0, 1.0));
     if (st_.tilt > s_.max_tilt) f |= kBaseTilt;
+  } else if (s_.bridge_observation_faults && sensors_ok) {
+    // No usable state (e.g. the estimator invalid after an outage, in Fallback): the tilt from this valid packet's IMU
+    // quaternion (w, x, y, z), so the joint hold keeps its tilt supervision (D-050). The G1 rev_1_0 pelvis IMU has no
+    // mounting rotation (URDF; D-034): its frame's tilt is the pelvis tilt, up to the IMU's own orientation error.
+    const Eigen::Quaterniond qi(obs.imu.quat_wxyz(0), obs.imu.quat_wxyz(1), obs.imu.quat_wxyz(2), obs.imu.quat_wxyz(3));
+    st_.tilt = std::acos(std::clamp(qi.normalized().toRotationMatrix()(2, 2), -1.0, 1.0));
+    if (st_.tilt > s_.max_tilt) f |= kBaseTilt;
   }
   // ---- joints (measured) ---------------------------------------------------------------------------------
   bool near_limit = false;
@@ -208,7 +215,8 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
       jr_certified_ = jr_certified_ && health.ok;
       const double age = now - jr_since_;
       const bool progressing = age < s_.joint_recovery_brake_time || deepest_vel <= 0.0;
-      if (jr_certified_ && progressing && age <= s_.joint_recovery_time + 1e-9) {
+      const bool shallow = deepest <= s_.joint_recovery_max_depth;  // severity ceiling (simulation candidate)
+      if (jr_certified_ && progressing && shallow && age <= s_.joint_recovery_time + 1e-9) {
         f |= kJointRecovery;
         ++st_.joint_recovery_ticks;
         st_.longest_joint_recovery = std::max(st_.longest_joint_recovery, age);
@@ -254,8 +262,15 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
   // unloading foot is in the set until its lift-off).
   const bool capturable = !std::isfinite(s_.min_hold_dcm_inside) || health.hold_dcm_margin <= -s_.min_hold_dcm_inside;
   const bool supported = health.double_support && health.support_fraction >= s_.min_support_fraction && capturable;
-  if (hold && s_.bridge_observation_faults && st_.mode == Mode::Fallback) st_.latched |= hold;
-  else if (hold) escalate(now, supported && hold_posture ? Mode::Fallback : Mode::Damping, hold, obs);
+  // In Fallback (bridging on) the controller-derived hold faults (its stale contact set, failures, stale policy,
+  // recovery, viability, joint position, link loss) stay latched in the hold; a joint moving beyond its velocity limit
+  // under the hold means the hold itself is failing: Damping.
+  if (hold && s_.bridge_observation_faults && st_.mode == Mode::Fallback) {
+    if (hold & kJointVelocity) escalate(now, Mode::Damping, hold, obs);
+    else st_.latched |= hold;
+  } else if (hold) {
+    escalate(now, supported && hold_posture ? Mode::Fallback : Mode::Damping, hold, obs);
+  }
   if (st_.mode == Mode::Nominal || st_.mode == Mode::Degraded)
     st_.mode = (near_limit || health.policy_stale || health.recovering || !health.ok || health.viability_conflicts > 0 ||
                 (f & (kSensorBridged | kJointRecovery))) ? Mode::Degraded
@@ -289,9 +304,13 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
         }
       }
     }
-    if (sensors_ok)
+    // The joint state for the PD part: this packet's, or on a bridged tick with an invalid packet (D-050) the state the
+    // controller used (the estimator's extrapolation), so the total-torque limit is applied on every commanded tick.
+    const bool joints_from_state = !sensors_ok && state_ok && s_.bridge_observation_faults;
+    if (sensors_ok || joints_from_state)
       for (Eigen::Index j = 0; j < nj; ++j) {
-        const double pd = cmd.kp(j) * (cmd.q_des(j) - obs.joints.q(j)) + cmd.kd(j) * (cmd.dq_des(j) - obs.joints.dq(j));
+        const double qj = sensors_ok ? obs.joints.q(j) : state.q(7 + j), vj = sensors_ok ? obs.joints.dq(j) : state.v(6 + j);
+        const double pd = cmd.kp(j) * (cmd.q_des(j) - qj) + cmd.kd(j) * (cmd.dq_des(j) - vj);
         const double total = cmd.tau_ff(j) + pd;
         if (std::abs(total) > effort_(j)) {
           cmd.tau_ff(j) = std::clamp(total, -effort_(j), effort_(j)) - pd;

@@ -118,6 +118,10 @@ struct SafetySettings {
   bool joint_limit_recovery = false;
   double joint_recovery_time = 0.5;        // [s]
   double joint_recovery_brake_time = 0.1;  // [s]
+  // Severity ceiling [rad] beyond the URDF range: deeper is severe at once (kJointPosition). +inf (default): no depth
+  // bound. The simulation value is a candidate tied to MuJoCo's soft range limits (every survived foot lift stayed within
+  // 0.12 rad), NOT the G1's stop position, which is unknown.
+  double joint_recovery_max_depth = std::numeric_limits<double>::infinity();
   // Load-bearing support for the joint hold (D-052): a hold-type fault gives Fallback only if both feet are in the contact
   // set AND the smaller one carries at least this share of the commanded vertical load; otherwise Damping. 0 = the
   // nominal contact set alone (pre-D-052). With no force sensors the share is inferred from the WBC's certified contact

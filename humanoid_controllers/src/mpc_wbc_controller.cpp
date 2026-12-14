@@ -141,6 +141,7 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
         c.getDouble("task.joint_recovery.kd", 40.0), c.getDouble("task.joint_recovery.brake_acc", 50.0),
         c.getDouble("task.joint_recovery.max_acc", c.getDouble("wbc.max_joint_acceleration", 1000.0)), c.getDouble("task.joint_recovery.weight", 0.0));  // off by default: D-051
     jr->level = c.getInt("task.joint_recovery.level", 2);
+    jr->active = jr->w_active > 0.0;  // off (weight 0): no rows at all (zero-weight rows still cost QP time)
     joint_recovery_ = &dynamic_cast<wbc::JointLimitRecoveryTask&>(wbc_->addTask(std::move(jr)));
     for (int j = 0; j < model::RobotModel::kNj; ++j) {  // the leg of each joint, by name (hip, knee, ankle of left/right)
       const std::string& n = robot_.jointNames()[static_cast<std::size_t>(j)];
