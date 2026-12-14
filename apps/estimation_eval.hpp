@@ -52,6 +52,8 @@ inline estimation::EkfSettings ekfSettings(const common::Config& c) {
   s.foot_noise_stance = c.getDouble("ekf.foot_noise_stance", s.foot_noise_stance);
   s.kin_vel_noise = c.getDouble("ekf.kin_vel_noise", s.kin_vel_noise);
   s.kin_pos_noise = c.getDouble("ekf.kin_pos_noise", s.kin_pos_noise);
+  s.roll_rate_threshold = c.getDouble("ekf.roll_rate_threshold", s.roll_rate_threshold);  // D-056 (inf: off)
+  s.roll_lever = c.getDouble("ekf.roll_lever", s.roll_lever);
   return s;
 }
 

@@ -30,6 +30,7 @@
 #include <Eigen/Core>
 
 #include <array>
+#include <limits>
 
 namespace hc::estimation {
 
@@ -61,6 +62,11 @@ struct EkfSettings {
   double min_confidence = 0.1;
   double max_velocity_std = 0.5;     // [m/s]
   double max_extrapolation = 0.01;   // [s] longest extrapolation across missing observations (D-050; simulation candidate)
+  // Rolling stance foot (D-056): a stance sole whose angular rate (bias-corrected gyro + leg kinematics, |w_b + J_ang dq|)
+  // exceeds roll_rate_threshold is not flat and not at rest: its flat-sole rows are dropped and its rest-velocity variance is
+  // increased by (|w_foot| roll_lever)^2 (a sole rotating about an edge moves its reference point). inf: off.
+  double roll_rate_threshold = std::numeric_limits<double>::infinity();  // [rad/s]
+  double roll_lever = 0.1;           // [m] sole reference point to a rolling edge (half the sole length plus margin)
 };
 
 class ErrorStateEkf final : public StateEstimator {
@@ -100,6 +106,8 @@ class ErrorStateEkf final : public StateEstimator {
     int rows = 0;
   };
   const Linearization& linearization() const { return lin_; }
+  // Updates in which a stance foot was treated as rolling (D-056), per foot.
+  const std::array<long, 2>& rollingTicks() const { return rolling_ticks_; }
 
   // ---- model functions (public for the derivative tests) ----------------------------------------------------
   // x (+) dx for the nominal state (R, v, p, d_L, d_R, b_g, b_a).
@@ -139,7 +147,8 @@ class ErrorStateEkf final : public StateEstimator {
   Eigen::Matrix3d R_ = Eigen::Matrix3d::Identity();
   Eigen::Vector3d v_ = Eigen::Vector3d::Zero(), p_ = Eigen::Vector3d::Zero(), bg_ = Eigen::Vector3d::Zero(),
                   ba_ = Eigen::Vector3d::Zero(), w_ = Eigen::Vector3d::Zero();
-  std::array<Eigen::Vector3d, 2> d_{}, fk_{}, vrel_{};
+  std::array<Eigen::Vector3d, 2> d_{}, fk_{}, vrel_{}, wrel_{};  // wrel_: sole angular velocity relative to the base (base axes)
+  std::array<long, 2> rolling_ticks_{{0, 0}};
   Eigen::Vector3d w_m_last_ = Eigen::Vector3d::Zero(), f_m_last_ = Eigen::Vector3d::Zero();  // last accepted IMU sample (base axes)
   std::array<Eigen::Matrix3d, 2> Rfk_{{Eigen::Matrix3d::Identity(), Eigen::Matrix3d::Identity()}};
   Matrix P_ = Matrix::Identity();

@@ -908,6 +908,8 @@ int main(int argc, char** argv) {
                 overruns, n_ticks, arrival_ms.pct(0.5), arrival_ms.pct(0.99), arrival_ms.max(), s.deadline_misses, s.inputs_dropped);
   if (estimated) est_err.print();
   if (estimator == "ekf")
+    std::printf("ekf rolling-foot updates (D-056): left %ld, right %ld\n", ekf_impl.rollingTicks()[0], ekf_impl.rollingTicks()[1]);
+  if (estimator == "ekf")
     std::printf("ekf biases: gyro estimate (%.5f, %.5f, %.5f) rad/s, true (%.5f, %.5f, %.5f) | accel estimate (%.4f, %.4f, %.4f) m/s^2, true (%.4f, "
                 "%.4f, %.4f)\n", ekf_impl.gyroBias()(0), ekf_impl.gyroBias()(1), ekf_impl.gyroBias()(2), simulator.biasGyro()(0),
                 simulator.biasGyro()(1), simulator.biasGyro()(2), ekf_impl.accelBias()(0), ekf_impl.accelBias()(1), ekf_impl.accelBias()(2),

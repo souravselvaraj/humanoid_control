@@ -139,6 +139,7 @@ void ErrorStateEkf::kinematics(const common::RobotObservation& obs) {
     J_.setZero();
     pinocchio::getFrameJacobian(m, data_, f, pinocchio::LOCAL_WORLD_ALIGNED, J_);
     vrel_[static_cast<std::size_t>(i)] = J_.topRightCorner(3, model::RobotModel::kNj) * obs.joints.dq;
+    wrel_[static_cast<std::size_t>(i)] = J_.bottomRightCorner(3, model::RobotModel::kNj) * obs.joints.dq;
   }
 }
 
@@ -306,6 +307,13 @@ void ErrorStateEkf::update(const common::RobotObservation& obs, const std::array
     noise.segment<3>(m + 3).setConstant(scale * s_.kin_vel_noise * s_.kin_vel_noise);
     noise(m + 6) = scale * s_.height_noise * s_.height_noise;
     if (nf == kFootRows) noise.segment<2>(m + 7).setConstant(scale * s_.sole_flat_noise * s_.sole_flat_noise);
+    // Rolling foot (D-056): angular rate of the sole = base rate (bias-corrected) + leg contribution, base axes.
+    const double roll = ((w_m - bg_) + wrel_[ii]).norm();
+    if (roll > s_.roll_rate_threshold) {
+      ++rolling_ticks_[ii];
+      noise.segment<3>(m + 3).array() += (roll * s_.roll_lever) * (roll * s_.roll_lever);
+      if (nf == kFootRows) noise.segment<2>(m + 7).setConstant(1e2);  // flat-sole rows carry no information while it rolls
+    }
     m += nf;
   }
   // Per-foot innovation gate (as KinematicKf; evaluated afresh every tick).
