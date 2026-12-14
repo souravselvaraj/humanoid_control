@@ -10,8 +10,11 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <string>
 #include <thread>
+#include <vector>
 
 using namespace hc;
 
@@ -221,4 +224,83 @@ TEST(Realtime, WorkerStallsSpanningSeveralPeriodsShiftTheWarmStart) {
   EXPECT_GT(b.stale, 0);
   EXPECT_EQ(b.recoveries, 1);    // the policy expired: stop, finish the step, stand
   EXPECT_GE(b.max_shift, 6);     // warm start shifted across the stall (within the horizon: not re-seeded)
+}
+
+// D-053: late and expired policies. A worker stall delays the request being solved. A certified output received after
+// its due time t0 + policy_delay but within mpc.max_policy_lateness is activated on receipt and counted late; a later one
+// is counted expired and never activated (the previous policy, or the recovery, stays in force).
+namespace {
+struct ArrivalRun {
+  long on_time = 0, late = 0, expired = 0, late_activated = 0;
+  bool expired_activated = false, fell = false;
+};
+ArrivalRun standWithStall(double stall, double max_lateness) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd q_nominal = q0;
+  q0(2) += 0.001;
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  cfg.set("mpc.max_policy_lateness", std::to_string(max_lateness));
+  controllers::MpcWbcController ctl(robot, cfg, q_nominal);
+  ctl.setScheduler(controllers::MpcScheduler::Realtime);
+  common::RobotState st;
+  st.valid = true;
+  auto g = sim.groundTruth();
+  st.q = g.q;
+  st.v = g.v;
+  ctl.initialize(st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  ArrivalRun r;
+  std::vector<std::uint64_t> late_seq, expired_seq;
+  late_seq.reserve(64);
+  expired_seq.reserve(64);
+  const auto start = std::chrono::steady_clock::now();
+  for (long tick = 0; tick < 1500; ++tick) {  // 3 s; the MPC starts at 1 s
+    std::this_thread::sleep_until(start + std::chrono::microseconds(2000 * tick));
+    const double t = 0.002 * static_cast<double>(tick);
+    if (tick == 1000) ctl.injectWorkerStall(stall);  // t = 2 s
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
+    ctl.update(t, st, cmd);
+    const auto& s = ctl.status();
+    if (s.mpc_ticked && s.last_arrival == mpc::PolicyArrival::Late) late_seq.push_back(s.last_request.seq);
+    if (s.mpc_ticked && s.last_arrival == mpc::PolicyArrival::Expired) expired_seq.push_back(s.last_request.seq);
+    if (s.policy_activated) {
+      for (auto q : expired_seq) r.expired_activated = r.expired_activated || q == s.activated_seq;
+      for (auto q : late_seq) r.late_activated += q == s.activated_seq;
+    }
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    r.fell = r.fell || sim.groundTruth().q(2) < 0.5;
+  }
+  const auto& s = ctl.status();
+  r.on_time = s.policies_on_time;
+  r.late = s.policies_late;
+  r.expired = s.policies_expired;
+  std::printf("  [stall %.0f ms, max lateness %.0f ms] on time %ld, late %ld (activated %ld), expired %ld (activated %d), fell %d\n",
+              1e3 * stall, 1e3 * max_lateness, r.on_time, r.late, r.late_activated, r.expired, r.expired_activated, r.fell);
+  return r;
+}
+}  // namespace
+
+TEST(Realtime, LatePoliciesAreBoundedAndExpiredOnesNeverActivated) {
+  if (kTsan) GTEST_SKIP() << "timing-dependent";
+  const ArrivalRun late = standWithStall(0.025, 0.05);  // received 25 ms + the solve after the request: late, within 50 ms
+  EXPECT_GE(late.late, 1);
+  EXPECT_GE(late.late_activated, 1);
+  EXPECT_EQ(late.expired, 0);
+  EXPECT_FALSE(late.fell);
+  const ArrivalRun expired = standWithStall(0.06, 0.01);  // 60 ms + the solve: beyond 20 + 10 ms
+  EXPECT_GE(expired.expired, 1);
+  EXPECT_FALSE(expired.expired_activated);
+  EXPECT_FALSE(expired.fell);
 }

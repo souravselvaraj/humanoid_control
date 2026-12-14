@@ -318,7 +318,8 @@ TEST(CentroidalMpc, AdaptiveRtiAddsBoundedIterationsAtContactTransitionsWithinIt
     plan.setMode(planning::GaitMode::StepInPlace);
     mpc::MpcSettings s;
     s.adaptive_iterations = adaptive;
-    s.adaptive_budget_us = budget_us;
+    s.adaptive_deadline_us = budget_us;
+    s.adaptive_margin_us = 0.0;
     mpc::CentroidalMpc mp(robot(), q, s);
     mpc::MpcPolicy pol = mp.makePolicy();
     mpc::PolicySampler sampler(robot());
@@ -474,4 +475,118 @@ TEST(ParallelMpc, ResumedSolveEqualsOneLongerSolve) {
     for (int k = 0; k <= N; ++k) ASSERT_TRUE(other.first[static_cast<std::size_t>(k)] == two.first[static_cast<std::size_t>(k)]) << "stage " << k;
     for (int k = 0; k < N; ++k) ASSERT_TRUE(other.second[static_cast<std::size_t>(k)] == two.second[static_cast<std::size_t>(k)]) << "stage " << k;
   }
+}
+
+// D-053: the arrival class of an MPC output is a pure function of the controller times (no threads needed to test it).
+TEST(PolicyArrival, ClassifiedFromTheTimesAlone) {
+  using mpc::classifyArrival;
+  using mpc::PolicyArrival;
+  EXPECT_EQ(classifyArrival(false, 1.0, 1.0, 0.02, 0.01), PolicyArrival::Rejected);
+  EXPECT_EQ(classifyArrival(true, 1.0, 1.004, 0.02, 0.01), PolicyArrival::OnTime);
+  EXPECT_EQ(classifyArrival(true, 1.0, 1.02, 0.02, 0.01), PolicyArrival::OnTime);  // exactly due
+  EXPECT_EQ(classifyArrival(true, 1.0, 1.022, 0.02, 0.01), PolicyArrival::Late);
+  EXPECT_EQ(classifyArrival(true, 1.0, 1.03, 0.02, 0.01), PolicyArrival::Late);  // at the bound
+  EXPECT_EQ(classifyArrival(true, 1.0, 1.032, 0.02, 0.01), PolicyArrival::Expired);
+  EXPECT_EQ(classifyArrival(true, 1.0, 1.022, 0.02, 0.0), PolicyArrival::Expired);  // no lateness allowed
+  EXPECT_EQ(classifyArrival(false, 1.0, 1.5, 0.02, 0.01), PolicyArrival::Rejected);
+}
+
+namespace {
+struct AdaptiveTick {
+  bool published = false, restored = false, refused = false;
+  int extra = 0;
+  std::vector<VectorXd> xs, us;
+};
+// Step in place through a lift-off and an early touchdown with adaptive RTI. request_age_ns: the request stamp handed to
+// update() lies this far in the past (0: the entry of update()); fail_extra: every extra iteration is reported failed.
+std::vector<AdaptiveTick> adaptiveRun(int adaptive, double deadline_us, std::int64_t request_age_ns, bool fail_extra) {
+  const auto& m = robot().model();
+  const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
+  pinocchio::Data d(m);
+  pinocchio::framesForwardKinematics(m, d, q);
+  const Eigen::Vector3d c = pinocchio::centerOfMass(m, d, q);
+  planning::GaitSettings gs;
+  gs.t_start = 0.9;
+  planning::GaitPlanner plan(gs);
+  const std::array<pinocchio::SE3, 2> soles{{d.oMf[robot().soleFrame(model::Side::Left)], d.oMf[robot().soleFrame(model::Side::Right)]}};
+  plan.reset(0.0, soles[0], soles[1], c);
+  plan.setMode(planning::GaitMode::StepInPlace);
+  mpc::MpcSettings s;
+  s.adaptive_iterations = adaptive;
+  s.adaptive_deadline_us = deadline_us;
+  s.adaptive_margin_us = 0.0;
+  mpc::CentroidalMpc mp(robot(), q, s);
+  mpc::MpcPolicy pol = mp.makePolicy();
+  mpc::PolicySampler sampler(robot());
+  mpc::PolicySample smp;
+  sampler.allocate(smp);
+  double t = 0.8;
+  plan.update(t, {false, false}, soles);
+  mp.initialize(t, q, VectorXd::Zero(m.nv), plan, pol);
+  if (fail_extra) mp.injectPlanFault(mpc::PlanFault::ExtraIterationFailure, 1000);
+  std::vector<AdaptiveTick> out;
+  for (int k = 0; k < 55; ++k) {
+    t += 0.02;
+    const bool touch = t >= 1.76 - 1e-9;
+    plan.update(t, {touch, touch}, soles);
+    if (!sampler.sample(pol, t, smp)) break;
+    const std::int64_t req = request_age_ns > 0 ? mpc::monotonicNs() - request_age_ns : 0;
+    const mpc::MpcTickInfo info = mp.update(t, smp.q, smp.v, plan, pol, req);
+    AdaptiveTick r;
+    r.published = info.published;
+    r.restored = info.candidate_restored;
+    r.refused = info.budget_refused;
+    r.extra = info.extra_iterations;
+    r.xs = mp.plannedStates();
+    r.us = mp.plannedInputs();
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+bool samePlan(const AdaptiveTick& a, const AdaptiveTick& b) {
+  for (std::size_t k = 0; k < a.xs.size(); ++k)
+    if (!(a.xs[k] == b.xs[k])) return false;
+  for (std::size_t k = 0; k < a.us.size(); ++k)
+    if (!(a.us[k] == b.us[k])) return false;
+  return a.published == b.published;
+}
+}  // namespace
+
+// The adaptive deadline counts from the REQUEST stamp (D-053): a request that is already older than the deadline gets
+// no extra iteration (refusals counted) and behaves exactly as RTI-1, bitwise.
+TEST(CentroidalMpc, AdaptiveDeadlineCountsFromTheRequest) {
+  const auto rti1 = adaptiveRun(0, 1e9, 0, false);
+  const auto exhausted = adaptiveRun(2, 20000.0, static_cast<std::int64_t>(30e6), false);  // request 30 ms old
+  const auto ample = adaptiveRun(2, 1e9, 0, false);
+  ASSERT_EQ(exhausted.size(), rti1.size());
+  int refused = 0, extra_ample = 0;
+  for (std::size_t i = 0; i < rti1.size(); ++i) {
+    EXPECT_EQ(exhausted[i].extra, 0);
+    refused += exhausted[i].refused;
+    EXPECT_TRUE(samePlan(exhausted[i], rti1[i])) << "tick " << i;
+  }
+  for (const auto& a : ample) extra_ample += a.extra;
+  EXPECT_GE(refused, 1);
+  EXPECT_GE(extra_ample, 1);
+}
+
+// A plan the gate certified before an extra iteration is kept (D-053): when the extra iteration fails (injected QP
+// failure), that plan is published, bitwise equal to the RTI-1 plan of the same request.
+TEST(CentroidalMpc, AdaptiveKeepsTheCertifiedCandidateWhenAnExtraIterationFails) {
+  const auto rti1 = adaptiveRun(0, 1e9, 0, false);
+  const auto failing = adaptiveRun(2, 1e9, 0, true);
+  int restored = 0;
+  for (std::size_t i = 0; i < std::min(rti1.size(), failing.size()); ++i) {
+    if (!samePlan(failing[i], rti1[i])) {
+      // Only a gate-triggered extra (no certified candidate) may make the runs diverge; it is then rejected.
+      EXPECT_FALSE(failing[i].published) << "tick " << i;
+      break;
+    }
+    if (failing[i].restored) {
+      ++restored;
+      EXPECT_TRUE(failing[i].published);
+    }
+  }
+  std::printf("  [adaptive candidate] restored %d\n", restored);
+  EXPECT_GE(restored, 1);
 }

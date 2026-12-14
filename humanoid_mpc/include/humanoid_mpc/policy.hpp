@@ -47,6 +47,18 @@ struct PolicySample {
   double alpha = 0.0;
 };
 
+// Arrival class of an MPC output at the control thread (D-053). Controller time throughout (the clock the policy is
+// sampled on). A certified plan computed from the state at t0 is due at t0 + delay:
+//   OnTime   - received by t0 + delay: activated at t0 + delay;
+//   Late     - received later, by t0 + delay + max_lateness: activated on receipt (counted; its age at activation is
+//              delay + lateness, bounded by delay + max_lateness, which must lie within the validated policy delays);
+//   Expired  - received after that: discarded, never activated (the previous policy, or the recovery, stays in force);
+//   Rejected - not certified (solver status or gate).
+// Dropped requests (never solved) and budget-refused adaptive iterations are counted separately.
+enum class PolicyArrival { OnTime, Late, Expired, Rejected };
+const char* toString(PolicyArrival a);
+PolicyArrival classifyArrival(bool published, double t0, double t_receipt, double delay, double max_lateness);
+
 // Samples policies without heap allocation (owns its pinocchio::Data and buffers; one per thread).
 class PolicySampler {
  public:

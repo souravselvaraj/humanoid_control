@@ -19,6 +19,19 @@ namespace {
 double usSince(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
 }
+// Keeps the pool's helpers spinning for one MPC request (D-053); they are woken at its start, which overlaps the serial
+// measured-state and configuration phases.
+struct PoolHold {
+  common::WorkerPool* pool;
+  explicit PoolHold(common::WorkerPool* p) : pool(p) {
+    if (pool != nullptr) pool->hold();
+  }
+  ~PoolHold() {
+    if (pool != nullptr) pool->release();
+  }
+  PoolHold(const PoolHold&) = delete;
+  PoolHold& operator=(const PoolHold&) = delete;
+};
 }  // namespace
 
 CentroidalMpc::CentroidalMpc(const model::RobotModel& robot, const Eigen::VectorXd& q_nominal, MpcSettings settings)
@@ -38,6 +51,8 @@ CentroidalMpc::CentroidalMpc(const model::RobotModel& robot, const Eigen::Vector
   const int N = s_.ocp.N;
   xs_.assign(static_cast<std::size_t>(N + 1), Eigen::VectorXd::Zero(CentroidalOcp::kNxq));
   us_.assign(static_cast<std::size_t>(N), Eigen::VectorXd::Zero(CentroidalOcp::kNu));
+  cand_xs_ = xs_;
+  cand_us_ = us_;
   guess_stance_.assign(static_cast<std::size_t>(N + 1), {true, true});
   x_.setZero(CentroidalOcp::kNxq);
   x_ref_.setZero(CentroidalOcp::kNxq);
@@ -141,7 +156,9 @@ MpcTickInfo CentroidalMpc::initialize(double t, const Eigen::VectorXd& q, const 
     reseed_ = true;
     return info;
   }
+  const PoolHold hold(s_.pool_hold ? pool_.get() : nullptr);
   entry_ = std::chrono::steady_clock::now();
+  request_ns_ = monotonicNs();
   ph_ = MpcPhaseTimes{};
   measuredState(q, v, x_);
   ph_.measured_state = usSince(entry_);
@@ -156,13 +173,15 @@ MpcTickInfo CentroidalMpc::initialize(double t, const Eigen::VectorXd& q, const 
 }
 
 MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eigen::VectorXd& v, const planning::GaitPlanner& plan,
-                                  MpcPolicy& out) {
+                                  MpcPolicy& out, std::int64_t request_ns) {
+  request_ns_ = request_ns > 0 ? request_ns : monotonicNs();
   if (!finiteState(q, v, robot_.model().nq, robot_.model().nv)) {
     MpcTickInfo info;
     info.reason = "invalid state";
     reseed_ = true;  // the next valid tick starts from its own measurement
     return info;
   }
+  const PoolHold hold(s_.pool_hold ? pool_.get() : nullptr);
   entry_ = std::chrono::steady_clock::now();
   ph_ = MpcPhaseTimes{};
   measuredState(q, v, x_);
@@ -223,6 +242,7 @@ void CentroidalMpc::applyFault(ocp::SqpStatus& status) {
       break;
     }
     case PlanFault::SolverFailure: status = ocp::SqpStatus::QpFailure; break;
+    case PlanFault::ExtraIterationFailure: ++fault_ticks_; break;  // applied to the extra iteration (solveAndPublish)
   }
 }
 
@@ -246,7 +266,8 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, bool cold, 
   info.stationarity = r.residuals_valid ? r.residuals.stationarity : std::numeric_limits<double>::quiet_NaN();
   info.primal = r.residuals_valid ? r.residuals.maxPrimal() : std::numeric_limits<double>::quiet_NaN();
   ocp::SqpStatus status = r.status;
-  const bool faulted = fault_ticks_ > 0;  // an injected fault is judged as injected (no adaptive iteration repairs it)
+  const bool extra_fault = fault_ticks_ > 0 && fault_ == PlanFault::ExtraIterationFailure;  // judged at the extra iteration
+  const bool faulted = fault_ticks_ > 0 && !extra_fault;  // an injected fault is judged as injected (no adaptive repair)
   if (faulted) applyFault(status);
   info.status = status;
   bool usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
@@ -254,24 +275,45 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, bool cold, 
   info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_, pool_.get());
   ph_.gate += info.gate.gate_us;
   ++ph_.gate_passes;
-  // Adaptive RTI (D-052): bounded extra iterations on a contact transition near the start of the horizon or a rejection
-  // that iterating reduces, within the measured time budget. The gate's criteria are not changed.
+  // Adaptive RTI (D-052; end-to-end deadline D-053): bounded extra iterations on a contact transition near the start of the
+  // horizon or a rejection that iterating reduces. The gate's criteria are not changed.
   auto nonlinear = [](const char* why) {
     return std::strcmp(why, "defect") == 0 || std::strcmp(why, "defect_tail") == 0 || std::strcmp(why, "stance_residual") == 0 ||
            std::strcmp(why, "stance_residual_plan") == 0;
   };
-  const double per_iteration_us = info.solve_us / std::max(1, r.iterations);
+  // Prediction of one more iteration (derivative pass, linearization, QP, step): the larger of this request's measured
+  // iterations and a slowly decaying maximum over recent requests (contact transitions cost more QP iterations), times a
+  // safety factor; plus this request's gate time and the policy copy.
+  const double first_iteration_us = info.solve_us / std::max(1, r.iterations);
+  if (!cold) iteration_cost_us_ = std::max(first_iteration_us, 0.98 * iteration_cost_us_);
+  double gate_us = info.gate.gate_us;
+  bool restored = false;
   while (s_.adaptive_iterations > info.extra_iterations && usable && !faulted) {
     const bool by_gate = !info.gate.pass && nonlinear(info.gate.reason);
     const bool by_transition = transition_near_ && info.extra_iterations == 0;
     if (!by_gate && !by_transition) break;
-    if (usSince(t0) + per_iteration_us > s_.adaptive_budget_us) {
+    const double age_us = 1e-3 * static_cast<double>(monotonicNs() - request_ns_);
+    const double predicted = age_us + s_.adaptive_cost_factor * iteration_cost_us_ + gate_us + 50.0;  // 50 us: the copy
+    info.predicted_end_us = predicted;
+    if (predicted + s_.adaptive_margin_us > s_.adaptive_deadline_us) {
       info.budget_refused = true;
       break;
     }
+    // A plan already certified (the transition trigger with a passing gate) is kept: published if the extra iteration
+    // does not end certified (QP failure, gate rejection). Same request, same measured state and contact schedule.
+    const bool have_candidate = info.gate.pass;
+    PlanGate cand_gate;
+    if (have_candidate) {
+      for (std::size_t k = 0; k < xs_.size(); ++k) cand_xs_[k] = xs_[k];
+      for (std::size_t k = 0; k < us_.size(); ++k) cand_us_[k] = us_[k];
+      cand_gate = info.gate;
+    }
     ocp::SqpSettings s1 = ss;
     s1.max_iterations = 1;
+    const auto t1 = std::chrono::steady_clock::now();
     const ocp::SqpResult r1 = solver_->solve(x_, xs_, us_, s1);
+    const double extra_us = usSince(t1);
+    iteration_cost_us_ = std::max(iteration_cost_us_, extra_us);
     addSqp(r1);
     ++info.extra_iterations;
     if (info.extra_trigger[0] == '\0') info.extra_trigger = by_gate ? "gate" : "transition";
@@ -279,12 +321,28 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, bool cold, 
     info.stationarity = r1.residuals_valid ? r1.residuals.stationarity : std::numeric_limits<double>::quiet_NaN();
     info.primal = r1.residuals_valid ? r1.residuals.maxPrimal() : std::numeric_limits<double>::quiet_NaN();
     status = r1.status;
+    if (extra_fault) {  // test injection: the extra iteration is reported failed (its iterate is kept as computed)
+      --fault_ticks_;
+      status = ocp::SqpStatus::QpFailure;
+    }
     info.status = status;
     usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
     info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_, pool_.get());
+    gate_us = std::max(gate_us, info.gate.gate_us);
     ph_.gate += info.gate.gate_us;
     ++ph_.gate_passes;
+    if (have_candidate && !(usable && info.gate.pass)) {
+      for (std::size_t k = 0; k < xs_.size(); ++k) xs_[k] = cand_xs_[k];
+      for (std::size_t k = 0; k < us_.size(); ++k) us_[k] = cand_us_[k];
+      info.gate = cand_gate;
+      status = ocp::SqpStatus::IterationLimit;
+      info.status = status;
+      usable = true;
+      restored = true;
+      break;  // the certified plan is published; no further iteration
+    }
   }
+  info.candidate_restored = restored;
   info.published = usable && info.gate.pass;
   info.reason = !usable ? "solver" : info.gate.reason;
   const int N = s_.ocp.N;
@@ -319,6 +377,7 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, bool cold, 
     info.horizon_swing = !ocp_->stance(k, Side::Left) || !ocp_->stance(k, Side::Right);
   info.transition_near = transition_near_;
   ph_.total = usSince(entry_);
+  info.request_age_us = 1e-3 * static_cast<double>(monotonicNs() - request_ns_);
   info.phases = ph_;
   return info;
 }

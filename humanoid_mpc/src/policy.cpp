@@ -9,6 +9,24 @@
 
 namespace hc::mpc {
 
+const char* toString(PolicyArrival a) {
+  switch (a) {
+    case PolicyArrival::OnTime: return "on_time";
+    case PolicyArrival::Late: return "late";
+    case PolicyArrival::Expired: return "expired";
+    case PolicyArrival::Rejected: return "rejected";
+  }
+  return "unknown";
+}
+
+PolicyArrival classifyArrival(bool published, double t0, double t_receipt, double delay, double max_lateness) {
+  if (!published) return PolicyArrival::Rejected;
+  const double due = t0 + delay;
+  if (t_receipt <= due + 1e-9) return PolicyArrival::OnTime;
+  if (t_receipt <= due + max_lateness + 1e-9) return PolicyArrival::Late;
+  return PolicyArrival::Expired;
+}
+
 void MpcPolicy::allocate(int horizon, int nxq, int nu) {
   N = horizon;
   xs.assign(static_cast<std::size_t>(N + 1), Eigen::VectorXd::Zero(nxq));

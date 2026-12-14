@@ -352,6 +352,7 @@ int main(int argc, char** argv) {
   bool fell = false;
   Stats mpc_us, wbc_us, mpc_cold, gate_us;
   long adaptive_gate = 0, adaptive_transition = 0, adaptive_refused = 0, adaptive_extra = 0, rej_run = 0, rej_longest = 0, rej_bursts = 0;
+  long adaptive_restored = 0;
   std::array<double, 7> worst_gate{};  // initial state, defects (hlin, hang, pos, ori, joint), plan stance rows
   RegularizationStats reg_stats;
   std::map<std::string, int> reject;
@@ -377,6 +378,7 @@ int main(int argc, char** argv) {
     bool stepping;
     controllers::MpcWbcStatus::RequestTiming rt;
     mpc::MpcTickInfo info;
+    mpc::PolicyArrival arrival;
   };
   struct ActivationRow {
     double t;
@@ -556,7 +558,7 @@ int main(int argc, char** argv) {
     reg_stats.add(ctl.wbc(), out);
     if (!mpc_timing_csv.empty()) {
       if (s.mpc_ticked && timing_rows.size() < timing_rows.capacity())
-        timing_rows.push_back({t, ctl.planner().mode() != planning::GaitMode::Stand, s.last_request, s.mpc_info});
+        timing_rows.push_back({t, ctl.planner().mode() != planning::GaitMode::Stand, s.last_request, s.mpc_info, s.last_arrival});
       if (s.policy_activated && activation_rows.size() < activation_rows.capacity())
         activation_rows.push_back({t, s.activated_seq, s.activated_request_ns, s.activated_ns});
     }
@@ -568,6 +570,7 @@ int main(int argc, char** argv) {
       adaptive_extra += s.mpc_info.extra_iterations;
       if (s.mpc_info.extra_iterations > 0) ++(std::strcmp(s.mpc_info.extra_trigger, "gate") == 0 ? adaptive_gate : adaptive_transition);
       if (s.mpc_info.budget_refused) ++adaptive_refused;
+      if (s.mpc_info.candidate_restored) ++adaptive_restored;
       if (!s.mpc_info.published) {
         ++rej_run;
         rej_longest = std::max(rej_longest, rej_run);
@@ -706,7 +709,7 @@ int main(int argc, char** argv) {
                     "measured_state,shift,plan_sampling,reference_inputs,ocp_config,eval_derivatives,eval_values,linearize,qp_project,"
                     "qp_recreate,qp_pack,qp_solve,qp_unpack,qp_recover,qp_scale,qp_check,line_search,residuals,sqp_logging,sqp_total,gate,"
                     "policy_copy,mpc_total,it0_us,it1_us,it2_us,it3_us,it0_qp,it1_qp,it2_qp,it3_qp,it0_qpsolve,it1_qpsolve,it2_qpsolve,"
-                    "it3_qpsolve\n");
+                    "it3_qpsolve,restored,request_age_us,predicted_end_us,arrival\n");
     auto us = [](std::int64_t a, std::int64_t b) { return 1e-3 * static_cast<double>(a - b); };
     for (const auto& r : timing_rows) {
       const auto& i = r.info;
@@ -726,7 +729,7 @@ int main(int argc, char** argv) {
       for (float v : p.iter_us) std::fprintf(f, ",%.1f", static_cast<double>(v));
       for (int v : p.iter_qp_iterations) std::fprintf(f, ",%d", v);
       for (float v : p.iter_qp_solve_us) std::fprintf(f, ",%.1f", static_cast<double>(v));
-      std::fprintf(f, "\n");
+      std::fprintf(f, ",%d,%.1f,%.1f,%s\n", i.candidate_restored, i.request_age_us, i.predicted_end_us, mpc::toString(r.arrival));
     }
     for (const auto& a : activation_rows)
       std::fprintf(f, "act,%.3f,%llu,,,,,,,,,,,,,,,,,,,,,,,,,%.1f\n", a.t, static_cast<unsigned long long>(a.seq), us(a.activated_ns, a.request_ns));
@@ -740,10 +743,16 @@ int main(int argc, char** argv) {
   for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);
   std::printf(" | cold start %.1f ms | per tick median %.2f ms, P99 %.2f, max %.2f (lockstep: not fed back to time)\n",
               mpc_cold.max() * 1e-3, mpc_us.pct(0.5) * 1e-3, mpc_us.pct(0.99) * 1e-3, mpc_us.max() * 1e-3);
-  std::printf("adaptive RTI (D-052, max %d extra, budget %.0f us): extra iterations %ld (ticks triggered by the gate %ld, by a contact transition %ld), "
-              "refused by the budget %ld | rejection bursts (>= 3 consecutive) %ld, longest %ld solves\n",
-              ccfg.getInt("mpc.adaptive_iterations", 0), ccfg.getDouble("mpc.adaptive_budget_us", 15000.0), adaptive_extra, adaptive_gate,
-              adaptive_transition, adaptive_refused, rej_bursts + (rej_run >= 3 ? 1 : 0), rej_longest);
+  std::printf("adaptive RTI (D-052/D-053, max %d extra, deadline %.0f us from the request, margin %.0f us): extra iterations %ld (ticks triggered by "
+              "the gate %ld, by a contact transition %ld), refused by the budget %ld | rejection bursts (>= 3 consecutive) %ld, longest %ld solves | "
+              "certified candidates restored %ld\n",
+              ccfg.getInt("mpc.adaptive_iterations", 0), ccfg.getDouble("mpc.adaptive_deadline_us", 1e6 * ccfg.getDouble("mpc.policy_delay")),
+              ccfg.getDouble("mpc.adaptive_margin_us", 1000.0), adaptive_extra, adaptive_gate, adaptive_transition, adaptive_refused,
+              rej_bursts + (rej_run >= 3 ? 1 : 0), rej_longest, adaptive_restored);
+  std::printf("policy arrivals (D-053; controller time): on time %ld, late (activated on receipt, <= %.0f ms late) %ld, expired (discarded) %ld, "
+              "rejected %ld | inputs dropped %ld\n",
+              s.policies_on_time, 1e3 * ccfg.getDouble("mpc.max_policy_lateness", 0.01), s.policies_late, s.policies_expired,
+              s.policies_rejected, s.inputs_dropped);
   std::printf("gate (every plan, D-041): time median %.0f us, P99 %.0f, max %.0f | max initial-state error %.1e | max defects: hbar lin %.1e m/s, "
               "hbar ang %.1e m^2/s, base pos %.1e m, ori %.1e rad, joints %.1e rad | max plan stance rows (k >= 1) %.1e m/s\n",
               gate_us.pct(0.5), gate_us.pct(0.99), gate_us.max(), worst_gate[0], worst_gate[1], worst_gate[2], worst_gate[3], worst_gate[4],

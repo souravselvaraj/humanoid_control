@@ -9,6 +9,10 @@
 // - Synchronization: a release/acquire generation counter. Helpers spin for at most spin_us after their last item (the
 //   MPC issues several back-to-back regions per solve), then block on a condition variable (between MPC ticks).
 //   Completion is an atomic countdown the caller spins on.
+// - hold() / release(): while held, idle helpers spin instead of sleeping, and hold() wakes sleeping ones. The MPC holds
+//   the pool for one request, so regions after a long serial phase (the HPIPM solve) do not pay a wake-up from a deep
+//   idle state, and the wake-up at the start of a request overlaps the serial configuration. Costs: the helper cores
+//   spin (with pause) for the request's duration.
 // - f must not throw (it runs inside the MPC's real-time path); f must not call run() (no nesting) and must not use
 //   Eigen or OpenMP parallelism (EIGEN_DONT_PARALLELIZE is defined project-wide).
 // - threads() == 1: no helper threads; run() is the serial loop (the reference).
@@ -60,6 +64,17 @@ class WorkerPool {
 
   int threads() const { return threads_; }
 
+  // Keep idle helpers spinning (and wake sleeping ones) until release(). Called by the region-issuing thread.
+  void hold() {
+    if (threads_ == 1) return;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      hold_.store(true, std::memory_order_release);
+    }
+    cv_.notify_all();
+  }
+  void release() { hold_.store(false, std::memory_order_release); }
+
   // f(i) for i in [0, n); returns when every call has returned. Call from one thread at a time (the MPC thread).
   template <class F>
   void run(int n, F& f) {
@@ -101,16 +116,21 @@ class WorkerPool {
       // Bounded spin for the next region, then sleep until one is issued (or shutdown).
       const auto spin_end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(spin_ns_);
       std::uint64_t g = generation_.load(std::memory_order_acquire);
-      while (g == seen && !stop_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < spin_end) {
+      while (g == seen && !stop_.load(std::memory_order_acquire) &&
+             (hold_.load(std::memory_order_acquire) || std::chrono::steady_clock::now() < spin_end)) {
         pause();
         g = generation_.load(std::memory_order_acquire);
       }
       if (g == seen && !stop_.load(std::memory_order_acquire)) {
         std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [&] { return generation_.load(std::memory_order_acquire) != seen || stop_.load(std::memory_order_acquire); });
+        cv_.wait(lock, [&] {
+          return generation_.load(std::memory_order_acquire) != seen || stop_.load(std::memory_order_acquire) ||
+                 hold_.load(std::memory_order_acquire);
+        });
         g = generation_.load(std::memory_order_acquire);
       }
       if (stop_.load(std::memory_order_acquire)) return;
+      if (g == seen) continue;  // woken by hold(): spin for the next region
       seen = g;
       const int n = n_;
       void* const ctx = ctx_;
@@ -139,6 +159,7 @@ class WorkerPool {
   std::atomic<std::uint64_t> generation_{0};
   std::atomic<int> remaining_{0};
   std::atomic<bool> stop_{false};
+  std::atomic<bool> hold_{false};
   // Region data: written by the caller before the release increment of generation_, read by helpers after acquiring it.
   void* ctx_ = nullptr;
   void (*call_)(void*, int) = nullptr;

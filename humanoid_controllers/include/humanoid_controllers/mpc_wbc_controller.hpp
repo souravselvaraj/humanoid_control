@@ -85,7 +85,11 @@ struct MpcWbcStatus {
   double policy_age = 0.0;             // t - t0 of the active policy [s]
   mpc::PolicySample sample;            // policy sample of this tick (valid if policy_ok)
   // Realtime scheduler (M8): MPC solves on a worker thread
-  long deadline_misses = 0;            // policies that arrived after t0 + policy_delay (activated on arrival)
+  long deadline_misses = 0;            // certified policies received after t0 + policy_delay (late + expired)
+  // Arrival classes (D-053, mpc::PolicyArrival): late = activated on receipt within mpc.max_policy_lateness; expired =
+  // certified but later than that, discarded (never activated).
+  long policies_on_time = 0, policies_late = 0, policies_expired = 0, policies_rejected = 0;
+  mpc::PolicyArrival last_arrival = mpc::PolicyArrival::OnTime;
   long inputs_dropped = 0;             // MPC inputs never solved: overwritten before the worker took them (worker busy;
                                        // counted by the worker from the input sequence numbers, D-041)
   long outputs_lost = 0;               // worker outputs overwritten before the RT thread collected them
@@ -260,6 +264,7 @@ class MpcWbcController {
   void publishPending(int slot, double t);
   void lockstepTiming(std::int64_t request_ns, int slot);
   double mpc_start_ = 1.0, mpc_period_ = 0.02, policy_delay_ = 0.02, next_mpc_ = 0.0, unload_time_ = 0.1;
+  double max_lateness_ = 0.01;  // [s] mpc.max_policy_lateness (D-053)
   double recovery_start_ = 0.0;
   double stale_since_ = -1.0;  // [s] start of the current stale streak (< 0: none)
   std::array<double, 2> mismatch_since_{{-1.0, -1.0}};

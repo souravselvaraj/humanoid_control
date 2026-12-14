@@ -72,3 +72,21 @@ TEST(WorkerPool, CleanShutdown) {
 TEST(WorkerPool, RefusesAMismatchedCpuList) {
   EXPECT_THROW(WorkerPool(3, 10.0, {0}), std::invalid_argument);
 }
+
+// hold() / release() (D-053): held helpers keep spinning across gaps longer than the spin window (the HPIPM solve
+// between two regions of one MPC request), sleeping ones are woken by hold(); regions stay correct either way.
+TEST(WorkerPool, HoldKeepsHelpersAvailableAcrossLongGaps) {
+  WorkerPool pool(3, 20.0);
+  std::vector<int> out(12, 0);
+  for (int rep = 0; rep < 50; ++rep) {
+    pool.hold();
+    for (int region = 0; region < 3; ++region) {
+      std::this_thread::sleep_for(std::chrono::microseconds(500));  // longer than the spin window
+      auto f = [&](int i) { out[static_cast<std::size_t>(i)] = rep * 10 + region; };
+      pool.run(12, f);
+      for (int v : out) ASSERT_EQ(v, rep * 10 + region);
+    }
+    pool.release();
+    std::this_thread::sleep_for(std::chrono::microseconds(200));  // helpers go back to sleep
+  }
+}

@@ -76,6 +76,7 @@ def main():
     ap.add_argument('--bin', default=os.path.join(ROOT, 'build/release/apps/g1_mpc_sim'))
     ap.add_argument('--config-dir', default='')
     ap.add_argument('--cooldown', type=float, default=5.0)
+    ap.add_argument('--record-cpus', default='', help='further CPUs to record (pool helpers), e.g. 4,5,2')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     variants = []
@@ -83,6 +84,7 @@ def main():
         name, _, args = v.partition('=')
         variants.append((name, shlex.split(args)))
     cpus = [a.cpu_rt] + ([a.cpu_mpc] if a.realtime else [])
+    cpus += [int(c) for c in a.record_cpus.split(',') if c and int(c) not in cpus]
     rows = []
     manifest = os.path.join(a.out, 'runs.csv')
     for seed in [int(s) for s in a.seeds.split(',')]:

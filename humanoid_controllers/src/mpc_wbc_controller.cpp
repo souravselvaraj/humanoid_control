@@ -40,10 +40,15 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.ocp.terminal_factor = c.getDouble("mpc.terminal_factor", s.ocp.terminal_factor);
   s.iterations_after_reject = c.getInt("mpc.iterations_after_reject", s.iterations);
   s.adaptive_iterations = c.getInt("mpc.adaptive_iterations", s.adaptive_iterations);  // D-052 (0: RTI baseline)
-  s.adaptive_budget_us = c.getDouble("mpc.adaptive_budget_us", s.adaptive_budget_us);
+  if (c.has("mpc.adaptive_budget_us"))  // D-053: the budget counted from inside the solve is replaced by an end-to-end deadline
+    throw std::invalid_argument("mpc.adaptive_budget_us was replaced by mpc.adaptive_deadline_us (from the request) and mpc.adaptive_margin_us");
+  s.adaptive_deadline_us = c.getDouble("mpc.adaptive_deadline_us", 1e6 * c.getDouble("mpc.policy_delay", 0.02));
+  s.adaptive_margin_us = c.getDouble("mpc.adaptive_margin_us", s.adaptive_margin_us);
+  s.adaptive_cost_factor = c.getDouble("mpc.adaptive_cost_factor", s.adaptive_cost_factor);
   // Stage-parallel evaluation (D-053): pool participants (1: serial), helper CPUs "a,b,c" (threads - 1 of them, or none).
   s.threads = c.getInt("mpc.threads", s.threads);
   s.pool_spin_us = c.getDouble("mpc.pool_spin_us", s.pool_spin_us);
+  s.pool_hold = c.getBool("mpc.pool_hold", s.pool_hold);
   const std::string cpus = c.getString("mpc.thread_cpus", "");
   for (std::size_t a = 0; a < cpus.size();) {
     const std::size_t b = std::min(cpus.find(',', a), cpus.size());
@@ -193,6 +198,9 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   mpc_start_ = c.getDouble("mpc.start_time");
   mpc_period_ = c.getDouble("mpc.dt");
   policy_delay_ = c.getDouble("mpc.policy_delay");
+  // A late policy is activated only within this lateness (its age then stays within policy_delay + max_lateness; D-053).
+  max_lateness_ = c.getDouble("mpc.max_policy_lateness", max_lateness_);
+  if (max_lateness_ < 0.0) throw std::invalid_argument("mpc.max_policy_lateness must be >= 0");
   unload_time_ = c.getDouble("gait.unload_time");
   if (policy_delay_ < 0.0 || policy_delay_ > (kPendingSlots - 2) * mpc_period_ + 1e-12)
     throw std::invalid_argument("mpc.policy_delay must be in [0, 2 mpc.dt] (pending-policy ring)");
@@ -260,7 +268,8 @@ void MpcWbcController::workerLoop() {
     o.request_ns = in.request_ns;
     o.request_published_ns = in.request_published_ns;
     o.worker_start_ns = start_ns;
-    o.info = in.initialize ? mpc_->initialize(in.t, in.q, in.v, in.planner, o.policy) : mpc_->update(in.t, in.q, in.v, in.planner, o.policy);
+    o.info = in.initialize ? mpc_->initialize(in.t, in.q, in.v, in.planner, o.policy)
+                           : mpc_->update(in.t, in.q, in.v, in.planner, o.policy, in.request_ns);
     o.published = o.info.published;
     o.solve_done_ns = mpc::monotonicNs();
     o.output_published_ns = o.solve_done_ns;  // the hand-over itself is an index exchange (no copy)
@@ -295,16 +304,23 @@ void MpcWbcController::collectWorkerOutput(double t) {
   st_.mpc_ticked = true;
   ++st_.mpc_ticks;
   st_.last_arrival_age = t - o.t0;
+  const mpc::PolicyArrival arrival = mpc::classifyArrival(o.published, o.t0, t, policy_delay_, max_lateness_);
+  st_.last_arrival = arrival;
+  switch (arrival) {
+    case mpc::PolicyArrival::OnTime: ++st_.policies_on_time; break;
+    case mpc::PolicyArrival::Late: ++st_.policies_late; ++st_.deadline_misses; break;
+    case mpc::PolicyArrival::Expired: ++st_.policies_expired; ++st_.deadline_misses; break;
+    case mpc::PolicyArrival::Rejected: ++st_.policies_rejected; break;
+  }
   if (!o.published) return;
   ++st_.mpc_published;
+  if (arrival == mpc::PolicyArrival::Expired) return;  // certified but too late: never activated (D-053)
   const int slot = freePendingSlot();
   pending_[static_cast<std::size_t>(slot)] = o.policy;  // same dimensions: no allocation
   pending_used_[static_cast<std::size_t>(slot)] = true;
   pending_seq_[static_cast<std::size_t>(slot)] = o.seq;
   pending_request_ns_[static_cast<std::size_t>(slot)] = o.request_ns;
-  const double due = o.t0 + policy_delay_;
-  if (t > due + 1e-9) ++st_.deadline_misses;
-  pending_at_[static_cast<std::size_t>(slot)] = std::max(due, t);
+  pending_at_[static_cast<std::size_t>(slot)] = std::max(o.t0 + policy_delay_, t);  // late: on receipt
 }
 
 // Lockstep: the request is solved inline; its stamps are the solve's (D-053).
@@ -312,6 +328,10 @@ void MpcWbcController::lockstepTiming(std::int64_t request_ns, int slot) {
   const std::int64_t done = mpc::monotonicNs();
   ++input_seq_;
   st_.last_request = {input_seq_, request_ns, request_ns, request_ns, done, done, done};
+  // Lockstep: the solve takes no simulated time, so a certified policy is always on time (activated at t0 + delay).
+  if (st_.mpc_info.published) ++st_.policies_on_time;
+  else ++st_.policies_rejected;
+  st_.last_arrival = st_.mpc_info.published ? mpc::PolicyArrival::OnTime : mpc::PolicyArrival::Rejected;
   pending_seq_[static_cast<std::size_t>(slot)] = input_seq_;
   pending_request_ns_[static_cast<std::size_t>(slot)] = request_ns;
 }
@@ -955,7 +975,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
         const int slot = freePendingSlot();
         const common::RobotState& ms = diag_mpc_state != nullptr ? *diag_mpc_state : state;
         const std::int64_t req = mpc::monotonicNs();
-        st_.mpc_info = mpc_->update(t, ms.q, ms.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+        st_.mpc_info = mpc_->update(t, ms.q, ms.v, planner_, pending_[static_cast<std::size_t>(slot)], req);
         lockstepTiming(req, slot);
         st_.max_shift = std::max(st_.max_shift, st_.mpc_info.shifted);
         st_.mpc_ticked = true;
