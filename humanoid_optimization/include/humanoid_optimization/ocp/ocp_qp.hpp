@@ -15,6 +15,10 @@
 #include <string>
 #include <vector>
 
+namespace hc::common {
+class WorkerPool;
+}  // namespace hc::common
+
 namespace hc::ocp {
 
 using Eigen::MatrixXd;
@@ -147,8 +151,13 @@ class KktChecker {
   explicit KktChecker(const std::vector<StageDims>& dims);
   KktResiduals compute(const OcpQp& qp, const OcpQpSolution& sol, double equality_tol = 0.0);
   void setComputeStationarityScale(bool on) { with_scale_ = on; }
+  // Stages on a worker pool (D-053; non-owning; nullptr: serial). Residual maxima are identical to the serial loop.
+  void setWorkerPool(common::WorkerPool* pool) { pool_ = pool; }
 
  private:
+  void computeStage(int k, const OcpQp& qp, const OcpQpSolution& sol, double equality_tol, KktResiduals& res);
+  std::vector<KktResiduals> stage_res_;
+  common::WorkerPool* pool_ = nullptr;
   std::vector<VectorXd> gu_, gx_;  // per-stage gradient scratch
   std::vector<VectorXd> au_, ax_;  // per-stage |term| sums (stationarity scale)
   bool with_scale_ = false;

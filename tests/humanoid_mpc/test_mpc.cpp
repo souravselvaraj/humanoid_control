@@ -17,6 +17,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <random>
 #include <string>
 
@@ -354,4 +355,123 @@ TEST(CentroidalMpc, AdaptiveRtiAddsBoundedIterationsAtContactTransitionsWithinIt
   EXPECT_LE(ample.worst_defect_ratio, base.worst_defect_ratio);
   EXPECT_EQ(none.extra, 0);
   EXPECT_GE(none.refused, 1);
+}
+
+// D-053: stage-parallel evaluation and the removed redundant SQP work must not change any number.
+namespace {
+struct TickRecord {
+  bool published = false;
+  std::string reason;
+  std::vector<VectorXd> xs, us;
+  double defect_pos = 0.0, stance_res = 0.0;
+};
+// Step in place through a lift-off and an EARLY touchdown (planner clock jump: contact modes of the first stages change),
+// with RTI `iterations` per tick and a pool of `threads`.
+std::vector<TickRecord> stepInPlaceRun(int threads, int iterations) {
+  const auto& m = robot().model();
+  const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
+  pinocchio::Data d(m);
+  pinocchio::framesForwardKinematics(m, d, q);
+  const Eigen::Vector3d c = pinocchio::centerOfMass(m, d, q);
+  planning::GaitSettings gs;
+  gs.t_start = 0.9;
+  planning::GaitPlanner plan(gs);
+  const std::array<pinocchio::SE3, 2> soles{{d.oMf[robot().soleFrame(model::Side::Left)], d.oMf[robot().soleFrame(model::Side::Right)]}};
+  plan.reset(0.0, soles[0], soles[1], c);
+  plan.setMode(planning::GaitMode::StepInPlace);
+  mpc::MpcSettings s;
+  s.iterations = iterations;
+  s.threads = threads;
+  mpc::CentroidalMpc mp(robot(), q, s);
+  mpc::MpcPolicy pol = mp.makePolicy();
+  mpc::PolicySampler sampler(robot());
+  mpc::PolicySample smp;
+  sampler.allocate(smp);
+  double t = 0.8;
+  plan.update(t, {false, false}, soles);
+  std::vector<TickRecord> out;
+  mp.initialize(t, q, VectorXd::Zero(m.nv), plan, pol);
+  for (int k = 0; k < 55; ++k) {
+    t += 0.02;
+    const bool touch = t >= 1.76 - 1e-9;
+    plan.update(t, {touch, touch}, soles);
+    if (!sampler.sample(pol, t, smp)) break;
+    const mpc::MpcTickInfo info = mp.update(t, smp.q, smp.v, plan, pol);
+    TickRecord r;
+    r.published = info.published;
+    r.reason = info.reason;
+    r.xs = mp.plannedStates();
+    r.us = mp.plannedInputs();
+    r.defect_pos = info.gate.defect_pos;
+    r.stance_res = info.gate.stance_res_lin;
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+}  // namespace
+
+// The persistent pool's regions (stage evaluation, linearization, equality projection and recovery, KKT check, gate
+// evaluations) give plans and gate verdicts EXACTLY equal (==, not a tolerance) to the serial loops, tick after tick,
+// for RTI-1 and RTI-2: stages write only their own storage and every reduction runs in stage order.
+TEST(ParallelMpc, StageParallelPlansAreBitwiseEqualToSerial) {
+  for (int iterations : {1, 2}) {
+    const auto serial = stepInPlaceRun(1, iterations);
+    ASSERT_GE(serial.size(), 50u);
+    for (int threads : {2, 4}) {
+      const auto par = stepInPlaceRun(threads, iterations);
+      ASSERT_EQ(par.size(), serial.size());
+      for (std::size_t i = 0; i < serial.size(); ++i) {
+        ASSERT_EQ(par[i].published, serial[i].published) << "tick " << i;
+        ASSERT_EQ(par[i].reason, serial[i].reason) << "tick " << i;
+        ASSERT_EQ(par[i].defect_pos, serial[i].defect_pos) << "tick " << i;
+        ASSERT_EQ(par[i].stance_res, serial[i].stance_res) << "tick " << i;
+        for (std::size_t k = 0; k < serial[i].xs.size(); ++k) ASSERT_TRUE(par[i].xs[k] == serial[i].xs[k]) << "tick " << i << " stage " << k;
+        for (std::size_t k = 0; k < serial[i].us.size(); ++k) ASSERT_TRUE(par[i].us[k] == serial[i].us[k]) << "tick " << i << " stage " << k;
+      }
+    }
+  }
+}
+
+// Full-step SQP without the final linearization (D-053): the iterate is unchanged by it, and resuming (calling solve()
+// again on the returned trajectory) evaluates exactly the skipped linearization: two 1-iteration solves equal one
+// 2-iteration solve, bitwise, serial or on a pool.
+TEST(ParallelMpc, ResumedSolveEqualsOneLongerSolve) {
+  const auto& m = robot().model();
+  const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
+  pinocchio::Data d(m);
+  pinocchio::framesForwardKinematics(m, d, q);
+  mpc::CentroidalOcp ocp(robot(), mpc::CentroidalSettings{});
+  ocp.setAnchor(model::Side::Left, d.oMf[robot().soleFrame(model::Side::Left)]);
+  ocp.setAnchor(model::Side::Right, d.oMf[robot().soleFrame(model::Side::Right)]);
+  const VectorXd x_ref = mpc::CentroidalOcp::stateFromConfiguration(q);
+  ocp.setStateReference(x_ref);
+  ocp.setInputReference(ocp.gravityCompensation(x_ref));
+  VectorXd x0 = x_ref;
+  x0(0) = 0.15;  // CoM velocity 0.15 m/s (a push)
+  x0(7) += 0.01;  // base y offset 1 cm
+  const int N = ocp.horizon();
+  auto solveWith = [&](std::vector<int> chunks, bool final_lin, int threads) {
+    std::vector<VectorXd> xs(static_cast<std::size_t>(N + 1), x0), us(static_cast<std::size_t>(N), ocp.inputReference(0));
+    ocp::SqpSolver solver(ocp, qp::HpipmMode::Balance, 10, 100, ocp::QpStrategy::ProjectEqualities);
+    std::unique_ptr<common::WorkerPool> pool;
+    if (threads > 1) {
+      pool = std::make_unique<common::WorkerPool>(threads);
+      solver.setWorkerPool(pool.get());
+    }
+    for (std::size_t c = 0; c < chunks.size(); ++c) {
+      ocp::SqpSettings ss;
+      ss.max_iterations = chunks[c];
+      ss.line_search = false;
+      ss.final_linearization = final_lin;
+      const ocp::SqpResult r = solver.solve(x0, xs, us, ss);
+      EXPECT_TRUE(r.status == ocp::SqpStatus::IterationLimit || r.status == ocp::SqpStatus::Converged) << ocp::toString(r.status);
+      EXPECT_EQ(r.residuals_valid, final_lin);
+    }
+    return std::make_pair(xs, us);
+  };
+  const auto two = solveWith({2}, true, 1);
+  for (const auto& other : {solveWith({2}, false, 1), solveWith({1, 1}, false, 1), solveWith({1, 1}, false, 4), solveWith({2}, true, 4)}) {
+    for (int k = 0; k <= N; ++k) ASSERT_TRUE(other.first[static_cast<std::size_t>(k)] == two.first[static_cast<std::size_t>(k)]) << "stage " << k;
+    for (int k = 0; k < N; ++k) ASSERT_TRUE(other.second[static_cast<std::size_t>(k)] == two.second[static_cast<std::size_t>(k)]) << "stage " << k;
+  }
 }

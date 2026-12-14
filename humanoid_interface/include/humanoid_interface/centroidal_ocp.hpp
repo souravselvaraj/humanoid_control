@@ -16,6 +16,7 @@
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
 
+#include <pinocchio/multibody/data.hpp>
 #include <pinocchio/spatial/se3.hpp>
 
 #include <array>
@@ -58,6 +59,8 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   void differenceJacobian(int k, const Eigen::VectorXd& x0, const Eigen::VectorXd& x1, Eigen::MatrixXd& J) const override;
   void evaluate(int k, const Eigen::VectorXd& x, const Eigen::VectorXd& u, bool derivatives,
                 ocp::StageEvaluation& e) const override;
+  // Every stage owns its pinocchio::Data and scratch (work_[k]); differenceJacobian(k) uses work_[k] (D-053).
+  bool parallelStages() const override { return true; }
 
   // ---- problem data (time-varying through masks; set between solves) ----
   void setStance(int k, bool left, bool right);
@@ -93,6 +96,11 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   // rule, clamped), any residual moment about the ZMP shared as sole torques.
   Eigen::VectorXd referenceInput(const Eigen::VectorXd& x, bool left, bool right, const Eigen::Vector3d& com_acc,
                                  const Eigen::Vector3d& zmp) const;
+  // The same two references, computed in the caller's Pinocchio workspace into u (resized to kNu; no allocation once
+  // sized; D-053). Bitwise equal to the allocating versions (the sole placements are the same products oMi * placement).
+  void referenceInput(pinocchio::Data& data, const Eigen::VectorXd& x, bool left, bool right, const Eigen::Vector3d& com_acc,
+                      const Eigen::Vector3d& zmp, Eigen::VectorXd& u) const;
+  void referenceInput(pinocchio::Data& data, const Eigen::VectorXd& x, bool left, bool right, Eigen::VectorXd& u) const;
   // Upper bound on a stance foot's normal force (world z) at stage k (hard input box; +inf: none). Used to
   // ramp the load off a foot before a planned lift-off.
   void setNormalForceLimit(int k, model::Side side, double fz_max);
@@ -111,6 +119,7 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
     Eigen::Vector3d com;
   };
   SoleState soleState(const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;
+  SoleState soleState(pinocchio::Data& d, const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;  // caller's workspace
 
   // Diagnostics (allocates; NOT for real-time use; D-047): stage k's cost by group and its active constraints at
   // (x, u) (u ignored at k = N). Groups of 1/2 |W (.)|^2, terminal factor included: hbar lin, hbar ang, base

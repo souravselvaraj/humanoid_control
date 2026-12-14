@@ -17,6 +17,10 @@
 #include <memory>
 #include <vector>
 
+namespace hc::common {
+class WorkerPool;
+}  // namespace hc::common
+
 namespace hc::ocp {
 
 enum class SqpStatus {
@@ -76,6 +80,13 @@ struct SqpSettings {
   double penalty_factor = 1.1;  // kappa in Powell's update mu_k = max(kappa |lambda|, (mu_{k-1} + kappa |lambda|) / 2)
   KktTolerances qp_acceptance{1e-6, 1e-7, 1e-8, 1e-6};  // independent check of each QP solution
   qp::HpipmSettings qp;
+  // Evaluate derivatives, linearize and compute the NLP residuals at the iterate returned after the LAST iteration (D-053).
+  // Needed for the convergence test of the last iteration, the residual-based RTI stop, residuals and lastQp() at the
+  // returned iterate. A fixed-iteration RTI whose caller certifies the plan independently (the MPC's gate) does not
+  // need it: without it, solve() returns with status IterationLimit, residuals_valid = false, and lastQp() holding the
+  // linearization the last QP was built from. Calling solve() again on the returned trajectory then evaluates exactly
+  // the linearization that was skipped, so a later continuation (adaptive RTI) computes nothing twice.
+  bool final_linearization = true;
 };
 
 // KKT residuals of the nonlinear problem at an iterate (QP KKT of its linearization at step 0).
@@ -130,7 +141,8 @@ struct SqpResult {
   SqpStatus status = SqpStatus::InvalidInput;
   StopReason stop = StopReason::Failure;
   int iterations = 0;
-  NlpResiduals residuals;  // at the returned iterate (valid when iterations > 0)
+  NlpResiduals residuals;  // at the returned iterate (valid when residuals_valid)
+  bool residuals_valid = false;  // false: no linearization at the returned iterate (final_linearization off, or failure)
   int qp_iterations = 0;   // total interior-point iterations
   SqpTimings timings;
   double time_total_us = 0.0;
@@ -147,6 +159,11 @@ class SqpSolver {
   SqpResult solve(const VectorXd& x_init, std::vector<VectorXd>& xs, std::vector<VectorXd>& us, const SqpSettings& settings);
 
   const std::vector<SqpIterationInfo>& iterationLog() const { return log_; }
+  // Stage-local work on a persistent worker pool (D-053; non-owning; nullptr: serial). Evaluation and linearization use
+  // it only if problem.parallelStages(); the QP backend (projection, recovery) and the KKT checker always may. Each is a
+  // separate fork-join region, so no stage's scratch is used by two regions at once (linearize(k) uses the problem's
+  // stage k+1 scratch through differenceJacobian). Results are identical to the serial loops.
+  void setWorkerPool(common::WorkerPool* pool);
   const OcpQpSolution& lastQpSolution() const { return qp_sol_; }  // multipliers of the last QP
   const OcpQp& lastQp() const { return qp_; }                      // linearization at the returned iterate
 
@@ -174,6 +191,8 @@ class SqpSolver {
   std::vector<VectorXd> xs_trial_, us_trial_, defect_, tangent_;
   std::vector<MatrixXd> jac_;
   std::vector<SqpIterationInfo> log_;
+  std::vector<char> stage_ok_;              // per-stage finiteness of an evaluation pass
+  common::WorkerPool* pool_ = nullptr;      // problem-stage regions (null unless the problem allows it)
 };
 
 // Receding-horizon warm start: shift the trajectory one stage forward in time, repeating the last

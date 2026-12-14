@@ -142,6 +142,27 @@ So A_k = J_d F_x, B_k = J_d F_u, b_k = d_k. In Euclidean space J_d = I.
    - **Full SQP** (initialization and offline testing): iterate until all NLP residuals are below tolerance → `Converged`.
    - **RTI / iteration-limited**: stop after a fixed number of iterations → `IterationLimit`, with the same residuals reported. Whether that is sufficient is a closed-loop question, measured, not assumed (BENCHMARKS.md).
 
+### Work that full-step RTI does not need (D-053)
+One SQP iteration from an evaluated, linearized iterate z costs: QP (projection, HPIPM, recovery, independent KKT check), the step z⁺ = z ⊕ Δ, and then the work below. Each removal leaves every iterate bitwise unchanged.
+
+| computation | used for | full step (`line_search = false`) |
+|---|---|---|
+| penalty μ, merit φ(z), directional derivative D | the Armijo test | **not computed**: the step is taken whatever φ is |
+| value evaluation at the trial point z⁺ | φ(z⁺) for Armijo; finiteness of z⁺ | **not computed**: the derivative pass at z⁺ (next iteration) evaluates the same values; after the last iteration the gate does |
+| derivative pass, linearization at z⁺ | the next iteration's QP | kept for every iteration that continues |
+| NLP residuals at z⁺ (KKT check of the linearization at Δ = 0) | convergence test, reported residuals | kept for intermediate iterations (the convergence test can end an SQP early); **not computed after the last one** when `final_linearization` is off |
+
+- **Last iteration.** With `final_linearization` off, `solve()` returns z⁺ with status `IterationLimit` and `residuals_valid = false`. Nothing about z⁺ is claimed by the solver. The MPC's gate (§14) evaluates z⁺ itself (dynamics defects F(x_k, u_k) ⊖ x_{k+1} and every original constraint, nonlinearly) and is the certificate; it never used the solver's residuals. The cold start keeps the final linearization: its convergence test needs it.
+- **Resuming.** In full-step RTI the only state carried from one iteration to the next is the trajectory z. The QP is solved without warm start and the multipliers enter only φ (unused) and the residuals (diagnostic). So calling `solve()` again on the returned z first evaluates exactly the linearization the previous call skipped, and k₁ + k₂ iterations in two calls equal k₁ + k₂ iterations in one call, bitwise (test `ParallelMpc.ResumedSolveEqualsOneLongerSolve`). Adaptive RTI previously computed that linearization twice.
+- **Finiteness.** A non-finite trial point is caught by the next derivative pass (`EvaluationFailure`) or, after the last iteration, by the gate (`non_finite`, which now also marks the plan unusable as a warm start). Before, the trial evaluation returned `LineSearchFailure`. In both cases the plan is rejected and the next tick re-seeds.
+- **Pass counts per warm tick** (derivative / value / gate): RTI-1 2 / 1 / 1 → 1 / 0 / 1; RTI-2 3 / 2 / 1 → 2 / 0 / 1.
+
+### Stage-parallel evaluation (D-053)
+The per-stage work of an iteration is independent across stages: stage evaluation (Pinocchio, one `pinocchio::Data` per stage), linearization (A_k = J_d F_x, B_k = J_d F_u, bounds), equality projection and its recovery (per-stage QR of the input Jacobian), the KKT check (per-stage residual maxima) and the gate's nonlinear evaluations. The Riccati recursion inside HPIPM is sequential and stays serial.
+- A persistent fork-join pool (`common::WorkerPool`) runs each phase as one region. Stage k runs on participant k mod T, writes only stage-k storage, and every cross-stage quantity (status, counters, residual maxima, the gate's first failing criterion) is reduced afterwards in stage order. The result is therefore independent of timing and equal to the serial loop (test `ParallelMpc.StageParallelPlansAreBitwiseEqualToSerial`, exact equality).
+- Regions do not overlap: linearize(k) writes the problem's stage-(k+1) scratch through `differenceJacobian`, which evaluate(k+1) also uses, so evaluation and linearization are separate regions. The gate runs after the solver's regions have joined.
+- The KKT checker's objective (a diagnostic, never used for acceptance) is now the sum of per-stage sums, so its last bits differ from the old running sum. Every residual maximum is unchanged.
+
 ### Soft (relaxed) constraints in the SQP
 A soft row lb − s_l ≤ v ≤ ub + s_u with s ≥ 0 adds z_l s_l + ½ Z_l s_l² (and likewise for the upper side) to the cost. Small Z > 0 regularizes HPIPM.
 

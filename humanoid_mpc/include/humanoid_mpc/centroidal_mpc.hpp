@@ -11,6 +11,7 @@
 // Not real-time safe (allocates in diagnostics); it runs in the MPC thread (M8) or in lockstep (sim).
 #pragma once
 
+#include "humanoid_common/worker_pool.hpp"
 #include "humanoid_interface/centroidal_ocp.hpp"
 #include "humanoid_mpc/plan_gate.hpp"
 #include "humanoid_mpc/policy.hpp"
@@ -48,6 +49,12 @@ struct MpcSettings {
   int adaptive_iterations = 0;
   double adaptive_budget_us = 15000.0;  // [us] of the 20 ms MPC period (the policy delay)
   GateSettings gate;
+  // Stage-parallel evaluation (D-053): participants of the persistent worker pool, the MPC thread included (1: serial,
+  // the reference). thread_cpus: one CPU per helper thread (threads - 1), or empty (unpinned). pool_spin_us: how long an
+  // idle helper spins for the next region before it sleeps.
+  int threads = 1;
+  std::vector<int> thread_cpus;
+  double pool_spin_us = 200.0;
 };
 
 // Monotonic wall clock [ns] for deadline accounting (steady_clock; never simulation time; D-053).
@@ -90,6 +97,8 @@ struct MpcTickInfo {
   bool budget_refused = false;       // an extra iteration was wanted but the budget did not allow it
   double solve_us = 0.0;             // SQP (evaluation, QP) [us]
   double total_us = 0.0;             // configuration + SQP + gate + publication [us]
+  // NLP residuals at the returned iterate; NaN on warm RTI ticks, which skip the final linearization (D-053): the gate's
+  // own evaluation certifies the plan.
   double stationarity = 0.0, primal = 0.0;
   PlanGate gate;
   // Tags of the request (D-053 latency analysis): stage-0 stance (bit 0 left, bit 1 right), a swing stage anywhere in the
@@ -139,7 +148,7 @@ class CentroidalMpc {
  private:
   void configure(double t, const planning::GaitPlanner& plan);
   void stateReference(const planning::PlanSample& ps, Eigen::VectorXd& x_ref) const;
-  MpcTickInfo solveAndPublish(double t, int iterations, MpcPolicy& out);
+  MpcTickInfo solveAndPublish(double t, int iterations, bool cold, MpcPolicy& out);
   void addSqp(const ocp::SqpResult& r);  // accumulates a solve()'s timings into ph_
   MpcPhaseTimes ph_;                     // phase times of the current request (reset on entry)
   std::chrono::steady_clock::time_point entry_;
@@ -147,9 +156,10 @@ class CentroidalMpc {
   const model::RobotModel& robot_;
   MpcSettings s_;
   std::unique_ptr<CentroidalOcp> ocp_;
+  std::unique_ptr<common::WorkerPool> pool_;  // null: serial (threads = 1)
   std::unique_ptr<ocp::SqpSolver> solver_;
   pinocchio::Data data_;
-  Eigen::VectorXd q_nominal_, x_, x_ref_;
+  Eigen::VectorXd q_nominal_, x_, x_ref_, u_ref_tmp_;
   Eigen::Vector3d com_minus_base_;   // standing CoM minus base position (base frame = heading frame)
   std::vector<Eigen::VectorXd> xs_, us_;
   std::vector<std::array<bool, 2>> guess_stance_;

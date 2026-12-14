@@ -139,6 +139,10 @@ target_link_libraries(test_triple_buffer PRIVATE humanoid_common Eigen3::Eigen)
 find_package(Threads REQUIRED)
 target_link_libraries(test_triple_buffer PRIVATE Threads::Threads)
 
+# humanoid_common: persistent fork-join worker pool of the MPC's stage-parallel evaluation (D-053); also under TSan.
+humanoid_add_test(test_worker_pool humanoid_common/test_worker_pool.cpp)
+target_link_libraries(test_worker_pool PRIVATE humanoid_common Threads::Threads)
+
 # Realtime scheduler (M8): MPC worker thread; also run under ThreadSanitizer (tsan preset).
 if(HC_WITH_MUJOCO)
   humanoid_add_serial_test(test_realtime humanoid_controllers/test_realtime.cpp)

@@ -105,7 +105,7 @@
       },
       "filter": {
         "include": {
-          "name": "TripleBuffer|Realtime"
+          "name": "TripleBuffer|Realtime|WorkerPool|ParallelMpc"
         }
       },
       "environment": {

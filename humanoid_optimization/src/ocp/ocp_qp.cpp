@@ -1,5 +1,7 @@
 #include "humanoid_optimization/ocp/ocp_qp.hpp"
 
+#include "humanoid_common/worker_pool.hpp"
+
 #include <Eigen/QR>
 
 #include <algorithm>
@@ -165,6 +167,7 @@ bool satisfies(const KktResiduals& r, const KktTolerances& tol) {
 }
 
 KktChecker::KktChecker(const std::vector<StageDims>& dims) {
+  stage_res_.resize(dims.size());
   gu_.resize(dims.size());
   gx_.resize(dims.size());
   for (std::size_t k = 0; k < dims.size(); ++k) {
@@ -175,138 +178,159 @@ KktChecker::KktChecker(const std::vector<StageDims>& dims) {
   ax_ = gx_;
 }
 
+// Stage k's residuals (maxima) and objective terms (D-053: stage-local, so stages may run on a worker pool; reads the
+// previous stage's dynamics multiplier only).
+void KktChecker::computeStage(int k, const OcpQp& qp, const OcpQpSolution& sol, double equality_tol, KktResiduals& res) {
+  res = KktResiduals{};
+  const int N = qp.horizon();
+  const StageDims& d = qp.dims(k);
+  const StageQp& s = qp.stage(k);
+  const auto ks = static_cast<std::size_t>(k);
+  const VectorXd& u = sol.u[ks];
+  const VectorXd& x = sol.x[ks];
+  VectorXd& gu = gu_[ks];
+  VectorXd& gx = gx_[ks];
+
+  VectorXd& au = au_[ks];
+  VectorXd& ax = ax_[ks];
+  if (with_scale_) {
+    for (int i = 0; i < d.nu; ++i)
+      au(i) = s.R.row(i).cwiseAbs().dot(u.cwiseAbs()) + s.S.row(i).cwiseAbs().dot(x.cwiseAbs()) + std::abs(s.r(i));
+    for (int i = 0; i < d.nx; ++i)
+      ax(i) = s.Q.row(i).cwiseAbs().dot(x.cwiseAbs()) + s.S.col(i).cwiseAbs().dot(u.cwiseAbs()) + std::abs(s.q(i));
+    if (k < N) {
+      for (int i = 0; i < d.nu; ++i) au(i) += s.B.col(i).cwiseAbs().dot(sol.pi[ks].cwiseAbs());
+      for (int i = 0; i < d.nx; ++i) ax(i) += s.A.col(i).cwiseAbs().dot(sol.pi[ks].cwiseAbs());
+    }
+    if (k > 0) ax += sol.pi[ks - 1].cwiseAbs();
+  }
+  // Cost gradient and objective, written element-wise to avoid temporaries.
+  for (int i = 0; i < d.nu; ++i) {
+    const double Ru = s.R.row(i).dot(u), Sx = s.S.row(i).dot(x);
+    gu(i) = Ru + Sx + s.r(i);
+    res.objective += u(i) * (0.5 * Ru + Sx) + s.r(i) * u(i);
+  }
+  for (int i = 0; i < d.nx; ++i) {
+    const double Qx = s.Q.row(i).dot(x), Stu = s.S.col(i).dot(u);
+    gx(i) = Qx + Stu + s.q(i);
+    res.objective += 0.5 * x(i) * Qx + s.q(i) * x(i);
+  }
+  // Dynamics multipliers.
+  if (k < N) {
+    const VectorXd& pi = sol.pi[ks];
+    for (int i = 0; i < d.nu; ++i) gu(i) += s.B.col(i).dot(pi);
+    for (int i = 0; i < d.nx; ++i) gx(i) += s.A.col(i).dot(pi);
+    const VectorXd& xn = sol.x[ks + 1];
+    for (int i = 0; i < static_cast<int>(s.b.size()); ++i) {
+      const double r = s.A.row(i).dot(x) + s.B.row(i).dot(u) + s.b(i) - xn(i);
+      res.dynamics = std::max(res.dynamics, std::abs(r));
+    }
+  }
+  if (k > 0) gx -= sol.pi[ks - 1];
+
+  // Constraint rows: [box-u | box-x | general].
+  const int nrows = d.nbu + d.nbx + d.ng;
+  for (int row = 0; row < nrows; ++row) {
+    double v, lb, ub, mlb, mub, llb, lub;
+    if (row < d.nbu) {
+      const int i = row;
+      v = u(s.idxbu[static_cast<std::size_t>(i)]);
+      lb = s.lbu(i); ub = s.ubu(i); mlb = s.mask_lbu(i); mub = s.mask_ubu(i);
+      llb = sol.lam_lbu[ks](i); lub = sol.lam_ubu[ks](i);
+    } else if (row < d.nbu + d.nbx) {
+      const int i = row - d.nbu;
+      v = x(s.idxbx[static_cast<std::size_t>(i)]);
+      lb = s.lbx(i); ub = s.ubx(i); mlb = s.mask_lbx(i); mub = s.mask_ubx(i);
+      llb = sol.lam_lbx[ks](i); lub = sol.lam_ubx[ks](i);
+    } else {
+      const int i = row - d.nbu - d.nbx;
+      v = s.C.row(i).dot(x) + s.D.row(i).dot(u);
+      lb = s.lg(i); ub = s.ug(i); mlb = s.mask_lg(i); mub = s.mask_ug(i);
+      llb = sol.lam_lg[ks](i); lub = sol.lam_ug[ks](i);
+    }
+    // Contribution of the active sides to stationarity: d v/dz * (m_ub lam_ub - m_lb lam_lb).
+    const double net = mub * lub - mlb * llb;
+    if (net != 0.0) {
+      if (row < d.nbu) {
+        gu(s.idxbu[static_cast<std::size_t>(row)]) += net;
+        if (with_scale_) au(s.idxbu[static_cast<std::size_t>(row)]) += std::abs(net);
+      } else if (row < d.nbu + d.nbx) {
+        gx(s.idxbx[static_cast<std::size_t>(row - d.nbu)]) += net;
+        if (with_scale_) ax(s.idxbx[static_cast<std::size_t>(row - d.nbu)]) += std::abs(net);
+      } else {
+        const int i = row - d.nbu - d.nbx;
+        for (int j = 0; j < d.nu; ++j) gu(j) += s.D(i, j) * net;
+        for (int j = 0; j < d.nx; ++j) gx(j) += s.C(i, j) * net;
+        if (with_scale_) {
+          for (int j = 0; j < d.nu; ++j) au(j) += std::abs(s.D(i, j) * net);
+          for (int j = 0; j < d.nx; ++j) ax(j) += std::abs(s.C(i, j) * net);
+        }
+      }
+    }
+    // Soft slack of this row, if any (linear search: ns is small; no allocation).
+    int soft = -1;
+    for (int j = 0; j < d.ns; ++j) if (s.idxs[static_cast<std::size_t>(j)] == row) { soft = j; break; }
+    const double sl = soft >= 0 ? sol.sl[ks](soft) : 0.0;
+    const double su = soft >= 0 ? sol.su[ks](soft) : 0.0;
+
+    const bool is_equality = mlb != 0.0 && mub != 0.0 && std::abs(ub - lb) <= equality_tol;
+    if (is_equality && soft < 0) {
+      res.equality = std::max(res.equality, std::abs(v - lb));
+      continue;  // the net multiplier is free; no per-side sign or complementarity condition
+    }
+    if (mlb != 0.0) {
+      const double t = v + sl - lb;
+      res.primal = std::max(res.primal, std::max(0.0, -t));
+      res.dual = std::max(res.dual, std::max(0.0, -llb));
+      res.complementarity = std::max(res.complementarity, std::abs(llb * t));
+    }
+    if (mub != 0.0) {
+      const double t = ub + su - v;
+      res.primal = std::max(res.primal, std::max(0.0, -t));
+      res.dual = std::max(res.dual, std::max(0.0, -lub));
+      res.complementarity = std::max(res.complementarity, std::abs(lub * t));
+    }
+    if (soft >= 0) {
+      // Slack stationarity, sign and complementarity with the slack lower bound (s >= 0).
+      const double lls = sol.lam_ls[ks](soft), lus = sol.lam_us[ks](soft);
+      const double gsl = s.Zl(soft) * sl + s.zl(soft) - mlb * llb - lls;
+      const double gsu = s.Zu(soft) * su + s.zu(soft) - mub * lub - lus;
+      res.stationarity = std::max({res.stationarity, std::abs(gsl), std::abs(gsu)});
+      res.primal = std::max({res.primal, std::max(0.0, -sl), std::max(0.0, -su)});
+      res.dual = std::max({res.dual, std::max(0.0, -lls), std::max(0.0, -lus)});
+      res.complementarity = std::max({res.complementarity, std::abs(lls * sl), std::abs(lus * su)});
+      res.objective += 0.5 * s.Zl(soft) * sl * sl + s.zl(soft) * sl + 0.5 * s.Zu(soft) * su * su + s.zu(soft) * su;
+    }
+  }
+
+  res.stationarity = std::max(res.stationarity, gu.size() > 0 ? gu.lpNorm<Eigen::Infinity>() : 0.0);
+  if (k > 0) res.stationarity = std::max(res.stationarity, gx.size() > 0 ? gx.lpNorm<Eigen::Infinity>() : 0.0);
+  if (with_scale_) {
+    if (au.size() > 0) res.stationarity_scale = std::max(res.stationarity_scale, au.maxCoeff());
+    if (k > 0 && ax.size() > 0) res.stationarity_scale = std::max(res.stationarity_scale, ax.maxCoeff());
+  }
+  res.finite = res.finite && u.allFinite() && x.allFinite();
+}
+
 KktResiduals KktChecker::compute(const OcpQp& qp, const OcpQpSolution& sol, double equality_tol) {
   KktResiduals res;
   const int N = qp.horizon();
-
+  auto body = [&](int k) { computeStage(k, qp, sol, equality_tol, stage_res_[static_cast<std::size_t>(k)]); };
+  if (pool_ != nullptr) pool_->run(N + 1, body);
+  else
+    for (int k = 0; k <= N; ++k) body(k);
+  // Reduction in stage order: maxima are exact; the objective is the sum of the per-stage sums (diagnostic only).
   for (int k = 0; k <= N; ++k) {
-    const StageDims& d = qp.dims(k);
-    const StageQp& s = qp.stage(k);
-    const auto ks = static_cast<std::size_t>(k);
-    const VectorXd& u = sol.u[ks];
-    const VectorXd& x = sol.x[ks];
-    VectorXd& gu = gu_[ks];
-    VectorXd& gx = gx_[ks];
-
-    VectorXd& au = au_[ks];
-    VectorXd& ax = ax_[ks];
-    if (with_scale_) {
-      for (int i = 0; i < d.nu; ++i)
-        au(i) = s.R.row(i).cwiseAbs().dot(u.cwiseAbs()) + s.S.row(i).cwiseAbs().dot(x.cwiseAbs()) + std::abs(s.r(i));
-      for (int i = 0; i < d.nx; ++i)
-        ax(i) = s.Q.row(i).cwiseAbs().dot(x.cwiseAbs()) + s.S.col(i).cwiseAbs().dot(u.cwiseAbs()) + std::abs(s.q(i));
-      if (k < N) {
-        for (int i = 0; i < d.nu; ++i) au(i) += s.B.col(i).cwiseAbs().dot(sol.pi[ks].cwiseAbs());
-        for (int i = 0; i < d.nx; ++i) ax(i) += s.A.col(i).cwiseAbs().dot(sol.pi[ks].cwiseAbs());
-      }
-      if (k > 0) ax += sol.pi[ks - 1].cwiseAbs();
-    }
-    // Cost gradient and objective, written element-wise to avoid temporaries.
-    for (int i = 0; i < d.nu; ++i) {
-      const double Ru = s.R.row(i).dot(u), Sx = s.S.row(i).dot(x);
-      gu(i) = Ru + Sx + s.r(i);
-      res.objective += u(i) * (0.5 * Ru + Sx) + s.r(i) * u(i);
-    }
-    for (int i = 0; i < d.nx; ++i) {
-      const double Qx = s.Q.row(i).dot(x), Stu = s.S.col(i).dot(u);
-      gx(i) = Qx + Stu + s.q(i);
-      res.objective += 0.5 * x(i) * Qx + s.q(i) * x(i);
-    }
-    // Dynamics multipliers.
-    if (k < N) {
-      const VectorXd& pi = sol.pi[ks];
-      for (int i = 0; i < d.nu; ++i) gu(i) += s.B.col(i).dot(pi);
-      for (int i = 0; i < d.nx; ++i) gx(i) += s.A.col(i).dot(pi);
-      const VectorXd& xn = sol.x[ks + 1];
-      for (int i = 0; i < static_cast<int>(s.b.size()); ++i) {
-        const double r = s.A.row(i).dot(x) + s.B.row(i).dot(u) + s.b(i) - xn(i);
-        res.dynamics = std::max(res.dynamics, std::abs(r));
-      }
-    }
-    if (k > 0) gx -= sol.pi[ks - 1];
-
-    // Constraint rows: [box-u | box-x | general].
-    const int nrows = d.nbu + d.nbx + d.ng;
-    for (int row = 0; row < nrows; ++row) {
-      double v, lb, ub, mlb, mub, llb, lub;
-      if (row < d.nbu) {
-        const int i = row;
-        v = u(s.idxbu[static_cast<std::size_t>(i)]);
-        lb = s.lbu(i); ub = s.ubu(i); mlb = s.mask_lbu(i); mub = s.mask_ubu(i);
-        llb = sol.lam_lbu[ks](i); lub = sol.lam_ubu[ks](i);
-      } else if (row < d.nbu + d.nbx) {
-        const int i = row - d.nbu;
-        v = x(s.idxbx[static_cast<std::size_t>(i)]);
-        lb = s.lbx(i); ub = s.ubx(i); mlb = s.mask_lbx(i); mub = s.mask_ubx(i);
-        llb = sol.lam_lbx[ks](i); lub = sol.lam_ubx[ks](i);
-      } else {
-        const int i = row - d.nbu - d.nbx;
-        v = s.C.row(i).dot(x) + s.D.row(i).dot(u);
-        lb = s.lg(i); ub = s.ug(i); mlb = s.mask_lg(i); mub = s.mask_ug(i);
-        llb = sol.lam_lg[ks](i); lub = sol.lam_ug[ks](i);
-      }
-      // Contribution of the active sides to stationarity: d v/dz * (m_ub lam_ub - m_lb lam_lb).
-      const double net = mub * lub - mlb * llb;
-      if (net != 0.0) {
-        if (row < d.nbu) {
-          gu(s.idxbu[static_cast<std::size_t>(row)]) += net;
-          if (with_scale_) au(s.idxbu[static_cast<std::size_t>(row)]) += std::abs(net);
-        } else if (row < d.nbu + d.nbx) {
-          gx(s.idxbx[static_cast<std::size_t>(row - d.nbu)]) += net;
-          if (with_scale_) ax(s.idxbx[static_cast<std::size_t>(row - d.nbu)]) += std::abs(net);
-        } else {
-          const int i = row - d.nbu - d.nbx;
-          for (int j = 0; j < d.nu; ++j) gu(j) += s.D(i, j) * net;
-          for (int j = 0; j < d.nx; ++j) gx(j) += s.C(i, j) * net;
-          if (with_scale_) {
-            for (int j = 0; j < d.nu; ++j) au(j) += std::abs(s.D(i, j) * net);
-            for (int j = 0; j < d.nx; ++j) ax(j) += std::abs(s.C(i, j) * net);
-          }
-        }
-      }
-      // Soft slack of this row, if any (linear search: ns is small; no allocation).
-      int soft = -1;
-      for (int j = 0; j < d.ns; ++j) if (s.idxs[static_cast<std::size_t>(j)] == row) { soft = j; break; }
-      const double sl = soft >= 0 ? sol.sl[ks](soft) : 0.0;
-      const double su = soft >= 0 ? sol.su[ks](soft) : 0.0;
-
-      const bool is_equality = mlb != 0.0 && mub != 0.0 && std::abs(ub - lb) <= equality_tol;
-      if (is_equality && soft < 0) {
-        res.equality = std::max(res.equality, std::abs(v - lb));
-        continue;  // the net multiplier is free; no per-side sign or complementarity condition
-      }
-      if (mlb != 0.0) {
-        const double t = v + sl - lb;
-        res.primal = std::max(res.primal, std::max(0.0, -t));
-        res.dual = std::max(res.dual, std::max(0.0, -llb));
-        res.complementarity = std::max(res.complementarity, std::abs(llb * t));
-      }
-      if (mub != 0.0) {
-        const double t = ub + su - v;
-        res.primal = std::max(res.primal, std::max(0.0, -t));
-        res.dual = std::max(res.dual, std::max(0.0, -lub));
-        res.complementarity = std::max(res.complementarity, std::abs(lub * t));
-      }
-      if (soft >= 0) {
-        // Slack stationarity, sign and complementarity with the slack lower bound (s >= 0).
-        const double lls = sol.lam_ls[ks](soft), lus = sol.lam_us[ks](soft);
-        const double gsl = s.Zl(soft) * sl + s.zl(soft) - mlb * llb - lls;
-        const double gsu = s.Zu(soft) * su + s.zu(soft) - mub * lub - lus;
-        res.stationarity = std::max({res.stationarity, std::abs(gsl), std::abs(gsu)});
-        res.primal = std::max({res.primal, std::max(0.0, -sl), std::max(0.0, -su)});
-        res.dual = std::max({res.dual, std::max(0.0, -lls), std::max(0.0, -lus)});
-        res.complementarity = std::max({res.complementarity, std::abs(lls * sl), std::abs(lus * su)});
-        res.objective += 0.5 * s.Zl(soft) * sl * sl + s.zl(soft) * sl + 0.5 * s.Zu(soft) * su * su + s.zu(soft) * su;
-      }
-    }
-
-    res.stationarity = std::max(res.stationarity, gu.size() > 0 ? gu.lpNorm<Eigen::Infinity>() : 0.0);
-    if (k > 0) res.stationarity = std::max(res.stationarity, gx.size() > 0 ? gx.lpNorm<Eigen::Infinity>() : 0.0);
-    if (with_scale_) {
-      if (au.size() > 0) res.stationarity_scale = std::max(res.stationarity_scale, au.maxCoeff());
-      if (k > 0 && ax.size() > 0) res.stationarity_scale = std::max(res.stationarity_scale, ax.maxCoeff());
-    }
-    res.finite = res.finite && u.allFinite() && x.allFinite();
+    const KktResiduals& r = stage_res_[static_cast<std::size_t>(k)];
+    res.stationarity = std::max(res.stationarity, r.stationarity);
+    res.dynamics = std::max(res.dynamics, r.dynamics);
+    res.equality = std::max(res.equality, r.equality);
+    res.primal = std::max(res.primal, r.primal);
+    res.dual = std::max(res.dual, r.dual);
+    res.complementarity = std::max(res.complementarity, r.complementarity);
+    res.stationarity_scale = std::max(res.stationarity_scale, r.stationarity_scale);
+    res.objective += r.objective;
+    res.finite = res.finite && r.finite;
   }
   if (qp.x0().size() > 0) res.initial_state = (sol.x[0] - qp.x0()).lpNorm<Eigen::Infinity>();
   res.finite = res.finite && std::isfinite(res.stationarity) && std::isfinite(res.objective) &&

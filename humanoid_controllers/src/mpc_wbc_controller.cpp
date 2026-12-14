@@ -41,6 +41,15 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.iterations_after_reject = c.getInt("mpc.iterations_after_reject", s.iterations);
   s.adaptive_iterations = c.getInt("mpc.adaptive_iterations", s.adaptive_iterations);  // D-052 (0: RTI baseline)
   s.adaptive_budget_us = c.getDouble("mpc.adaptive_budget_us", s.adaptive_budget_us);
+  // Stage-parallel evaluation (D-053): pool participants (1: serial), helper CPUs "a,b,c" (threads - 1 of them, or none).
+  s.threads = c.getInt("mpc.threads", s.threads);
+  s.pool_spin_us = c.getDouble("mpc.pool_spin_us", s.pool_spin_us);
+  const std::string cpus = c.getString("mpc.thread_cpus", "");
+  for (std::size_t a = 0; a < cpus.size();) {
+    const std::size_t b = std::min(cpus.find(',', a), cpus.size());
+    if (b > a) s.thread_cpus.push_back(std::stoi(cpus.substr(a, b - a)));
+    a = b + 1;
+  }
   s.unload_time = c.getDouble("gait.unload_time");
   s.lip_input_reference = c.getBool("gait.lip_reference", true);
   // Publication gate (D-041): defect thresholds per group [m/s, m^2/s, m, rad, rad]; initial-state tolerance.

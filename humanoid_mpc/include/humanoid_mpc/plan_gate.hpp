@@ -16,8 +16,15 @@
 
 #include <Eigen/Core>
 
+#include <pinocchio/multibody/data.hpp>
+
 #include <array>
+#include <memory>
 #include <vector>
+
+namespace hc::common {
+class WorkerPool;
+}  // namespace hc::common
 
 namespace hc::mpc {
 
@@ -82,14 +89,18 @@ struct PlanGate {
 struct GateWorkspace {
   std::vector<ocp::StageEvaluation> e;
   Eigen::VectorXd d;
+  std::vector<Eigen::VectorXd> dk;          // per-stage defect F(x_k, u_k) (-) x_k+1 (D-053: stages may run in parallel)
+  std::unique_ptr<pinocchio::Data> data;   // stage-0 sole state at the measured state (no Data construction per call)
   void allocate(const CentroidalOcp& ocp);
 };
 
 // Wrench metrics of stage k's input u (cone rows in the stage's foothold axes): updates g.
 void wrenchMetrics(const CentroidalOcp& ocp, int k, const Eigen::VectorXd& u, PlanGate& g);
-// The gate on a plan (xs, us) computed from x_init (MPC thread).
+// The gate on a plan (xs, us) computed from x_init (MPC thread). pool (optional, D-053): the per-stage nonlinear
+// evaluations run on it; the criteria are then reduced in stage order, so the verdict is identical to the serial gate.
 PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, const std::vector<Eigen::VectorXd>& xs,
-                   const std::vector<Eigen::VectorXd>& us, const GateSettings& s, GateWorkspace& ws);
+                   const std::vector<Eigen::VectorXd>& us, const GateSettings& s, GateWorkspace& ws,
+                   common::WorkerPool* pool = nullptr);
 // Convenience: allocates its workspace (benchmarks, tests).
 PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, const std::vector<Eigen::VectorXd>& xs,
                    const std::vector<Eigen::VectorXd>& us, const GateSettings& s = {});

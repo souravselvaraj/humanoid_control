@@ -16,6 +16,7 @@ class ScaledBackend : public OcpQpBackend {
                 ocp::ScalingSettings settings = {});
 
   QpSolveInfo solve(const ocp::OcpQp& qp, ocp::OcpQpSolution& sol, const HpipmSettings& settings) override;
+  void setWorkerPool(common::WorkerPool* pool) override { inner_->setWorkerPool(pool); }
 
   const ocp::ScalingInfo& lastScaling() const { return info_; }
 

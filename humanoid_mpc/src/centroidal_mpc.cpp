@@ -26,6 +26,10 @@ CentroidalMpc::CentroidalMpc(const model::RobotModel& robot, const Eigen::Vector
   ocp_ = std::make_unique<CentroidalOcp>(robot_, s_.ocp);
   solver_ = std::make_unique<ocp::SqpSolver>(*ocp_, qp::HpipmMode::Balance, std::max(s_.cold_start_iterations, s_.iterations),
                                              s_.qp_iter_max, ocp::QpStrategy::ProjectEqualities);
+  if (s_.threads > 1) {
+    pool_ = std::make_unique<common::WorkerPool>(s_.threads, s_.pool_spin_us, s_.thread_cpus);
+    solver_->setWorkerPool(pool_.get());
+  }
   // Nominal geometry: CoM relative to the base in the base frame of the nominal posture (identity base).
   Eigen::VectorXd qn = q_nominal_;
   qn.head<3>().setZero();
@@ -37,6 +41,7 @@ CentroidalMpc::CentroidalMpc(const model::RobotModel& robot, const Eigen::Vector
   guess_stance_.assign(static_cast<std::size_t>(N + 1), {true, true});
   x_.setZero(CentroidalOcp::kNxq);
   x_ref_.setZero(CentroidalOcp::kNxq);
+  u_ref_tmp_.setZero(CentroidalOcp::kNu);
   gate_ws_.allocate(*ocp_);
   // The gate judges every stage the WBC can sample within the policy's validity (D-041).
   s_.gate.stages = std::min(N, static_cast<int>(std::floor(s_.policy_validity / s_.ocp.dt + 1e-9)) + 1);
@@ -65,11 +70,11 @@ void CentroidalMpc::stateReference(const planning::PlanSample& ps, Eigen::Vector
   x_ref.setZero(CentroidalOcp::kNxq);
   x_ref.head<3>() = ps.com_vel;
   const Eigen::Matrix3d R = Eigen::AngleAxisd(ps.yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
-  Eigen::VectorXd q = q_nominal_;
+  auto q = x_ref.tail(robot_.model().nq);  // written in place (no temporary configuration vector; D-053)
+  q = q_nominal_;
   q.head<3>() = ps.com - R * com_minus_base_;
   const Eigen::Quaterniond quat(R);
   q.segment<4>(3) << quat.x(), quat.y(), quat.z(), quat.w();  // Pinocchio (x, y, z, w)
-  x_ref.tail(robot_.model().nq) = q;
 }
 
 void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
@@ -103,9 +108,9 @@ void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
     ocp_->setStateReference(k, x_ref_);
     if (k < N) {
       const auto t_r = std::chrono::steady_clock::now();
-      ocp_->setInputReference(k, s_.lip_input_reference
-                                     ? ocp_->referenceInput(x_ref_, pm.foot[0].stance, pm.foot[1].stance, pm.com_acc, pm.zmp)
-                                     : ocp_->referenceInput(x_ref_, pm.foot[0].stance, pm.foot[1].stance));
+      if (s_.lip_input_reference) ocp_->referenceInput(data_, x_ref_, pm.foot[0].stance, pm.foot[1].stance, pm.com_acc, pm.zmp, u_ref_tmp_);
+      else ocp_->referenceInput(data_, x_ref_, pm.foot[0].stance, pm.foot[1].stance, u_ref_tmp_);
+      ocp_->setInputReference(k, u_ref_tmp_);
       refin_us += usSince(t_r);
       // A stage whose contact mode differs from the guess's gets the reference wrenches (the guess's
       // wrench on a newly swinging foot would violate the swing equality by its full size).
@@ -145,7 +150,7 @@ MpcTickInfo CentroidalMpc::initialize(double t, const Eigen::VectorXd& q, const 
   for (int k = 0; k <= s_.ocp.N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
   for (int k = 0; k < s_.ocp.N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
   ph_.shift = usSince(t_seed);
-  MpcTickInfo info = solveAndPublish(t, s_.cold_start_iterations, out);
+  MpcTickInfo info = solveAndPublish(t, s_.cold_start_iterations, true, out);
   info.cold = true;
   return info;
 }
@@ -187,7 +192,7 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
     reseed_ = false;
     ph_.shift += usSince(t_seed);
   }
-  MpcTickInfo info = solveAndPublish(t, reseeded ? s_.iterations_after_reject : s_.iterations, out);
+  MpcTickInfo info = solveAndPublish(t, reseeded ? s_.iterations_after_reject : s_.iterations, false, out);
   info.reseeded = reseeded;
   info.shifted = last_shift_;
   return info;
@@ -221,28 +226,32 @@ void CentroidalMpc::applyFault(ocp::SqpStatus& status) {
   }
 }
 
-MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& out) {
+MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, bool cold, MpcPolicy& out) {
   const auto t0 = std::chrono::steady_clock::now();
   MpcTickInfo info;
   ocp::SqpSettings ss;
   ss.max_iterations = iterations;
   ss.line_search = s_.line_search;
   ss.qp.iter_max = s_.qp_iter_max;
+  // Warm RTI ticks: no linearization at the returned iterate (D-053). The plan is certified by the gate's own nonlinear
+  // evaluation; an adaptive iteration's solve() evaluates exactly that linearization, once. The cold start keeps it: its
+  // convergence test needs the residuals at the last iterate.
+  ss.final_linearization = cold;
   const auto ts = std::chrono::steady_clock::now();
   const ocp::SqpResult r = solver_->solve(x_, xs_, us_, ss);
   info.solve_us = usSince(ts);
   addSqp(r);
   info.status = r.status;
   info.iterations = r.iterations;
-  info.stationarity = r.residuals.stationarity;
-  info.primal = r.residuals.maxPrimal();
+  info.stationarity = r.residuals_valid ? r.residuals.stationarity : std::numeric_limits<double>::quiet_NaN();
+  info.primal = r.residuals_valid ? r.residuals.maxPrimal() : std::numeric_limits<double>::quiet_NaN();
   ocp::SqpStatus status = r.status;
   const bool faulted = fault_ticks_ > 0;  // an injected fault is judged as injected (no adaptive iteration repairs it)
   if (faulted) applyFault(status);
   info.status = status;
   bool usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
   // The gate runs on every plan, independently of the solver's status (D-041); publication needs both.
-  info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_);
+  info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_, pool_.get());
   ph_.gate += info.gate.gate_us;
   ++ph_.gate_passes;
   // Adaptive RTI (D-052): bounded extra iterations on a contact transition near the start of the horizon or a rejection
@@ -267,12 +276,12 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
     ++info.extra_iterations;
     if (info.extra_trigger[0] == '\0') info.extra_trigger = by_gate ? "gate" : "transition";
     info.iterations += r1.iterations;
-    info.stationarity = r1.residuals.stationarity;
-    info.primal = r1.residuals.maxPrimal();
+    info.stationarity = r1.residuals_valid ? r1.residuals.stationarity : std::numeric_limits<double>::quiet_NaN();
+    info.primal = r1.residuals_valid ? r1.residuals.maxPrimal() : std::numeric_limits<double>::quiet_NaN();
     status = r1.status;
     info.status = status;
     usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
-    info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_);
+    info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_, pool_.get());
     ph_.gate += info.gate.gate_us;
     ++ph_.gate_passes;
   }

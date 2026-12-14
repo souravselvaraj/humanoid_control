@@ -16,6 +16,10 @@
 #include <memory>
 #include <vector>
 
+namespace hc::common {
+class WorkerPool;
+}  // namespace hc::common
+
 namespace hc::qp {
 
 enum class HpipmMode { SpeedAbs, Speed, Balance, Robust };
@@ -72,6 +76,8 @@ class OcpQpBackend {
  public:
   virtual ~OcpQpBackend() = default;
   virtual QpSolveInfo solve(const ocp::OcpQp& qp, ocp::OcpQpSolution& sol, const HpipmSettings& settings) = 0;
+  // Stage-local work (projection, recovery) on a worker pool (D-053); non-owning, nullptr: serial. Default: unused.
+  virtual void setWorkerPool(common::WorkerPool*) {}
 };
 
 class HpipmOcpSolver : public OcpQpBackend {

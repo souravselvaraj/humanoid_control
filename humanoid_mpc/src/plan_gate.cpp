@@ -1,5 +1,7 @@
 #include "humanoid_mpc/plan_gate.hpp"
 
+#include "humanoid_common/worker_pool.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -39,6 +41,8 @@ void GateWorkspace::allocate(const CentroidalOcp& ocp) {
   e.resize(static_cast<std::size_t>(N));
   for (int k = 0; k < N; ++k) e[static_cast<std::size_t>(k)].allocate(ocp.structure(k), CentroidalOcp::kNxq, CentroidalOcp::kNx);
   d.setZero(CentroidalOcp::kNx);
+  dk.assign(static_cast<std::size_t>(N), Eigen::VectorXd::Zero(CentroidalOcp::kNx));
+  data = std::make_unique<pinocchio::Data>(ocp.robot().model());
 }
 
 PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, const std::vector<Eigen::VectorXd>& xs,
@@ -49,7 +53,7 @@ PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, cons
 }
 
 PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, const std::vector<Eigen::VectorXd>& xs,
-                   const std::vector<Eigen::VectorXd>& us, const GateSettings& s, GateWorkspace& ws) {
+                   const std::vector<Eigen::VectorXd>& us, const GateSettings& s, GateWorkspace& ws, common::WorkerPool* pool) {
   const auto t0 = std::chrono::steady_clock::now();
   PlanGate g;
   auto fail = [&](bool bad, const char* why) {  // first failed criterion; NaN-safe callers pass !(x <= tol)
@@ -79,14 +83,28 @@ PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, cons
   // dx layout: hbar (lin 3, ang 3) | base (position 3, orientation 3; Pinocchio LOCAL) | joints 23.
   double worst_ratio = 0.0;
   const int Kj = std::min(s.stages, N);  // judged (sampled) stages: window thresholds; beyond: tail_factor
-  for (int k = 0; k < N && s.check_defects; ++k) {
+  // Nonlinear evaluations of every stage (stage-local: evaluate(k) uses the OCP's stage-k scratch), possibly in parallel;
+  // the criteria below are reduced in stage order exactly as the serial loop did (D-053).
+  auto stage = [&](int k) {
     const auto ks = static_cast<std::size_t>(k);
     ocp.evaluate(k, xs[ks], us[ks], false, ws.e[ks]);
-    ocp.difference(k + 1, xs[ks + 1], ws.e[ks].f, ws.d);  // F(x_k, u_k) (-) x_k+1
+    ocp.difference(k + 1, xs[ks + 1], ws.e[ks].f, ws.dk[ks]);  // F(x_k, u_k) (-) x_k+1
+  };
+  if (s.check_defects) {
+    if (pool != nullptr) pool->run(N, stage);
+    else
+      for (int k = 0; k < N; ++k) stage(k);
+  }
+  for (int k = 0; k < N && s.check_defects; ++k) {
+    const auto ks = static_cast<std::size_t>(k);
+    ws.d = ws.dk[ks];
     const double dh = ws.d.segment<3>(0).lpNorm<Eigen::Infinity>(), da = ws.d.segment<3>(3).lpNorm<Eigen::Infinity>();
     const double dp = ws.d.segment<3>(6).lpNorm<Eigen::Infinity>(), dr = ws.d.segment<3>(9).lpNorm<Eigen::Infinity>();
     const double dj = ws.d.tail(CentroidalOcp::kNj).lpNorm<Eigen::Infinity>();
-    if (!ws.d.allFinite()) {
+    if (!ws.d.allFinite() || !ws.e[ks].g.allFinite()) {
+      // A finite plan whose nonlinear evaluation is not finite is unusable as a warm start too (D-053: the SQP no longer
+      // evaluates the full-step trial point itself; this is where that evaluation happens).
+      g.finite = false;
       fail(true, "non_finite");
       return done();
     }
@@ -130,7 +148,7 @@ PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, cons
     }
   }
   // Stage 0: the stabilized stance rows at the MEASURED state (the rows the WBC's contact constraints mirror).
-  const auto ss = ocp.soleState(x_init, us[0]);
+  const auto ss = ocp.soleState(*ws.data, x_init, us[0]);
   ocp.evaluate(0, x_init, us[0], false, ws.e[0]);
   for (int i = 0; i < 2; ++i) {
     if (!ocp.stance(0, static_cast<model::Side>(i))) continue;

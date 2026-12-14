@@ -20,6 +20,8 @@ class ProjectedHpipmSolver : public OcpQpBackend {
                        int iteration_cap = 100, ocp::ProjectionSettings projection = {});
 
   QpSolveInfo solve(const ocp::OcpQp& qp, ocp::OcpQpSolution& sol, const HpipmSettings& settings) override;
+  // Projection and recovery are stage-local; the HPIPM solve itself is sequential (Riccati recursion) (D-053).
+  void setWorkerPool(common::WorkerPool* pool) override { projection_.setWorkerPool(pool); }
 
   const ocp::ProjectionInfo& lastProjection() const { return info_; }
   const ocp::EqualityProjection& projection() const { return projection_; }

@@ -65,6 +65,9 @@ class NonlinearOcp {
   // J = d((x1 (+) e) (-) x0) / de at e = 0  (ndx x ndx).
   virtual void differenceJacobian(int k, const VectorXd& x0, const VectorXd& x1, MatrixXd& J) const = 0;
   virtual void evaluate(int k, const VectorXd& x, const VectorXd& u, bool derivatives, StageEvaluation& out) const = 0;
+  // true: evaluate(k), differenceJacobian(k) and integrate/difference of DIFFERENT stages may run concurrently (each stage
+  // owns its scratch), so the solver may use a worker pool for them (D-053). Default: serial only.
+  virtual bool parallelStages() const { return false; }
 };
 
 }  // namespace hc::ocp

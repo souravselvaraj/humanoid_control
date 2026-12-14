@@ -2,6 +2,8 @@
 
 #include "humanoid_optimization/qp/scaled_backend.hpp"
 
+#include "humanoid_common/worker_pool.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -110,6 +112,7 @@ SqpSolver::SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode, int max_it
   tangent_.resize(n);
   defect_.resize(n);
   jac_.resize(n);
+  stage_ok_.assign(n, 1);
   for (int k = 0; k <= N_; ++k) {
     const auto ks = static_cast<std::size_t>(k);
     const NlpStageStructure& s = problem.structure(k);
@@ -132,24 +135,37 @@ SqpSolver::SqpSolver(const NonlinearOcp& problem, qp::HpipmMode mode, int max_it
   log_.reserve(static_cast<std::size_t>(max_iterations_cap));
 }
 
+void SqpSolver::setWorkerPool(common::WorkerPool* pool) {
+  pool_ = problem_.parallelStages() ? pool : nullptr;
+  checker_.setWorkerPool(pool);
+  qp_solver_->setWorkerPool(pool);
+}
+
 bool SqpSolver::evaluateAll(const std::vector<VectorXd>& xs, const std::vector<VectorXd>& us, bool derivatives,
                             std::vector<StageEvaluation>& evals) {
-  for (int k = 0; k <= N_; ++k) {
+  // Every stage is evaluated (also after a non-finite one: on failure the evaluations are not used).
+  auto body = [&](int k) {
     const auto ks = static_cast<std::size_t>(k);
     StageEvaluation& e = evals[ks];
     problem_.evaluate(k, xs[ks], k < N_ ? us[ks] : us_trial_[static_cast<std::size_t>(N_)], derivatives, e);
-    if (!std::isfinite(e.cost) || !e.f.allFinite() || !e.g.allFinite() || !e.xb.allFinite()) return false;
-    if (derivatives && !(e.Fx.allFinite() && e.Fu.allFinite() && e.gx.allFinite() && e.gu.allFinite() &&
-                         e.Hxx.allFinite() && e.Huu.allFinite() && e.Hux.allFinite() && e.Gx.allFinite() &&
-                         e.Gu.allFinite()))
-      return false;
-  }
+    bool ok = std::isfinite(e.cost) && e.f.allFinite() && e.g.allFinite() && e.xb.allFinite();
+    if (ok && derivatives)
+      ok = e.Fx.allFinite() && e.Fu.allFinite() && e.gx.allFinite() && e.gu.allFinite() && e.Hxx.allFinite() && e.Huu.allFinite() &&
+           e.Hux.allFinite() && e.Gx.allFinite() && e.Gu.allFinite();
+    stage_ok_[ks] = ok ? 1 : 0;
+  };
+  if (pool_ != nullptr) pool_->run(N_ + 1, body);
+  else
+    for (int k = 0; k <= N_; ++k) body(k);
+  for (int k = 0; k <= N_; ++k)
+    if (!stage_ok_[static_cast<std::size_t>(k)]) return false;
   return true;
 }
 
 void SqpSolver::linearize(const VectorXd& x_init, const std::vector<VectorXd>& xs, const std::vector<VectorXd>& us,
                           double regularization) {
-  for (int k = 0; k <= N_; ++k) {
+  // Stage k writes qp stage k, defect_[k], jac_[k] and (differenceJacobian(k + 1)) the problem's stage k+1 scratch.
+  auto body = [&](int k) {
     const auto ks = static_cast<std::size_t>(k);
     const StageEvaluation& e = evals_[ks];
     StageQp& s = qp_.stage(k);
@@ -188,7 +204,10 @@ void SqpSolver::linearize(const VectorXd& x_init, const std::vector<VectorXd>& x
     s.mask_lbu = e.mask_lbu; s.mask_ubu = e.mask_ubu;
     s.mask_lbx = e.mask_lbx; s.mask_ubx = e.mask_ubx;
     s.mask_lg = e.mask_lg; s.mask_ug = e.mask_ug;
-  }
+  };
+  if (pool_ != nullptr) pool_->run(N_ + 1, body);
+  else
+    for (int k = 0; k <= N_; ++k) body(k);
   problem_.difference(0, xs[0], x_init, qp_.x0());  // fixed initial step: delta x_0 = x_init (-) x_0
 }
 
@@ -378,28 +397,42 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
 
     // ---- step acceptance (l1 merit, Armijo backtracking) ---------------------------------------
     t = Clock::now();
+    double alpha = 1.0;
+    bool accepted = false;
+    if (!settings.line_search) {
+      // Full step (D-021): the step is taken whatever the merit, so neither the merit (penalty, directional derivative)
+      // nor a value evaluation at the trial point is needed (D-053). The trial point's evaluation is the next
+      // derivative pass (EvaluationFailure if non-finite) or, after the last iteration without final_linearization,
+      // the caller's independent check (the MPC's gate). The iterate is the same as with the old trial evaluation.
+      for (int k = 0; k <= N_; ++k) {
+        const auto ks = static_cast<std::size_t>(k);
+        problem_.integrate(k, xs[ks], qp_sol_.x[ks], xs_trial_[ks]);
+        if (k < N_) us_trial_[ks].noalias() = us[ks] + qp_sol_.u[ks];
+      }
+      accepted = true;
+    }
     // Powell's penalty update: mu_k = max(kappa |lambda_k|, (mu_{k-1} + kappa |lambda_k|) / 2), floored at
     // penalty_min. Exact-penalty theory needs mu > |lambda|; unlike a monotone mu, multipliers from a
     // poor initial guess do not inflate mu (and the merit's rounding noise) for the whole solve.
-    const double lam = settings.penalty_factor * multiplierNorm();
-    penalty = std::max({settings.penalty_min, lam, 0.5 * (penalty + lam)});
-    double hard0 = 0.0, soft0 = 0.0, noise0 = 0.0;
-    const double phi0 = merit(x_init, xs, us, evals_, penalty, &hard0, &soft0, &noise0);
-    // Directional derivative estimate D = g'd - mu h(z) + sum_soft z (s_QP - s(z)).
-    double D = -penalty * hard0;
-    for (int k = 0; k <= N_; ++k) {
-      const auto ks = static_cast<std::size_t>(k);
-      const StageQp& s = qp_.stage(k);
-      D += s.q.dot(qp_sol_.x[ks]) + s.r.dot(qp_sol_.u[ks]);
-      for (int j = 0; j < dims_[ks].ns; ++j) D += s.zl(j) * qp_sol_.sl[ks](j) + s.zu(j) * qp_sol_.su[ks](j);
+    double phi0 = 0.0, D = 0.0, noise0 = 0.0;
+    if (settings.line_search) {
+      const double lam = settings.penalty_factor * multiplierNorm();
+      penalty = std::max({settings.penalty_min, lam, 0.5 * (penalty + lam)});
+      double hard0 = 0.0, soft0 = 0.0;
+      phi0 = merit(x_init, xs, us, evals_, penalty, &hard0, &soft0, &noise0);
+      // Directional derivative estimate D = g'd - mu h(z) + sum_soft z (s_QP - s(z)).
+      D = -penalty * hard0;
+      for (int k = 0; k <= N_; ++k) {
+        const auto ks = static_cast<std::size_t>(k);
+        const StageQp& s = qp_.stage(k);
+        D += s.q.dot(qp_sol_.x[ks]) + s.r.dot(qp_sol_.u[ks]);
+        for (int j = 0; j < dims_[ks].ns; ++j) D += s.zl(j) * qp_sol_.sl[ks](j) + s.zu(j) * qp_sol_.su[ks](j);
+      }
+      D -= soft0;  // soft0 includes the quadratic slack terms: a conservative (more negative) estimate
+      info.merit_before = phi0;
+      info.directional_derivative = D;
     }
-    D -= soft0;  // soft0 includes the quadratic slack terms: a conservative (more negative) estimate
-    info.merit_before = phi0;
-    info.directional_derivative = D;
-
-    double alpha = 1.0;
-    bool accepted = false;
-    for (int b = 0; b <= settings.max_backtracks; ++b) {
+    for (int b = 0; settings.line_search && b <= settings.max_backtracks; ++b) {
       for (int k = 0; k <= N_; ++k) {
         const auto ks = static_cast<std::size_t>(k);
         tangent_[ks].noalias() = alpha * qp_sol_.x[ks];
@@ -419,16 +452,13 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
         // decrease (~|alpha D|) falls below the rounding error of evaluating phi, which is bounded by
         // eps times the magnitude of the summed terms (MATHEMATICS.md §4).
         const double noise = 1e2 * std::numeric_limits<double>::epsilon() * (std::max(noise0, noise1) + 1.0);
-        if (!settings.line_search || phi <= phi0 + settings.armijo * alpha * D + noise) {
+        if (phi <= phi0 + settings.armijo * alpha * D + noise) {
           accepted = true;
           info.merit = phi;
           info.backtracks = b;
           break;
         }
-      } else if (!settings.line_search) {
-        break;  // full step required but not evaluable
       }
-      if (!settings.line_search) break;
       alpha *= settings.backtrack;
     }
     tm.line_search += usSince(t);
@@ -448,6 +478,17 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
     }
 
     // ---- linearize at the new iterate; NLP residuals with the latest multipliers -----------------
+    result.iterations = it + 1;
+    if (it + 1 == settings.max_iterations && !settings.final_linearization) {
+      // No linearization at the returned iterate (D-053): the caller certifies it; a later solve() starts from it.
+      info.time_us = usSince(t_iteration);
+      log_.push_back(info);
+      result.status = SqpStatus::IterationLimit;
+      result.stop = StopReason::IterationCap;
+      result.residuals_valid = false;
+      result.time_total_us = usSince(t_total);
+      return result;
+    }
     t = Clock::now();
     const bool ok = evaluateAll(xs, us, true, evals_);
     tm.evaluate_derivatives += usSince(t);
@@ -475,8 +516,8 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
     info.time_us = usSince(t_iteration);
     log_.push_back(info);
     tm.logging += usSince(t);
-    result.iterations = it + 1;
     result.residuals = info.nlp;
+    result.residuals_valid = true;
     const NlpResiduals& r = info.nlp;
     longest_iteration_us = std::max(longest_iteration_us, usSince(t_iteration));
     if (r.finite && r.stationarity <= settings.tol_stationarity && r.maxPrimal() <= settings.tol_primal &&

@@ -158,8 +158,12 @@ void CentroidalOcp::setStateReference(const VectorXd& x_ref) {
 void CentroidalOcp::setStateReference(int k, const VectorXd& x_ref) { x_ref_.at(static_cast<std::size_t>(k)) = x_ref; }
 
 CentroidalOcp::SoleState CentroidalOcp::soleState(const VectorXd& x, const VectorXd& u) const {
+  pinocchio::Data d(robot_.model());
+  return soleState(d, x, u);
+}
+
+CentroidalOcp::SoleState CentroidalOcp::soleState(pinocchio::Data& d, const VectorXd& x, const VectorXd& u) const {
   const pinocchio::Model& model = robot_.model();
-  pinocchio::Data d(model);
   const VectorXd q = x.tail(kNq);
   pinocchio::computeCentroidalMap(model, d, q);
   pinocchio::updateFramePlacements(model, d);
@@ -200,12 +204,20 @@ void CentroidalOcp::setNormalForceLimit(int k, Side side, double fz_max) {
 
 VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right, const Vector3d& com_acc, const Vector3d& zmp) const {
   pinocchio::Data data(robot_.model());
-  const VectorXd q = x.tail(kNq);
-  pinocchio::framesForwardKinematics(robot_.model(), data, q);
-  const Vector3d pl = data.oMf[robot_.soleFrame(Side::Left)].translation();
-  const Vector3d pr = data.oMf[robot_.soleFrame(Side::Right)].translation();
+  VectorXd u;
+  referenceInput(data, x, left, right, com_acc, zmp, u);
+  return u;
+}
+
+void CentroidalOcp::referenceInput(pinocchio::Data& data, const VectorXd& x, bool left, bool right, const Vector3d& com_acc,
+                                   const Vector3d& zmp, VectorXd& u) const {
+  // Joint placements, then only the two sole frames (framesForwardKinematics computes every frame the same way).
+  pinocchio::forwardKinematics(robot_.model(), data, x.tail(kNq));
+  const Vector3d pl = pinocchio::updateFramePlacement(robot_.model(), data, robot_.soleFrame(Side::Left)).translation();
+  const Vector3d pr = pinocchio::updateFramePlacement(robot_.model(), data, robot_.soleFrame(Side::Right)).translation();
   const Vector3d F = mass_ * (com_acc + Vector3d(0.0, 0.0, 9.81));
-  VectorXd u = VectorXd::Zero(kNu);
+  u.resize(kNu);
+  u.setZero();
   if (left && right) {
     const Vector3d d = pl - pr;
     const double alpha = std::clamp((zmp - pr).head<2>().dot(d.head<2>()) / std::max(d.head<2>().squaredNorm(), 1e-9), 0.0, 1.0);
@@ -222,17 +234,23 @@ VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right,
     u.segment<3>(o) = F;
     u.segment<3>(o + 3) = (zmp - ps).cross(F);  // the force acts through the ZMP
   }
-  return u;
 }
 
 VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right) const {
   pinocchio::Data data(robot_.model());
-  const VectorXd q = x.tail(kNq);
-  pinocchio::framesForwardKinematics(robot_.model(), data, q);
+  VectorXd u;
+  referenceInput(data, x, left, right, u);
+  return u;
+}
+
+void CentroidalOcp::referenceInput(pinocchio::Data& data, const VectorXd& x, bool left, bool right, VectorXd& u) const {
+  const auto q = x.tail(kNq);
+  pinocchio::forwardKinematics(robot_.model(), data, q);
+  const Vector3d pl = pinocchio::updateFramePlacement(robot_.model(), data, robot_.soleFrame(Side::Left)).translation();
+  const Vector3d pr = pinocchio::updateFramePlacement(robot_.model(), data, robot_.soleFrame(Side::Right)).translation();
   const Vector3d c = pinocchio::centerOfMass(robot_.model(), data, q);
-  const Vector3d pl = data.oMf[robot_.soleFrame(Side::Left)].translation();
-  const Vector3d pr = data.oMf[robot_.soleFrame(Side::Right)].translation();
-  VectorXd u = VectorXd::Zero(kNu);
+  u.resize(kNu);
+  u.setZero();
   if (left && right) {
     // Lever rule along y for the vertical forces; residual moment about the CoM shared as sole torques.
     const double alpha = (c.y() - pr.y()) / (pl.y() - pr.y());
@@ -248,7 +266,6 @@ VectorXd CentroidalOcp::referenceInput(const VectorXd& x, bool left, bool right)
     u.segment<3>(o) = f;
     u.segment<3>(o + 3) = -(ps - c).cross(f);
   }
-  return u;
 }
 
 // Outputs are resized to their fixed sizes (no reallocation when already sized, as in the solvers).

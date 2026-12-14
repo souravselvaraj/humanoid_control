@@ -20,6 +20,10 @@
 
 #include <vector>
 
+namespace hc::common {
+class WorkerPool;
+}  // namespace hc::common
+
 namespace hc::ocp {
 
 struct ProjectionSettings {
@@ -76,10 +80,17 @@ class EqualityProjection {
   // Maps the reduced solution back to the full QP: primal, dynamics multipliers, row multipliers, soft
   // slacks, and the multipliers of eliminated (fixed and projected) equality rows.
   void recover(const OcpQp& qp, OcpQpSolution& full);
+  // Stage-local work of project() and recover() on a worker pool (D-053; non-owning; nullptr: serial). Results are
+  // identical to the serial loop: stages write only their own storage; counters are reduced afterwards in stage order.
+  void setWorkerPool(common::WorkerPool* pool) { pool_ = pool; }
 
  private:
   struct Stage;
+  ProjectionInfo projectStage(int k, const OcpQp& qp, double tau, double tau_red);
+  void recoverStage(std::size_t k, const OcpQp& qp, OcpQpSolution& full);
   std::vector<Stage> st_;
+  std::vector<ProjectionInfo> stage_info_;
+  common::WorkerPool* pool_ = nullptr;
   std::vector<StageDims> capacity_;
   std::vector<StageView> views_;
   std::vector<SolutionView> sol_views_;
