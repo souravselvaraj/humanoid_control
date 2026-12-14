@@ -54,6 +54,10 @@ def axis_params(axis, rng):
         raise ValueError(axis)
     return s, extra
 
+import queue
+CPU_POOL = None  # queue of CPUs: each concurrent job runs pinned to one of them (--pin-cpus)
+
+
 def run(axis, seed, nominal_x, duration, estimator=None, binary=BIN, more=()):
     rng = random.Random(zlib.crc32(f'{axis}-{seed}'.encode()))  # deterministic (str hash() is salted per process)
     s, extra = axis_params(axis, rng)
@@ -61,7 +65,12 @@ def run(axis, seed, nominal_x, duration, estimator=None, binary=BIN, more=()):
         extra[extra.index('--estimator') + 1] = estimator
     args = [binary, '--gait', 'walk', '--vx', '0.1', '--duration', str(duration), '--set', f'simulation.seed={seed}'] + extra + list(more)
     for k, v in s.items(): args += ['--set', f'simulation.{k}={v:.6g}']
-    out = subprocess.run(args, cwd=ROOT, capture_output=True, text=True).stdout
+    cpu = CPU_POOL.get() if CPU_POOL is not None else None
+    try:
+        out = subprocess.run((['taskset', '-c', str(cpu)] if cpu is not None else []) + args, cwd=ROOT, capture_output=True, text=True).stdout
+    finally:
+        if cpu is not None:
+            CPU_POOL.put(cpu)
     fell = re.search(r'FALL detected at t = ([0-9.]+)', out)
     x = float(re.search(r'\| base \(([-0-9.]+),', out).group(1)) if re.search(r'\| base \(', out) else float('nan')
     stepping = 'planner mode stepping' in out
@@ -73,13 +82,22 @@ def run(axis, seed, nominal_x, duration, estimator=None, binary=BIN, more=()):
     lat = re.search(r'per tick median ([0-9.]+) ms, P99 ([0-9.]+), max ([0-9.]+)', out)
     ada = re.search(r'extra iterations (\d+) \(ticks triggered by the gate (\d+), by a contact transition (\d+)\), refused by the budget (\d+) \| rejection bursts \(>= 3 consecutive\) (\d+), longest (\d+) solves', out)
     outcome = 'fall' if fell else ('walk' if stepping and x >= 0.5 * nominal_x else 'stop')
+    # D-053 metrics: torque saturation, non-foot contacts, tracking, contact events, policy arrivals and age (realtime).
+    g = lambda pat, i=1: (re.search(pat, out).group(i) if re.search(pat, out) else '')
+    extra_metrics = dict(
+        tau_ratio=g(r'max \|tau\|/effort ([0-9.]+)'), non_foot=g(r'non-foot contact ticks (\d+)'), com_err=g(r'max CoM error ([0-9.]+)'),
+        ori_err=g(r'max pelvis orientation error ([0-9.]+)'), steps=g(r'\| steps (\d+)'), contact_losses=g(r'contact losses (\d+)'),
+        stale_ticks=g(r'policy: stale ticks (\d+)'), wbc_p99_us=g(r'wbc: failures \d+, fallback ticks \d+ \| latency median [0-9]+ us, P99 ([0-9]+)'),
+        late=g(r'late \(activated on receipt, <= [0-9]+ ms late\) (\d+)'), expired=g(r'expired \(discarded\) (\d+)'),
+        restored=g(r'certified candidates restored (\d+)'), deadline_misses=g(r'deadline misses (\d+)'),
+        age_p99_ms=g(r'MPC policy arrival age median [0-9.]+ ms, P99 ([0-9.]+)'))
     return dict(axis=axis, seed=seed, outcome=outcome, t_fall=fell.group(1) if fell else '', x=f'{x:.3f}',
                 safety=safety.group(1) if safety else '?', faults=safety.group(2) if safety else '',
                 wbc_failures=wbc.group(1) if wbc else '', mpc_rejected=rej.group(1) if rej else '',
                 recoveries=rec.group(1) if rec else '', max_tilt=tilt.group(1) if tilt else '', final_tilt=tilt.group(2) if tilt else '',
                 mpc_median_ms=lat.group(1) if lat else '', mpc_p99_ms=lat.group(2) if lat else '', mpc_max_ms=lat.group(3) if lat else '',
                 extra_iterations=ada.group(1) if ada else '', budget_refused=ada.group(4) if ada else '', reject_bursts=ada.group(5) if ada else '',
-                longest_burst=ada.group(6) if ada else '',
+                longest_burst=ada.group(6) if ada else '', **extra_metrics,
                 params=';'.join(f'{k}={v:.4g}' for k, v in s.items()) + (' ' + ' '.join(extra) if extra else ''))
 
 def wilson(k, n, z=1.96):
@@ -96,7 +114,14 @@ def main():
     ap.add_argument('--bin', default=BIN)
     ap.add_argument('--extra', default='')
     ap.add_argument('--axes', default='mass,com,friction,torque,noise,sensor,delay,contact,solver,combined')
+    ap.add_argument('--pin-cpus', default='', help='CPUs for the concurrent jobs, one job per CPU at a time (e.g. 0,1,2,3,4,5)')
     a = ap.parse_args()
+    global CPU_POOL
+    if a.pin_cpus:
+        CPU_POOL = queue.Queue()
+        for c in a.pin_cpus.split(','):
+            CPU_POOL.put(int(c))
+        a.jobs = min(a.jobs, CPU_POOL.qsize())
     os.makedirs(a.out, exist_ok=True)
     nominal = subprocess.run([a.bin, '--gait', 'walk', '--vx', '0.1', '--duration', str(a.duration)], cwd=ROOT, capture_output=True, text=True).stdout
     nominal_x = float(re.search(r'\| base \(([-0-9.]+),', nominal).group(1))
@@ -127,6 +152,10 @@ def main():
             rf = sum(int(x['budget_refused']) for x in r if x.get('budget_refused'))
             print(f"            MPC time per tick: P99 over runs median {p99[len(p99)//2]:.1f} ms, worst P99 {p99[-1]:.1f} ms, max {mx:.1f} ms | rejection "
                   f"bursts (>= 3) {bursts}, longest {lb} solves | adaptive extra iterations {ex}, refused by the budget {rf}")
+        num = lambda k, f=float: [f(x[k]) for x in r if x.get(k) not in ('', None)]
+        rj, nf, tr, ce, lt, ex, wf = num('mpc_rejected', int), num('non_foot', int), num('tau_ratio'), num('com_err'), num('late', int), num('expired', int), num('wbc_failures', int)
+        print(f"            rejected plans {sum(rj)} (max per run {max(rj, default=0)}) | WBC failures {sum(wf)} | max |tau|/effort {max(tr, default=float('nan')):.2f} | "
+              f"non-foot contact ticks {sum(nf)} | max CoM error {max(ce, default=float('nan')):.3f} m | late policies {sum(lt)}, expired {sum(ex)}")
         tl = sorted(float(x['max_tilt']) for x in r if x['max_tilt'] and x['outcome'] != 'fall')
         if tl:
             print(f"            max pelvis tilt (ground truth) of the runs without a fall: median {tl[len(tl)//2]:.3f}, max {tl[-1]:.3f} rad")

@@ -105,6 +105,7 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   s.qp.hpipm_mode = c.getInt("wbc.hpipm_mode", s.qp.hpipm_mode);
   s.lex.refine_max_iter = c.getInt("wbc.refine_max_iter", s.lex.refine_max_iter);
   s.lex.refine_tol = c.getDouble("wbc.refine_tol", s.qp.tol);  // default: the level QP's own tolerance
+  s.continuity = c.getBool("wbc.continuity", s.continuity);  // D-054: regularization centred at the previous solution
   wbc_ = std::make_unique<wbc::WholeBodyController>(robot_, s);
   const auto& m = robot_.model();
   const char* sides[2] = {"left", "right"};
@@ -184,6 +185,13 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   tq->level = c.getInt("task.torque.level");
   tq->weight.setConstant(c.getDouble("task.torque.weight"));
   wbc_->addTask(std::move(tq));
+  // Torque continuity (D-054): tau = the last certified torque at the lowest priority (decides only what every task above
+  // leaves free). Weight 0: off (inactive).
+  auto tr = std::make_unique<wbc::TorqueTask>("torque_rate", model::RobotModel::kNj);
+  tr->level = c.getInt("task.torque_rate.level", 99);
+  tr->weight.setConstant(c.getDouble("task.torque_rate.weight", 0.0));
+  tr->active = tr->weight(0) > 0.0;
+  torque_rate_ = &dynamic_cast<wbc::TorqueTask&>(wbc_->addTask(std::move(tr)));
 
   // ---- MPC ---------------------------------------------------------------------------------------------
   mpc::MpcSettings ms = mpcSettings(c);
@@ -862,6 +870,8 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
   // tick is a controller failure (bounded torque reuse; the safety supervisor decides beyond that).
   const bool state_ok = common::stateUsable(state, robot_.model().nq, robot_.model().nv);
   if (state_ok) tickReferences(t, state);
+  if (torque_rate_->active && have_last_) torque_rate_->tau_ref = last_tau_;  // D-054: continuity w.r.t. the last certified torque
+  else if (torque_rate_->active) torque_rate_->tau_ref.setZero();
   const wbc::WbcOutput& out = state_ok ? wbc_->solve(state.q, state.v, t) : wbc_->refuse("invalid state");
   const int nj = model::RobotModel::kNj;
   if (cmd.tau_ff.size() != nj) cmd.resize(nj);

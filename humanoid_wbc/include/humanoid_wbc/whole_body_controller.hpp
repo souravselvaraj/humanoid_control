@@ -51,6 +51,10 @@ struct WbcSettings {
   // no free directions with the G1 task set (no bias). lex.refine_max_iter > 0 removes the bias
   // (proximal-point refinement). Preservation of every level's ACHIEVED rows is exact regardless of eps.
   LexSettings lex = LexSettings{1e-9, 1e-7, 1e-8, 1e-7};
+  // Continuity (D-054): centre every level's regularization of its free directions at the previous certified solution
+  // (a, wrenches of contacts active in both ticks, tau; zero for a newly active contact) instead of at the minimum-norm
+  // point of the hard equalities. Levels' achieved rows and the hard constraints are unchanged. Off: the D-039 behaviour.
+  bool continuity = false;
   qp::DenseQpSettings qp;          // level-QP backend tolerance and iteration cap
   // Level-QP backends from a factory instead of `backend` (fault injection in tests).
   std::function<std::unique_ptr<qp::DenseQpBackend>()> backend_factory;
@@ -138,7 +142,7 @@ class WholeBodyController {
   // on the pattern alone.
   struct PatternWork {
     Eigen::MatrixXd E, C, Es, Cs;
-    Eigen::VectorXd e, l, u, D, z, zs, lres;
+    Eigen::VectorXd e, l, u, D, z, zs, lres, centre;
     std::vector<WeightedRows> levels;
     std::unique_ptr<LexicographicSolver> solver;
     int viability_row = 0;
@@ -167,6 +171,10 @@ class WholeBodyController {
   std::vector<int> level_ids_;
   std::vector<std::vector<Task*>> level_tasks_;
   Eigen::VectorXd dyn_, cres_, cone_buf_, zero_nv_;
+  // Previous certified solution in a pattern-independent layout (D-054 continuity).
+  Eigen::VectorXd prev_a_, prev_tau_;
+  std::vector<Eigen::Matrix<double, 6, 1>> prev_w_;
+  bool have_prev_ = false;
 };
 
 }  // namespace hc::wbc

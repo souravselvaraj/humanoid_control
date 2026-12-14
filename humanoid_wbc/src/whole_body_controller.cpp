@@ -333,7 +333,19 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
 
   // ---- solve ---------------------------------------------------------------------------------------------
   const auto t1 = std::chrono::steady_clock::now();
-  out.lex = W.solver->solve(W.Es, W.e, W.Cs, W.l, W.u, W.levels, W.zs);  // copy into persistent storage (no allocation once sized)
+  const Eigen::VectorXd* centre = nullptr;
+  if (s_.continuity && have_prev_) {  // D-054: the previous certified solution in this pattern's (scaled) layout
+    W.centre.resize(nz);
+    W.centre.head(nv) = prev_a_;
+    for (std::size_t i = 0; i < contacts_.size(); ++i) {
+      const int o = st.contact_offset[i];
+      if (o >= 0) W.centre.segment(o, st.contact_dim[i]) = prev_w_[i].head(st.contact_dim[i]);
+    }
+    W.centre.tail(nj) = prev_tau_;
+    W.centre.array() /= W.D.array();
+    centre = &W.centre;
+  }
+  out.lex = W.solver->solve(W.Es, W.e, W.Cs, W.l, W.u, W.levels, W.zs, centre);  // copy into persistent storage (no allocation once sized)
   out.infeasible_group = nullptr;
   out.infeasible_index = -1;
   if (out.lex.worst_row >= 0) {  // row layout of W.C above: cones (active contacts in order), torque, viability
@@ -383,6 +395,13 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     }
   }
   verify(out, W);
+  if (out.ok && s_.continuity) {  // D-054: remember the certified solution (pattern-independent layout; sized once)
+    prev_a_ = out.a;
+    prev_tau_ = out.tau;
+    prev_w_.resize(contacts_.size());
+    for (std::size_t i = 0; i < contacts_.size(); ++i) prev_w_[i] = out.wrench[i];
+    have_prev_ = true;
+  }
   out.total_us = usSince(t0);
   return out;
 }

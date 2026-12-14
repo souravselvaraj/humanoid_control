@@ -18,6 +18,7 @@
 
 #include <Eigen/Core>
 
+#include <array>
 #include <memory>
 #include <string>
 
@@ -72,6 +73,10 @@ class WbcDemoController {
   wbc::FrameOrientationTask* base_ = nullptr;
   wbc::PostureTask* posture_ = nullptr;
   wbc::PostureTask* arms_ = nullptr;
+  wbc::TorqueTask* torque_rate_ = nullptr;  // D-054 torque continuity (inactive with weight 0)
+  wbc::WrenchTask* wrench_rate_[2] = {nullptr, nullptr};  // D-054 contact-wrench continuity (inactive with weight 0)
+  std::array<Eigen::Matrix<double, 6, 1>, 2> last_wrench_{};
+  bool have_last_wrench_ = false;
   wbc::FramePositionTask* swing_pos_[2] = {nullptr, nullptr};
   wbc::FrameOrientationTask* swing_ori_[2] = {nullptr, nullptr};
   wbc::WrenchTask* unload_[2] = {nullptr, nullptr};

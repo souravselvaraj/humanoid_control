@@ -56,6 +56,7 @@ struct LexicographicSolver::Level {
   Eigen::MatrixXd X, H, Cn, Nnew, Nout;  // Nout = N_in Nnew: the basis after this level (preservation)
   Eigen::VectorXd g, lb, ub, y, Cz, res;
   Eigen::VectorXd y0, yr, gr, zc, zn, tmp, dy, shift;  // proximal-point refinement
+  Eigen::VectorXd dc, yc, zcc;  // regularization centre (D-054): centre - zbar, its coordinates in N and in Z
   NullSpaceWork ns;
   std::unique_ptr<qp::DenseQpBackend> backend;
 };
@@ -130,7 +131,7 @@ void LexicographicSolver::classifyFirstLevelFailure(const Eigen::MatrixXd& Cn, c
 
 const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen::VectorXd& e, const Eigen::MatrixXd& C,
                                           const Eigen::VectorXd& l, const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels,
-                                          Eigen::VectorXd& z) {
+                                          Eigen::VectorXd& z, const Eigen::VectorXd* centre) {
   const auto t0 = std::chrono::steady_clock::now();
   LexInfo& info = info_;
   info.status = LexStatus::Ok;
@@ -194,6 +195,14 @@ const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen:
     W.res.noalias() = L.B * zbar_;
     W.res -= L.r;
     W.g.noalias() = W.X.transpose() * W.res;
+    if (centre != nullptr && centre->size() == zbar_.size() && W.Nnew.cols() > 0) {
+      // eps |Z^T (y - y_c)|^2 with y_c = N^T (centre - zbar) (N has orthonormal columns): gradient - eps Z Z^T y_c.
+      W.dc = *centre;
+      W.dc -= zbar_;
+      W.yc.noalias() = N->transpose() * W.dc;
+      W.zcc.noalias() = W.Nnew.transpose() * W.yc;
+      W.g.noalias() -= s_.epsilon * (W.Nnew * W.zcc);
+    }
     W.Cn.noalias() = C * (*N);
     W.Cz.noalias() = C * zbar_;
     W.lb.resize(C.rows());
@@ -239,6 +248,10 @@ const LexInfo& LexicographicSolver::solve(const Eigen::MatrixXd& E, const Eigen:
       W.zc.noalias() = W.Nnew.transpose() * W.y;
       li.free_motion = W.zc.norm();
       li.reg_stationarity = s_.epsilon * li.free_motion;  // gradient of the regularization (centre 0) at y
+      if (centre != nullptr && centre->size() == zbar_.size()) {
+        W.tmp = W.zc - W.zcc;
+        li.reg_stationarity = s_.epsilon * W.tmp.norm();  // centred at y_c (D-054)
+      }
       if (s_.refine_max_iter > 0 && li.reg_stationarity > s_.refine_tol) {
         W.y0 = W.y;
         while (li.refine_iterations < s_.refine_max_iter && li.reg_stationarity > s_.refine_tol) {

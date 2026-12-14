@@ -216,6 +216,10 @@ TEST(RealTimePath, CompleteOperationalTickDoesNotAllocateIncludingTransitionsAnd
   sim.reset(q0, Eigen::VectorXd::Zero(29));
   common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
   cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  // This test covers allocations on every path; it needs its scripted contact loss under any machine load. A loaded
+  // machine delays policies beyond the 10 ms lateness bound, and expired policies (D-053, tested in test_realtime) would
+  // stop the walk before the loss. Late activation (also allocation-free) is therefore allowed here.
+  cfg.set("mpc.max_policy_lateness", "0.08");
   controllers::MpcWbcController ctl(robot, cfg, q_nominal);
   ctl.own_fallback = false;
   ctl.setScheduler(controllers::MpcScheduler::Realtime);

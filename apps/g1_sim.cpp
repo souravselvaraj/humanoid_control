@@ -28,6 +28,22 @@
 
 using namespace hc;
 
+// D-054 diagnostics: per level, the free dimension left after it and its weighted residual ("a/b/c").
+std::string levelDof(const wbc::WbcOutput& out) {
+  std::string s;
+  for (const auto& l : out.lex.levels) s += (s.empty() ? "" : "/") + std::to_string(l.dof_after);
+  return s;
+}
+std::string levelRes(const wbc::WbcOutput& out) {
+  std::string s;
+  char b[32];
+  for (const auto& l : out.lex.levels) {
+    std::snprintf(b, sizeof b, "%s%.3g", s.empty() ? "" : "/", l.residual);
+    s += b;
+  }
+  return s;
+}
+
 int main(int argc, char** argv) {
   std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", controller = "pd", log_path, csv_path, demo = "stand";
   std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc.conf", mode_override, backend_override, estimator = "none";
@@ -142,7 +158,8 @@ int main(int argc, char** argv) {
   if (csv)
     std::fprintf(csv, "t,phase,ok,fallback,com_ref_x,com_ref_y,com_ref_z,com_x,com_y,com_z,ori_err,lambda_l_fz,lambda_r_fz,gt_l_fz,gt_r_fz,"
                       "contact_l,contact_r,swing_ref_z,swing_z,tau_ratio_max,tau_sat_joint,solve_us,total_us,dyn_res,levels,status,reason,"
-                      "plant_contacts_l,plant_contacts_r,applied_tau_ratio,other_contacts,failed_level,qp_status,qp_iter,hard_infeasibility,infeasible_group,infeasible_index\n");
+                      "plant_contacts_l,plant_contacts_r,applied_tau_ratio,other_contacts,failed_level,qp_status,qp_iter,hard_infeasibility,infeasible_group,infeasible_index,"
+                      "tau_rate_max,tau_rate_joint,level_dof,level_res\n");
 
   const double control_dt = 0.002;  // 500 Hz command rate
   const auto t0 = std::chrono::steady_clock::now();
@@ -151,8 +168,12 @@ int main(int argc, char** argv) {
   std::vector<double> lat;
   RegularizationStats reg_stats;
   Eigen::VectorXd prev_tau_ff;
-  double max_tau_rate = 0.0, sum_tau_rate2 = 0.0;
+  double max_tau_rate = 0.0, sum_tau_rate2 = 0.0, tick_tau_rate = 0.0;
   long n_tau_rate = 0;
+  int tick_tau_rate_joint = -1;
+  std::vector<double> tick_rate;  // D-054: per tick, the largest joint torque rate [N m/s] (distribution)
+  tick_rate.reserve(static_cast<std::size_t>(duration / control_dt) + 8);
+  long solver_failures = 0, degraded_ticks = 0;
   double worst_com = 0.0, worst_tau = 0.0, worst_dyn = 0.0;
   for (double t = 0.0; t < duration - 1e-9; t += control_dt) {
     const bool pushing = push[0] >= 0 && t >= push[0] && t < push[0] + push[1];
@@ -182,19 +203,25 @@ int main(int argc, char** argv) {
       const double applied = ds.fallback ? 0.0 : (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff();
       worst_tau = std::max(worst_tau, applied);
       if (t > 0.5 && prev_tau_ff.size() == cmd.tau_ff.size() && !ds.fallback) {  // tick-to-tick feed-forward torque change
-        double s2 = 0.0;  // scalar loop: no temporary in the loop (D-045)
+        double s2 = 0.0, mx = 0.0;  // scalar loop: no temporary in the loop (D-045)
         for (Eigen::Index j = 0; j < cmd.tau_ff.size(); ++j) {
           const double d = (cmd.tau_ff(j) - prev_tau_ff(j)) / control_dt;
           max_tau_rate = std::max(max_tau_rate, std::abs(d));
+          if (std::abs(d) > mx) tick_tau_rate_joint = static_cast<int>(j);
+          mx = std::max(mx, std::abs(d));
           s2 += d * d;
         }
+        tick_tau_rate = mx;
+        tick_rate.push_back(mx);
         sum_tau_rate2 += s2 / static_cast<double>(cmd.tau_ff.size());
         ++n_tau_rate;
       }
       prev_tau_ff = cmd.tau_ff;  // same size after the first tick: no reallocation
       if (out.ok) worst_dyn = std::max(worst_dyn, out.dynamics_residual);
+      if (!out.ok) ++solver_failures;
+      if (out.degraded) ++degraded_ticks;
       if (csv)
-        std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f,%d,%d,%d,%d,%.3e,%s,%d\n", t,
+        std::fprintf(csv, "%.4f,%s,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%.4f,%s,%.1f,%.1f,%.2e,%zu,%s,%s,%d,%d,%.4f,%d,%d,%d,%d,%.3e,%s,%d,%.1f,%s,%s,%s\n", t,
                      ds.phase.c_str(), out.ok, ds.fallback, ds.com_ref.x(), ds.com_ref.y(), ds.com_ref.z(), ds.com.x(), ds.com.y(), ds.com.z(),
                      ds.orientation_error, out.wrench[0](2), out.wrench[1](2), gt.foot_wrench[0](2), gt.foot_wrench[1](2), ds.contact[0],
                      ds.contact[1], ds.swing_ref.z(), ds.swing.z(), tr, robot.jointNames()[static_cast<std::size_t>(tj)].c_str(), out.solve_us,
@@ -202,7 +229,9 @@ int main(int argc, char** argv) {
                      gt.foot_contacts[0], gt.foot_contacts[1], applied, gt.other_contacts, out.lex.failed_level,
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_status : 0,
                      out.lex.failed_level >= 0 ? out.lex.levels.back().qp_iterations : 0, out.lex.hard_infeasibility,
-                     out.infeasible_group ? out.infeasible_group : "-", out.infeasible_index);
+                     out.infeasible_group ? out.infeasible_group : "-", out.infeasible_index, tick_tau_rate,
+                     tick_tau_rate_joint >= 0 ? robot.jointNames()[static_cast<std::size_t>(tick_tau_rate_joint)].c_str() : "-",
+                     levelDof(out).c_str(), levelRes(out).c_str());
     }
     simulator.setCommand(cmd);
     simulator.advance(control_dt);
@@ -227,6 +256,10 @@ int main(int argc, char** argv) {
     reg_stats.print();
     std::printf("torque rate (feed-forward, t > 0.5 s): max %.0f N m/s, RMS %.0f N m/s\n", max_tau_rate,
                 n_tau_rate ? std::sqrt(sum_tau_rate2 / static_cast<double>(n_tau_rate)) : 0.0);
+    std::sort(tick_rate.begin(), tick_rate.end());
+    auto tp = [&](double p) { return tick_rate.empty() ? 0.0 : tick_rate[std::min(tick_rate.size() - 1, static_cast<std::size_t>(p * static_cast<double>(tick_rate.size())))]; };
+    std::printf("torque rate per tick (largest joint, D-054): P50 %.0f, P95 %.0f, P99 %.0f N m/s | WBC not ok %ld ticks, degraded %ld ticks\n",
+                tp(0.5), tp(0.95), tp(0.99), solver_failures, degraded_ticks);
   }
   if (!other_pairs.empty()) {
     std::printf("non-foot contacts (contact-ticks per body pair):");

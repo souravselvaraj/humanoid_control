@@ -454,3 +454,38 @@ TEST(Lexicographic, RandomProblemsAtTheWbcEpsilonMatchTheCascadeOnlyWithRefineme
   EXPECT_EQ(ref_failures, 0);
   EXPECT_LE(worst[1], 1e-6);
 }
+
+// D-054: a regularization centre (the previous tick's solution) changes only the directions no level determines. With an
+// equality and a box, every level's achieved rows are the same as without it, the hard rows hold, and the free direction
+// left after the last level follows the centre instead of the minimum-norm point.
+TEST(Lexicographic, RegularizationCentreMovesOnlyUndeterminedDirections) {
+  // z in R^4: hard z0 + z1 = 1 and 0 <= z2 <= 5; level 1: z0 = 0.3; level 2: z2 = 4 (achievable); z3 is free.
+  MatrixXd E(1, 4);
+  E << 1, 1, 0, 0;
+  VectorXd e(1);
+  e << 1;
+  MatrixXd C(1, 4);
+  C << 0, 0, 1, 0;
+  VectorXd l(1), u(1);
+  l << 0;
+  u << 5;
+  const WeightedRows l1 = rows({{1, 0, 0, 0}}, {0.3});
+  const WeightedRows l2 = rows({{0, 0, 1, 0}}, {4.0});
+  for (const char* backend : {"proxqp", "hpipm"}) {
+    auto s = makeSolver(backend);
+    VectorXd z0, z1;
+    ASSERT_EQ(s.solve(E, e, C, l, u, {l1, l2}, z0).status, wbc::LexStatus::Ok);
+    VectorXd centre(4);
+    centre << -7, 9, 1, 2.5;  // far from the solution in the determined directions
+    ASSERT_EQ(s.solve(E, e, C, l, u, {l1, l2}, z1, &centre).status, wbc::LexStatus::Ok);
+    // Achieved rows and hard rows unchanged (the centre's pull is eps-weighted, so the determined values are exact
+    // to the QP tolerance).
+    EXPECT_NEAR(z1(0), z0(0), 1e-6) << backend;
+    EXPECT_NEAR(z1(2), z0(2), 1e-6) << backend;
+    EXPECT_NEAR(z1(0) + z1(1), 1.0, 1e-9) << backend;
+    // The undetermined z3: minimum norm (0) without the centre; the centre's value with it. Its curvature is eps alone,
+    // so the level QP resolves it only to about tol / eps (a few percent here).
+    EXPECT_NEAR(z0(3), 0.0, 0.05) << backend;
+    EXPECT_NEAR(z1(3), 2.5, 0.05) << backend;
+  }
+}

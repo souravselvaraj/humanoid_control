@@ -113,8 +113,13 @@ class LexicographicSolver {
   ~LexicographicSolver();
   // The returned reference is valid until the next solve. After warm-up, and while the dimensions of the
   // hard set and of every level stay the same, a solve does not allocate (test_rt_allocation).
+  // centre (optional, D-054): the regularization of each level's free directions, eps |Z^T (y - y_c)|^2, is centred at the
+  // projection y_c = N^T (centre - zbar) of this point (e.g. the previous tick's solution) instead of at zbar (y_c = 0).
+  // Each level's achieved rows are still preserved exactly, and the hard constraints are unchanged; only the choice
+  // among a level's (near-)optimal points along directions no task determines changes.
   const LexInfo& solve(const Eigen::MatrixXd& E, const Eigen::VectorXd& e, const Eigen::MatrixXd& C, const Eigen::VectorXd& l,
-                       const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels, Eigen::VectorXd& z);
+                       const Eigen::VectorXd& u, const std::vector<WeightedRows>& levels, Eigen::VectorXd& z,
+                       const Eigen::VectorXd* centre = nullptr);
   const qp::DenseQpBackend& backend() const { return *backend_; }
   LexSettings& settings() { return s_; }
   // Rows of level k: B_k (z_first - z) of the last solve (weighted residual units; zero without refinement).

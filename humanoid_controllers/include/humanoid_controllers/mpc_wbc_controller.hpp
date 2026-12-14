@@ -291,6 +291,7 @@ class MpcWbcController {
   wbc::PostureTask* posture_ = nullptr;
   wbc::PostureTask* arms_ = nullptr;
   wbc::JointLimitRecoveryTask* joint_recovery_ = nullptr;  // D-051
+  wbc::TorqueTask* torque_rate_ = nullptr;  // D-054 torque continuity (inactive with weight 0)
   std::array<int, model::RobotModel::kNj> leg_of_joint_{};  // 0 left, 1 right, -1 not a leg joint
   std::array<wbc::FramePositionTask*, 2> swing_pos_{{nullptr, nullptr}};
   std::array<wbc::FrameOrientationTask*, 2> swing_ori_{{nullptr, nullptr}};

@@ -1242,3 +1242,78 @@ Logs: `benchmark_logs/r13_joint_limit_recovery.txt` (D-051) and `benchmark_logs/
 | adaptive (19 ms budget) | 95 / 5 / 0 | P99 median 13.0, max 24.3 ms (100 seeds) |
 
 Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 median 25.2 ms with 6 runs in parallel); adaptive 99 / 1 / 0.
+
+## RTI-2 / adaptive RTI at 50 Hz: CPU optimization (2026-12-14; D-053; laptop, Release, MuJoCo 3.17.0)
+**Protocol** (D-053). Latency comes only from sequential runs: one process at a time, threads pinned to P-cores (pthread affinity of our own threads; no privileged change), arms interleaved per seed, per-core thermal-throttle counters, temperatures and frequencies recorded before and after each run (`scripts/mpc_latency_protocol.py`; summaries `scripts/mpc_latency_summary.py`). Times are on the monotonic clock. *Request → publication* runs from the control thread's request stamp (state and planner copied) to the worker's hand-over of the output; in lockstep it equals the MPC computation of `update()`, preparation included (the D-052 numbers excluded `measuredState`, the warm-start shift and the configuration). Cold starts are excluded. Arms: the instrumented `cc44464` binary (bitwise the computation of `c5ec2b6`; frozen in `bench_results/instr_cc44464`) and the optimized `17f9a0a` binary (`bench_results/opt2_17f9a0a`), both with the `c5ec2b6` configuration files. Seeds: the five held-out stops 133, 163, 184, 195, 196 (EKF sensor axis, walk 0.1 m/s, 60 s). Machine state of the comparison below: package 50–60 °C, control core median 4.45–4.99 GHz, throttle ≤ 25 ms per run on the measured cores.
+
+**Where the time went** (baseline RTI-2, seed 133, solo; mean of requests within 10 % of the median, µs): HPIPM 6461 (2 QPs, 8.3 interior-point iterations each), derivative evaluation 3181 (3 passes), equality projection 2114, linearization 1010 (3), `referenceInput` 685 (a `pinocchio::Data` built on each of 25 calls), pack 360, value evaluation 316 (2 trial points), residuals 238, KKT check 239, re-creation 235, gate 230, recovery 167. The QP path was 62 % of the request.
+
+**Changes** (each checked bitwise in closed loop: qpos logs of RTI-1, RTI-2 and adaptive identical to `c5ec2b6`, serial and on 3 and 4 threads):
+1. full step without merit, penalty or trial-point evaluation; no linearization after the last iteration of a warm tick (the gate certifies); `referenceInput` and the gate's sole state in caller workspaces (MATHEMATICS §4, "Work that full-step RTI does not need");
+2. a persistent worker pool for the stage-local phases (evaluation, linearization, projection, recovery, KKT check, gate evaluations), held for one request so that helpers do not wake from deep idle after the serial HPIPM solve.
+
+**Isolated stage evaluation** (`bench_stage_parallel`, 26 stages, swing on stages 6–15, caller on CPU 3, helpers on 4, 5, 2; 2000 calls; µs, median / P99):
+| participants | derivatives, all stages | values only | one warm iteration (QP included) |
+|---|---|---|---|
+| 1 | 820 / 997 | 94 / 122 | 6701 / 8108 |
+| 2 | 454 / 541 (1.81×) | 49 / 62 | 5589 / 6282 (1.20×) |
+| 3 | 319 / 389 (2.57×) | 37 / 42 | 5320 / 5927 (1.26×) |
+| 4 | 256 / 291 (3.20×) | 29 / 34 | 5398 / 5910 (1.24×) |
+
+**Closed loop, lockstep** (5 seeds × 60 s, ≈ 2950 requests per arm; request → publication, ms):
+| arm | walk / stop / fall | rejected (bursts ≥ 3) | P50 | P95 | P99 | P99.9 | max | > 20 ms |
+|---|---|---|---|---|---|---|---|---|
+| baseline RTI-1 | 0 / 5 / 0 | 41 (5) | 6.89 | 8.25 | 9.08 | 10.16 | 11.60 | 0 |
+| baseline RTI-2 | 5 / 0 / 0 | 0 | 14.18 | 16.39 | 17.54 | 19.49 | 21.83 | 5 (0.03 %) |
+| optimized RTI-1, serial | 0 / 5 / 0 | 41 (5) | 4.76 | 6.08 | 7.00 | 8.13 | 9.54 | 0 |
+| optimized RTI-2, serial | 5 / 0 / 0 | 0 | 11.90 | 14.10 | 15.12 | 16.55 | 18.62 | 0 |
+| optimized RTI-2, 2 threads | 5 / 0 / 0 | 0 | 9.87 | 12.04 | 13.06 | 14.35 | 15.87 | 0 |
+| optimized RTI-2, 3 threads | 5 / 0 / 0 | 0 | 9.43 | 11.64 | 12.58 | 13.81 | 15.11 | 0 |
+| optimized RTI-2, 4 threads | 5 / 0 / 0 | 0 | 9.41 | 11.61 | 12.53 | 13.86 | 14.99 | 0 |
+| optimized RTI-1, 3 threads | 0 / 5 / 0 | 41 (5) | 3.56 | 4.87 | 5.77 | 6.64 | 7.34 | 0 |
+| optimized adaptive (≤ 2 extra), 3 threads | **5 / 0 / 0** | **0** | 4.90 | 6.10 | 8.41 | 11.33 | 12.12 | 0 |
+
+- RTI-2 P99 17.54 → 12.58 ms (1.39×) on 3 threads; the serial changes alone give 1.16×. The remaining floor is HPIPM's sequential Riccati recursion (two QPs, about 6.2 ms at the median).
+- A fourth thread adds nothing at P99: it lowers the control core's turbo frequency (4.45 against 4.66 GHz median) and the serial HPIPM solve slows by about as much as the parallel phases gain.
+- The rejected plans and the outcomes are the same for serial and parallel arms of one variant (bitwise-equal computation); only the adaptive arm's decisions depend on time.
+- Adaptive RTI with the end-to-end deadline walked all five seeds without a single rejected plan: an extra iteration at each early or late touchdown fits the deadline easily once a request costs 5 ms. It is still wall-clock dependent (MATHEMATICS §9).
+- Earlier solo baseline run (`bench_results/lat_baseline`, hotter machine: package 80–98 °C, 4.50–4.88 GHz): RTI-2 P99 19.63, P99.9 21.87, max 24.50 ms, 0.74 % over 20 ms. Thermal state alone moves the baseline P99 by 2 ms.
+
+**Closed loop, realtime** (`--realtime`: the WBC at 500 Hz on CPU 3 with the plant, the MPC worker on CPU 4, pool helpers on CPUs 5, 2, 1; wall-clock pacing with `clock_nanosleep`, stock kernel, no privileged settings; same 5 seeds × 60 s, interleaved; `bench_results/lat_final/realtime`, binary `opt3_rt` = `17f9a0a` plus the control-tick timer). *Request → publication* includes queueing on the worker; *arrival* is request → collection by the control thread (quantized to its 2 ms tick). Control tick = observation checks, estimator, controller, supervisor (no plant).
+| arm | walk / stop / fall | request → publication P50 / P99 / P99.9 / max [ms] | > 20 ms | arrival P99 / max [ms] | arrivals > 20 ms | control tick P99 per run, max [µs] |
+|---|---|---|---|---|---|---|
+| baseline RTI-1 | 0 / 5 / 0 | 7.03 / 9.31 / 10.56 / 24.15 | 3 | 10.14 / 25.97 | 5 | (not timed in that binary) |
+| baseline RTI-2 | 5 / 0 / 0 | 14.30 / 17.64 / 19.99 / 28.10 | 14 (0.09 %) | 18.25 / 29.98 | 59 (0.40 %) | (not timed) |
+| optimized RTI-1, 3 threads | 0 / 5 / 0 | 3.79 / 6.02 / 7.13 / 11.69 | 0 | 6.37 / 12.06 | 0 | 568–637, 1029 |
+| optimized RTI-2, serial | 5 / 0 / 0 | 11.99 / 15.18 / 17.40 / 25.63 | 5 | 16.10 / 26.09 | 7 | 590–614, 1991 |
+| optimized RTI-2, 2 threads | 5 / 0 / 0 | 10.21 / 13.59 / 15.18 / 16.61 | 0 | 14.07 / 18.05 | 0 | 570–630, 1487 |
+| **optimized RTI-2, 3 threads** | **5 / 0 / 0** | **9.79 / 13.20 / 14.72 / 15.47** | **0** | **14.08 / 16.46** | **0** | **647–687, 1330** |
+| optimized RTI-2, 4 threads | 5 / 0 / 0 | 9.79 / 13.21 / 14.37 / 16.00 | 0 | 14.13 / 25.32 | 1 | 631–698, 2606 |
+| optimized adaptive, 3 threads | 5 / 0 / 0 (0 rejected) | 5.21 / 8.95 / 11.95 / 13.41 | 0 | 9.93 / 14.12 | 0 | 584–658, 840 |
+
+- Arrival classes: in every 3- and 4-thread arm and in RTI-1 the only late policy of a run was its cold start (≈ 25 ms), activated within the 10 ms lateness bound; all warm policies were on time. In the serial RTI-2 arm the five cold starts expired (discarded, never activated) and 5 warm policies were late (activated on receipt).
+- Control tick: the owner's 1.5 ms target is met at P99 in every run (≤ 0.70 ms); single ticks above 1.5 ms occurred twice in 150 000 (serial and 4-thread RTI-2 arms), none with 3 threads.
+- Targets (owner, D-053): RTI-2 request → publication P99 13.2 ms < 16 ms; deadline misses 0 of 14 745 warm requests (3 threads). Laptop only: the Jetson is unmeasured and will be slower.
+
+## WBC torque continuity (2026-12-14; D-054; laptop, Release, MuJoCo, ground truth, `g1_sim --controller wbc`)
+`scripts/wbc_continuity_matrix.py`, 4 jobs in parallel on E-cores while other sweeps ran: **the latency columns are not controlled** (the D-039 sequential numbers stand). Feed-forward torque rate per tick: largest joint, t > 0.5 s.
+| demo | variant | fall | WBC failures | max CoM error [mm] | max \|τ\|/effort | rate RMS [N·m/s] | per tick P95 / P99 [N·m/s] |
+|---|---|---|---|---|---|---|---|
+| single-leg 14 s | weighted | – | 0 | 7.5 | 0.35 | 153 | 37 / 59 |
+| | strict hierarchy | – | 0 | 1.0 | 1.00 | 378 | 229 / 2239 |
+| | + centred regularization | – | 0 | 6.2 | 1.00 | 480 | 720 / 8098 |
+| | + torque continuity (level 4, 1e-2) | – | 0 | 11.5 | 1.00 | 514 | 1227 / 8408 |
+| | + wrench continuity (level 3, 1e-2) | – | 0 | 1.0 | 0.94 | 410 | 304 / 1795 |
+| | refined (≤ 2) | – | 0 | 1.0 | 1.00 | 409 | 287 / 2508 |
+| | refined (≤ 50) | – | 0 | 8.7 | 1.00 | 509 | 1075 / 8828 |
+| stepping 30 s | weighted | – | 0 | 7.8 | 0.35 | 158 | 69 / 204 |
+| | strict hierarchy | – | 0 | 34.3 | 1.00 | 790 | 2294 / 10370 |
+| | + centred regularization | – | 2 | 32.2 | 1.00 | 800 | 2473 / 10888 |
+| | + torque continuity (level 4, 1e-2) | – | 0 | 34.2 | 1.00 | 846 | 2622 / 11379 |
+| | + wrench continuity (level 3, 1e-2) | – | 0 (3 degraded) | 10.5 | 0.96 | 1091 | 3862 / 14308 |
+| | refined (≤ 2) | – | 3 | 33.1 | 1.00 | 893 | 2457 / 10982 |
+| | refined (≤ 50) | – | 0 | 35.2 | 0.93 | 802 | 2548 / 11106 |
+| | refined (≤ 50) + centred | – | 0 (1 degraded) | 19.3 | 0.98 | 873 | 2280 / 11804 |
+- Squat and lateral shift: every variant within 1 N·m/s RMS of the others (no contact-force bound becomes active).
+- Further probes on stepping (strict hierarchy): wrench continuity at level 4 fell at every weight (1e-4, 1e-3, 1e-2; falls at 11.4–25.9 s); at level 2 it fell at 3.5 s; torque continuity at level 4 with 1e-3 fell at 15.6 s; ε = 1e-5 instead of 1e-7: P99 8357 N·m/s, no fall (it changes the regularization bias for every level, so it is not a continuity fix).
+- Diagnosis (per-tick level residuals and free dimensions): see MATHEMATICS §11 "Torque continuity options".

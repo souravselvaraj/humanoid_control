@@ -418,7 +418,17 @@ RTI with `iterations` SQP iterations per tick (1) is the baseline. Up to `adapti
 - the contact modes of stages 0..2 differ from the warm start's (an accepted early or late touchdown makes the planner's clock jump; a planned lift-off is already in the shifted warm start); or
 - the gate rejects the plan on a dynamics defect or a stance residual, which another iteration contracts.
 
-An extra iteration runs only if t_elapsed + t_iteration ≤ `adaptive_budget_us`, where t_iteration is the tick's measured time per iteration. The gate (D-041) is unchanged, and each extra iterate is judged again.
+~~An extra iteration runs only if t_elapsed + t_iteration ≤ `adaptive_budget_us`~~ (D-052; replaced by D-053, below). The gate (D-041) is unchanged, and each extra iterate is judged again.
+
+**End-to-end deadline (D-053).** Let t_r be the request's stamp (monotonic clock, taken by the control thread when it copies the state and the planner), Δ the deadline (`adaptive_deadline_us`, the policy delay), m the scheduling and hand-over margin (`adaptive_margin_us`: the control thread collects outputs only at its 2 ms ticks). An extra iteration starts only if
+
+  (now − t_r) + c · T̂_it + T_gate + T_copy + m ≤ Δ,
+
+with T̂_it = max(this request's measured iteration, 0.98 · T̂_it of the previous request, every measured extra iteration) (a slowly decaying maximum, so the larger cost of iterations at contact transitions is remembered), c = `adaptive_cost_factor` (1.25), T_gate this request's gate time and T_copy ≈ 50 µs. The elapsed time includes the measured state, the warm-start shift, the configuration, the queueing on the worker and the first iteration, all of which D-052's budget missed. An iteration that turns out more expensive than predicted cannot be interrupted: its output is then late, which the control thread classifies (below).
+
+**Certified candidate.** If the plan before an extra iteration passed the gate (the transition trigger), it is kept; if the extra iteration ends in a QP failure or a gate rejection, the kept plan is published (same request: same measured state, references and contact schedule) and the warm start continues from it.
+
+**Arrival classes** (control thread, controller time; `mpc::classifyArrival`). A certified output for t₀ is due at t₀ + T_d (T_d = `policy_delay`). Received by then: on time (activated at t₀ + T_d). Received within a further `max_policy_lateness` L: late, activated on receipt; its age at activation is at most T_d + L, which L = 10 ms keeps within the 30 ms delay D-036 validated. Received later: expired, never activated. Uncertified: rejected.
 
 ## 10. Pinocchio ↔ MuJoCo state and dynamics conventions (`sim::StateMap`)
 **Coordinates.**
@@ -547,6 +557,12 @@ Write y = (u, w) with w = Zᵀy; f depends on u only. With the value function φ
 - *Stopping.* y_{j+1} satisfies the **unregularized** level's KKT conditions except for the stationarity term ε‖Zᵀ(y_{j+1} − y_j)‖. Iterate until that is ≤ refine_tol (default: the level QP's own tolerance).
 - *Noise floor.* The level QP resolves the ε-curvature directions only to about tol/ε. Below that the steps stop contracting and merely random-walk the free directions, so a step that does not halve the stationarity term ends the iteration. Measured: the 9 % bias is removed to ≤ 5e-6 in 3–6 steps; random problems at ε = 1e-7 go from 1.1e-4 to 3.5e-7 relative error (test).
 - *Default: off for the G1* (`wbc.refine_max_iter = 0`). Measured on the hierarchical demos (D-039): the one-shot bias is ≤ 6.5e-3 m/s² on the CoM acceleration, ≤ 1.2e-2 rad/s² on the pelvis orientation and ≤ 0.4 N on the unload wrench. That is negligible against the tracking errors, and capping at 2 refinements costs up to +90 % WBC P99. It is available for experiments where exact lexicographic optimality matters.
+
+**Torque continuity options (D-054; all off by default).** Three ways of choosing among a level's optimal points, or of adding continuity, were implemented and measured (BENCHMARKS "WBC torque continuity"). None changes a hard row.
+- *Centred regularization* (`wbc.continuity`): ½ε‖Zᵀ(y − y_c)‖² with y_c = Nᵀ(z_prev − z̄), the previous certified solution projected on the level's search set (N has orthonormal columns). Points of a level's preserved set achieve the same rows B_k z, so later levels are independent of this choice; it matters only through the regularization bias (it biases toward z_prev instead of toward z̄) and for directions no level determines. Test `Lexicographic.RegularizationCentreMovesOnlyUndeterminedDirections`.
+- *Torque continuity task* (`task.torque_rate`): τ = τ_prev at a chosen level (lowest: it can use only what every level above leaves free).
+- *Contact-wrench continuity task* (`task.wrench_rate`): λ_i = λ_i,prev for each active contact (a newly active contact starts from zero).
+- **Finding** (stepping demo, strict hierarchy). The large torque rates (P99 ≈ 10 kN·m/s, against 0.2 kN·m/s weighted) are not regularization effects: no rank change of any level's null space occurs, and torque saturation is not involved. They come with active-set switches of the contact unilateral and cone rows across levels: in double support the lowest level (posture, torque regularization) sets the internal force distribution, drives a lightly loaded foot onto f_z = 0 while the top level is still achieved exactly, and on the next ticks the top level (CoM, pelvis orientation) becomes unachievable (residual from 1e-8 to 2) until the foot reloads. Continuity at the lowest level cannot remove this, and adding it made stepping fall (wrench continuity at every weight tried; torque continuity at 1e-3). A remedy is a design change of the hierarchy (a load-distribution objective above posture), which changes the priorities and is left to the owner (D-054).
 
 ## 12. State estimation: contact-aided linear Kalman filter (`humanoid_estimation`, M5)
 **Sensors** (G1: no foot force sensors, D-030):

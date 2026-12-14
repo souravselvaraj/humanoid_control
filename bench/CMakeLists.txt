@@ -35,3 +35,8 @@ if(HC_BUILD_TESTS)
   target_link_libraries(bench_g1_standing PRIVATE humanoid_interface humanoid_mpc humanoid_optimization_nlp_ipm humanoid_test_support proxsuite::proxsuite humanoid_warnings)
   target_compile_definitions(bench_g1_standing PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DESCRIPTION_DIR}")
 endif()
+# D-053: isolated stage-parallel evaluation of the G1 kinematic-centroidal OCP (1..4 pool participants).
+find_package(Threads REQUIRED)
+add_executable(bench_stage_parallel bench_stage_parallel.cpp)
+target_link_libraries(bench_stage_parallel PRIVATE humanoid_interface humanoid_optimization humanoid_common Threads::Threads humanoid_warnings)
+target_compile_definitions(bench_stage_parallel PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DESCRIPTION_DIR}")

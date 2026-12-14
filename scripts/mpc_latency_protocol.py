@@ -80,17 +80,19 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     variants = []
-    for v in a.variant:
+    for v in a.variant:  # NAME=ARGS; a token --bin=PATH in ARGS selects that variant's binary (arms of different builds interleave)
         name, _, args = v.partition('=')
-        variants.append((name, shlex.split(args)))
+        toks = shlex.split(args)
+        binary = next((t.split('=', 1)[1] for t in toks if t.startswith('--bin=')), a.bin)
+        variants.append((name, [t for t in toks if not t.startswith('--bin=')], binary))
     cpus = [a.cpu_rt] + ([a.cpu_mpc] if a.realtime else [])
     cpus += [int(c) for c in a.record_cpus.split(',') if c and int(c) not in cpus]
     rows = []
     manifest = os.path.join(a.out, 'runs.csv')
     for seed in [int(s) for s in a.seeds.split(',')]:
-        for name, extra in variants:
+        for name, extra, binary in variants:
             tag = f'{name}_{a.scenario}_{seed}' + ('_rt' if a.realtime else '')
-            args = [a.bin]
+            args = [binary]
             if a.config_dir:
                 args += ['--config', f'{a.config_dir}/simulation.conf', '--wbc-config', f'{a.config_dir}/wbc_weighted.conf',
                          '--mpc-config', f'{a.config_dir}/mpc.conf']

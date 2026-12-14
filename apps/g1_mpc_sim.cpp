@@ -393,7 +393,10 @@ int main(int argc, char** argv) {
   }
   // Realtime pacing (--realtime): each tick starts at an absolute monotonic deadline (clock_nanosleep,
   // unprivileged; no scheduler or CPU changes). Simulated time advances with wall time.
-  Stats tick_us, wake_late_us, arrival_ms;
+  Stats tick_us, wake_late_us, arrival_ms, ctl_us;  // ctl_us: the control tick alone (observation checks, estimator,
+                                                    // controller, supervisor; no plant), realtime only (D-053)
+  if (realtime)  // preallocated: no allocation from the measurement itself in the paced loop
+    for (Stats* st_ : {&ctl_us, &tick_us, &wake_late_us, &arrival_ms}) st_->v.reserve(static_cast<std::size_t>(std::lround(duration / dt)) + 8);
   long overruns = 0;
   timespec t_start{};
   clock_gettime(CLOCK_MONOTONIC, &t_start);
@@ -479,7 +482,9 @@ int main(int argc, char** argv) {
     }
     // The operational tick (review finding 3): observation check -> estimator -> state check -> controller ->
     // supervisor. The estimate keeps its own time stamp (never the simulator's clock).
+    const auto t_ctl = std::chrono::steady_clock::now();
     const auto& out = loop.tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
+    if (realtime) ctl_us.add(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_ctl).count());
     if (estimated) est_err.add(app_kf ? est->state() : loop.state(), gt);
     const auto& s = ctl.status();
     if (diag) {
@@ -764,6 +769,10 @@ int main(int argc, char** argv) {
   std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
               "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
               s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);
+  if (realtime)
+    std::printf("realtime control tick (estimator + controller + supervisor, no plant; D-053): median %.0f us, P99 %.0f, P99.9 %.0f, max %.0f, "
+                "> 1.5 ms: %ld\n", ctl_us.pct(0.5), ctl_us.pct(0.99), ctl_us.pct(0.999), ctl_us.max(),
+                static_cast<long>(std::count_if(ctl_us.v.begin(), ctl_us.v.end(), [](double x) { return x > 1500.0; })));
   if (realtime)
     std::printf("realtime: tick work (controller + plant) median %.0f us, P99 %.0f, max %.0f | wake-up lateness median %.0f us, P99 %.0f, "
                 "max %.0f | overruns %ld of %ld ticks | MPC policy arrival age median %.1f ms, P99 %.1f, max %.1f | deadline misses %ld, "

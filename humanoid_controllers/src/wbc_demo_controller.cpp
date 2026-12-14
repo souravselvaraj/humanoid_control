@@ -68,6 +68,7 @@ WbcDemoController::WbcDemoController(const model::RobotModel& robot, const commo
   s.qp.hpipm_mode = c.getInt("wbc.hpipm_mode", s.qp.hpipm_mode);
   s.lex.refine_max_iter = c.getInt("wbc.refine_max_iter", s.lex.refine_max_iter);
   s.lex.refine_tol = c.getDouble("wbc.refine_tol", s.qp.tol);  // default: the level QP's own tolerance
+  s.continuity = c.getBool("wbc.continuity", s.continuity);  // D-054: regularization centred at the previous solution
   wbc_ = std::make_unique<wbc::WholeBodyController>(robot_, s);
   const auto& m = robot_.model();
   const char* sides[2] = {"left", "right"};
@@ -129,6 +130,22 @@ WbcDemoController::WbcDemoController(const model::RobotModel& robot, const commo
   tq->level = c.getInt("task.torque.level");
   tq->weight.setConstant(c.getDouble("task.torque.weight"));
   wbc_->addTask(std::move(tq));
+  // Torque continuity (D-054): tau = the last certified torque, normally at the lowest priority, where it only decides
+  // what every task above leaves free (the hard constraints and higher levels are untouched). Weight 0: off (inactive).
+  auto tr = std::make_unique<wbc::TorqueTask>("torque_rate", model::RobotModel::kNj);
+  tr->level = c.getInt("task.torque_rate.level", 99);
+  tr->weight.setConstant(c.getDouble("task.torque_rate.weight", 0.0));
+  tr->active = tr->weight(0) > 0.0;
+  torque_rate_ = &dynamic_cast<wbc::TorqueTask&>(wbc_->addTask(std::move(tr)));
+  // Contact-wrench continuity (D-054): each active contact's wrench = its last certified wrench, at the level that decides
+  // the internal force distribution (normally the lowest). Weight 0: off.
+  for (int i = 0; i < 2; ++i) {
+    auto wr = std::make_unique<wbc::WrenchTask>(std::string(i == 0 ? "left" : "right") + "_wrench_rate", i, 6);
+    wr->level = c.getInt("task.wrench_rate.level", 99);
+    wr->weight.setConstant(c.getDouble("task.wrench_rate.weight", 0.0));
+    wr->active = wr->weight(0) > 0.0;
+    wrench_rate_[i] = &dynamic_cast<wbc::WrenchTask&>(wbc_->addTask(std::move(wr)));
+  }
 }
 
 void WbcDemoController::initialize(const common::RobotState& state) {
@@ -366,6 +383,10 @@ const wbc::WbcOutput& WbcDemoController::update(double t, const common::RobotSta
   if (state_ok) references(t, state);
   confidence_.update(last_t_ >= 0.0 ? t - last_t_ : 0.0, {st_.contact[0], st_.contact[1]}, {1.0, 1.0});
   last_t_ = t;
+  if (torque_rate_->active && have_last_) torque_rate_->tau_ref = last_tau_;  // D-054: continuity w.r.t. the last certified torque
+  else if (torque_rate_->active) torque_rate_->tau_ref.setZero();
+  for (int i = 0; i < 2; ++i)  // D-054: wrench continuity (a newly active contact starts from zero load)
+    if (wrench_rate_[i]->active) wrench_rate_[i]->lambda_ref = have_last_wrench_ ? last_wrench_[static_cast<std::size_t>(i)] : Eigen::Matrix<double, 6, 1>::Zero();
   const wbc::WbcOutput& out = state_ok ? wbc_->solve(state.q, state.v, t) : wbc_->refuse("invalid state");
   const int nj = model::RobotModel::kNj;
   if (cmd.tau_ff.size() != nj) cmd.resize(nj);
@@ -377,6 +398,8 @@ const wbc::WbcOutput& WbcDemoController::update(double t, const common::RobotSta
     cmd.kd.setZero();
     last_tau_ = out.tau;
     have_last_ = true;
+    for (int i = 0; i < 2; ++i) last_wrench_[static_cast<std::size_t>(i)] = out.wrench[static_cast<std::size_t>(i)];
+    have_last_wrench_ = true;
     st_.reused = 0;
   } else {
     ++st_.wbc_failures;
