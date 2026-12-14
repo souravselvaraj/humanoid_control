@@ -1,0 +1,35 @@
+# D-051: joint-limit recovery against foot lifts (2026-12-14). Laptop, Release, lockstep, ground-truth state, MuJoCo 3.17.0.
+# Binary c4b1c92 (pinned g1_mpc_sim_c4b1c92). scripts/foot_lift_sweep.py: upward force on the right ankle_roll body for 0.15 s;
+# standing onsets 2.0/2.5/3.0 s, walking 0.1 m/s onsets 4.0-6.2 s every 0.2 s (one cycle of the right foot).
+# recovery: D-051 supervisor (certified, progressing, <= 0.5 s); recovery_task50: plus the contact-aware WBC recovery task
+# (weight 50); previous: the pre-D-051 supervisor; none: --no-safety; *_nolimits: the plant's joint-range limits disabled.
+
+falls per configuration (standing: 3 onsets; walking: 12 onsets over one cycle of the right foot); per onset F = fall, s = stands/walks
+stand 150 N | recovery:  0/ 3 sss | recovery_task50:  0/ 3 sss | previous:  0/ 3 sss | none:  0/ 3 sss | recovery_nolimits:  0/ 3 sss | none_nolimits:  0/ 3 sss |
+stand 180 N | recovery:  0/ 3 sss | recovery_task50:  0/ 3 sss | previous:  0/ 3 sss | none:  0/ 3 sss | recovery_nolimits:  0/ 3 sss | none_nolimits:  0/ 3 sss |
+stand 220 N | recovery:  0/ 3 sss | recovery_task50:  0/ 3 sss | previous:  3/ 3 FFF | none:  0/ 3 sss | recovery_nolimits:  0/ 3 sss | none_nolimits:  0/ 3 sss |
+stand 250 N | recovery:  0/ 3 sss | recovery_task50:  0/ 3 sss | previous:  3/ 3 FFF | none:  0/ 3 sss | recovery_nolimits:  0/ 3 sss | none_nolimits:  0/ 3 sss |
+walk  150 N | recovery:  2/12 sssFsssssFss | recovery_task50:  2/12 sssFsssssFss | previous:  3/12 sssFssFssFss | none:  2/12 sssFsssssFss | recovery_nolimits:  2/12 sssFsssssFss | none_nolimits:  2/12 sssFsssssFss |
+walk  180 N | recovery:  3/12 sssFssFsssFs | recovery_task50:  2/12 ssssssFsssFs | previous:  7/12 sssFsFFFFFFs | none:  4/12 sssFssFFssFs | recovery_nolimits:  3/12 sssFssFsssFs | none_nolimits:  4/12 sssFssFFssFs |
+walk  220 N | recovery:  5/12 FsssssFFssFF | recovery_task50:  4/12 ssssssFFssFF | previous: 10/12 FssFFFFFFFFF | none:  5/12 FsssssFFssFF | recovery_nolimits:  5/12 FsssssFFssFF | none_nolimits:  3/12 FssssssFssFs |
+walk  250 N | recovery:  7/12 FFsssFFFssFF | recovery_task50:  7/12 FFsssFFFssFF | previous: 11/12 FFsFFFFFFFFF | none:  7/12 FFsssFFFssFF | recovery_nolimits:  7/12 FFsssFFFssFF | none_nolimits:  7/12 FFsssFFFssFF |
+plant range-limit reaction (median over runs with an episode): longest episode [s], limit torque max [N m], plant share of the inward impulse [%]
+  recovery           episodes  51 | longest median 0.092 | limit torque median 10.3 | plant share median 57 %
+  recovery_task50    episodes  50 | longest median 0.102 | limit torque median 10.3 | plant share median 66 %
+  previous           episodes  51 | longest median 0.382 | limit torque median 14.8 | plant share median 99 %
+  none               episodes  51 | longest median 0.086 | limit torque median 10.4 | plant share median 47 %
+  recovery_nolimits  episodes  51 | longest median 0.152 | limit torque median 0.0 | plant share median 0 %
+  none_nolimits      episodes  51 | longest median 0.152 | limit torque median 0.0 | plant share median 0 %
+
+Deepest overshoot beyond the URDF range (ground truth) and longest episode, median / max over the runs with an episode:
+  recovery           runs  50 | overshoot median 0.095 max 0.262 rad | episode median 0.094 max 2.872 s | joints ['left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint']
+  recovery_task50    runs  50 | overshoot median 0.099 max 0.234 rad | episode median 0.102 max 2.382 s | joints ['left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint']
+  previous           runs  50 | overshoot median 0.141 max 0.344 rad | episode median 0.406 max 0.934 s | joints ['left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint']
+  none               runs  50 | overshoot median 0.095 max 0.385 rad | episode median 0.089 max 0.718 s | joints ['left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint']
+  recovery_nolimits  runs  50 | overshoot median 0.495 max 0.759 rad | episode median 0.152 max 2.864 s | joints ['left_ankle_pitch_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint']
+  none_nolimits      runs  50 | overshoot median 0.488 max 0.759 rad | episode median 0.153 max 0.900 s | joints ['left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint', 'waist_yaw_joint']
+
+Earlier variants (same protocol): a HARD brake-to-rest row in the WBC (a <= -v/h) changed no outcome against the WBC without it
+(bench_results d7/sweep: none vs none_prev_wbc identical) and was removed (it can make the whole QP infeasible). The soft task
+at weight 500 without the contact mask: standing 180 N 3/3 falls, 250 N 3/3; walking 4/4/8/10 (worse than without the task);
+with the contact mask: standing 180 N 3/3 falls; walking 1/3/4/6. Off by default.

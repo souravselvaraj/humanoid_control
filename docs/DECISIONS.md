@@ -1576,3 +1576,89 @@ Not NMPC dynamics, optimization or WBC tracking alone. `sigma_ori`, `max_tilt` a
 - **Tests:** classification, both bounds and the hold posture (unit); short faults bridged at every walking phase and standing; outage escalation by contact state with its latency; intermittent corruption; 0 allocations including bridged ticks and the link-loss transition.
 
 **Not validated:** the 10 ms bound, the window and the rate are simulation candidates. The G1's real packet rate, its loss statistics and its DDS latency are unmeasured (M11 measured only the simulated bridge), and so is the firmware's behaviour when commands stop. Do not enable on hardware before those are measured.
+
+## D-051 Joint-limit recovery in the safety supervisor (2026-12-14)
+**Owner decision (2026-12-13).** A recoverable joint-limit violation must not unconditionally Damp. The requirements:
+- preserve balance where physically possible, while preventing further motion toward the violated limit;
+- distinguish approaching a limit, entering a nonviable state, small recoverable violations, and severe or hardware-critical faults;
+- use a contact-aware constrained recovery with the existing WBC: brake and retreat, keep torque limits and contact-wrench feasibility, prioritize balance and viability over tracking, bound the duration, and certify every command;
+- escalate otherwise.
+- *Follow-up instruction:* no unconditional brake-to-zero constraint that can make the WBC infeasible. Account for stopping distance. Do not treat MuJoCo's joint limits as rigid stops; log the overshoot, limit-constraint forces, commanded torques, outward velocity and recovery duration.
+
+**Measured first** (D-043 foot lifts: an upward force on the right ankle for 0.15 s; ground-truth state; 15 onsets per force over standing and one walking cycle; `benchmark_logs/r13_joint_limit_recovery.txt`).
+- The violating joints are always the lifted foot's ankle (pitch or roll), driven by the force into the range limit.
+- The WBC stays certified, with 0 failures, through every violation that the controller alone survives. It fails (57 QP failures) only where the controller falls anyway.
+- The MJCF ranges are enforced by MuJoCo as soft constraints; plant joint limits can be disabled (`simulation.joint_limits`).
+
+**Design.**
+- **Supervisor** (`joint_limit_recovery`; on in the simulation configuration, off by default). A joint beyond its range by more than `position_margin` is a recoverable violation (Degraded, kJointRecovery) while all three hold:
+  1. every command of the episode is certified by the WBC (`health.ok`);
+  2. after a 0.1 s brake window the deepest joint no longer moves deeper;
+  3. the episode is at most 0.5 s old.
+
+  Otherwise the previous hold-type fault applies: Fallback from double support, Damping otherwise. The categories are:
+  - *approaching:* the WBC's viability rows;
+  - *small:* within the margin, Degraded;
+  - *recoverable:* as above;
+  - *severe:* joint velocity beyond its limit, a failed certificate, no progress or the deadline. These escalate.
+
+  The overshoot depth is not a criterion. Past the URDF range the joint presses on a stop whose position and stiffness on the G1 are unknown, and in MuJoCo it is a soft constraint.
+- **WBC.** The only hard joint-limit row stays the existing "no further outward acceleration" for a nonviable joint.
+  - *Removed:* a hard brake-to-rest row (a ≤ −v/h) was tried. It can make the whole QP infeasible, and it changed no outcome (identical falls with and without it).
+  - *Soft task, available but off:* `JointLimitRecoveryTask`. Beyond the range it is a PD back into it (position recovery plus outward-velocity braking). Inside, it applies the deceleration v²/2d that stops at the limit wherever the stopping distance v²/(2 a_brake) reaches the limit. Rows are weighted only where needed and never on a leg in the contact set (contact-aware). The full rigid-body dynamics, torque limits and cones stay the hard rows, so the task can never make the QP infeasible.
+  - *Why the task is off by default:* at weight 500 without the contact mask it fought balance through a stance ankle (standing 180 N: 3/3 falls). With the mask it still did at 180 N. At weight 50 it is neutral within one run. Not shown to help.
+- **Logging:** the deepest overshoot, MuJoCo's range-limit torque per joint and its impulse, the motor's inward impulse on violated joints, the plant's share, the commanded torque at the deepest point, outward velocity, and episode durations.
+
+**Results** (falls; standing 3 onsets per force; walking 12 onsets per force).
+| configuration | standing 150 / 180 / 220 / 250 N | walking 150 / 180 / 220 / 250 N |
+|---|---|---|
+| previous supervisor | 0 / 0 / **3 / 3** | 3 / 7 / 10 / 11 |
+| **D-051 recovery** | **0 / 0 / 0 / 0** | **2 / 3 / 5 / 7** |
+| no supervisor | 0 / 0 / 0 / 0 | 2 / 4 / 5 / 7 |
+| D-051 + task (weight 50) | 0 / 0 / 0 / 0 | 2 / 2 / 4 / 7 |
+| D-051, plant without range limits | 0 / 0 / 0 / 0 | 2 / 3 / 5 / 7 |
+- **The supervisor-induced falls are removed.** What remains while walking is the controller's own limit: the no-supervisor runs fall at the same onsets. Recovery stepping after a large foot perturbation in single support is open (owner item 6).
+- **Reliance on the simulator's limit reaction.**
+  - With limits, MuJoCo's range constraint supplies a median 57 % of the inward torque impulse on the violated joints (99 % under the previous supervisor's Damping).
+  - Disabling it changes **no fall outcome**. The episodes are longer (median 0.15 vs 0.09 s), and the overshoot is far deeper: median 0.50 rad, max 0.76 rad, against 0.10 and 0.23 rad.
+  - So survival does not rely on the simulated stop, but the joint excursion does. A 220 N lift on the foot drives the ankle beyond its range whatever the controller does, and the G1's real stop is unknown. The recovery rule therefore uses certification, progress and time, not depth.
+- **Tests:** the rule (certified, progressing, bounded; legacy) and the task's rows (unit tests); a 220 N standing lift recovered where the previous supervisor damps (closed loop).
+
+**Not validated.** The 0.1 s brake window and 0.5 s deadline are simulation candidates. The G1's ankle stops, the PR-mode ankle actuation and the hardware response to a pushed joint are unknown. Do not enable on the robot.
+
+## D-052 Adaptive RTI for the held-out stops; joint-hold support under sensing loss (2026-12-14)
+**Owner instruction.**
+- Investigate event-triggered adaptive RTI for the 5 held-out EKF stops (D-048). RTI-1 stays the baseline. Bounded extra iterations are allowed at contact transitions or excessive nonlinear defects, only if the measured deadline permits. Do not relax the gate. Compare RTI-1, RTI-2 and adaptive on the 5 seeds, the 100 held-out seeds and independent seeds; report latency, rejection bursts, walking and falls.
+- For prolonged sensing loss, distinguish actual load-bearing support from the nominal contact set. Do not claim it solved.
+
+**Adaptive RTI** (MATHEMATICS §9, "Event-triggered adaptive RTI"; `mpc.adaptive_iterations`, `mpc.adaptive_budget_us`; off by default).
+- **Triggers:** the first stages' contact modes differ from the warm start's, which happens at an accepted early or late touchdown (the planner's clock jumps; a planned lift-off is already in the shifted warm start); or the gate rejects on a defect or stance residual.
+- **Budget:** an extra iteration runs only if the tick's elapsed time plus its measured per-iteration time fits the budget. The deadline is the 20 ms policy delay.
+- **Gate:** unchanged.
+
+**Results** (EKF sensor axis, walk 0.1 m/s; laptop, Release, lockstep). Latency is the MPC's own measured time per tick.
+| variant | 5 stopped seeds (60 s) | 100 held-out seeds 101–200 (60 s): walk / stop / fall | rejection bursts ≥ 3 (longest) | MPC time per tick |
+|---|---|---|---|---|
+| RTI-1 (baseline) | 5 stops | 95 / 5 / 0 | 42 (7) | median 8.5, P99 ≈ 12, max 14 ms (5 seeds, 3 jobs) |
+| RTI-2 | **5 walk to the end** | **100 / 0 / 0** | 0 | median 18, **P99 22–23, max 27 ms: beyond the 20 ms deadline** |
+| adaptive, 15 ms budget | 5 stops; every extra refused | — | — | as RTI-1 |
+| adaptive, 18 ms budget | 5 stops | — | — | — |
+| adaptive, 19 ms budget | 4 stops, 1 walks (seed 133) | 95 / 5 / 0 (111 extra iterations, 2354 refused) | 42 (7) | P99 median 13.0, worst P99 15.6, max 24.3 ms |
+- **Why adaptive does not help within the deadline.** One RTI iteration costs about 8 ms on this laptop. In the rejection bursts at touchdowns the first iteration alone takes 10–12 ms, so a second does not fit the 20 ms policy delay exactly when it is needed.
+- **RTI-2 removes every stop and every rejection burst but misses the deadline at P99.** On the Jetson the margin is worse; its timing is unmeasured.
+- **This is a trade-off for the owner, not decided here:**
+  1. make an iteration cheaper (profiling, owner item 6);
+  2. lengthen the MPC period and policy delay (30 ms was stable, D-036) so that two iterations fit;
+  3. accept the 5 % stops: safe, no fall.
+- **Independent seeds 201–300** (30 s, never used for any choice; 6 runs in parallel, so the latency is somewhat inflated):
+  | variant | walk / stop / fall | rejection bursts ≥ 3 (longest) | MPC P99 per run: median, worst; max |
+  |---|---|---|---|
+  | RTI-1 | 99 / 1 / 0 | 8 (6) | 14.1, 17.9; 40.6 ms |
+  | RTI-2 | 100 / 0 / 0 | 0 | 25.2, 31.7; 36.2 ms |
+  | adaptive (19 ms) | 99 / 1 / 0 (9 extra iterations, 1033 refused) | 8 (6) | 14.0, 17.4; 23.4 ms |
+- RTI-1 stays the default.
+
+**Joint hold under prolonged sensing loss** (D-050 found one hold, started in the unload before a lift-off, collapsing 3 s later).
+- *Load share:* "double support" for Fallback was tried with the requirement that both feet carry at least 20 % of the commanded vertical load (no force sensors: the WBC's certified contact forces). It damped both unload-window cases, including one hold that had stood: one more fall. Kept as an option (`min_support_fraction`, 0).
+- *Capturability:* Fallback requires the DCM at least 1 cm inside the two-foot support polygon (`min_hold_dcm_inside`; on in the simulation configuration). It is a necessary condition: a frozen posture with the DCM outside cannot stand. It changed no outcome: the collapsing hold had its DCM inside at the escalation and fell 3 s later. That is a slow failure of the frozen posture with one foot lightly loaded, not an instantaneous capturability violation.
+- **Prolonged sensing loss while walking is not solved.** Escalation in single support damps and falls (10 of 22 onsets). In double support the joint hold stands at 11 of 12 onsets for the 8 s simulated. No criterion tested predicts the remaining failure. Logs: `benchmark_logs/r12_packet_faults.txt` (addendum).

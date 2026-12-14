@@ -387,3 +387,10 @@ An independent source review raised ten findings. Each was reproduced or verifie
   - (2) contact-aware joint-limit recovery in single support;
   - (5) hierarchical-WBC torque continuity;
   - (6) faster walking, recovery stepping, footholds and timing, hierarchical WBC under the MPC, longer robustness experiments, CPU profiling.
+
+## Joint-limit recovery, adaptive RTI, joint hold under sensing loss (2026-12-14)
+| item | state | commit | decision |
+|---|---|---|---|
+| (2) Joint-limit violations in single support | **recoverable violations no longer damp.** The supervisor accepts a violation beyond the margin while every command is certified, the joint stops moving deeper after 0.1 s, and within 0.5 s. Foot lifts: standing 220–250 N 6/6 falls → 0/6; walking 3/7/10/11 → 2/3/5/7 falls at 150/180/220/250 N, the controller-only level. Survival does not rely on MuJoCo's limit reaction (same outcomes without plant limits; overshoot 0.10 → 0.50 rad). A soft, contact-aware WBC recovery task exists but is off: it did not help, and at weight 500 it hurt | c4b1c92 | D-051 |
+| Held-out stops (D-048) | **RTI-2 walks 100 / 0 / 0 but misses the 20 ms deadline at P99 (22–23 ms).** Adaptive RTI within the deadline: 95 / 5 / 0, unchanged (one extra iteration does not fit at touchdowns). Owner trade-off; RTI-1 stays | c4b1c92 | D-052 |
+| Joint hold under sensing loss | DCM-inside-the-support-polygon condition added (necessary, not sufficient). **Not solved:** a hold started in an unload window can collapse later | c4b1c92 | D-052 |

@@ -37,3 +37,16 @@ Walking escalations by onset (h = joint hold, d = Damping, F = fall at t):
 An intermediate build (before the last supervisor change in 6b64c4a): with 12 ms delays the joint hold escalated to Damping when
 fresh packets resumed (the controller, its planner advanced, reported single support) and those robots fell (22 of 22). Fixed
 in 6b64c4a: in Fallback a further hold-type fault does not escalate (D-050).
+
+## Addendum (D-052): load-bearing support for the joint hold, same protocol, escalation variants (walking onsets)
+# h = joint hold, d = Damping, F = fall at t. Binaries: sup1 (min_support_fraction 0.2), c4b1c92 (DCM >= 1 cm inside, the simulation configuration).
+### sweep3 (both feet >= 20 % of the commanded vertical load)
+  outage_50ms     4.20:dF4.810 4.30:dF4.926 4.40:dF5.064 4.50:dF5.206 4.60:dF5.330 4.70:dF5.522 4.80:h 4.90:h 5.00:h 5.10:h 5.20:h 5.30:dF5.910 5.40:dF6.026 5.50:dF6.166 5.60:dF6.306 5.70:dF6.430 5.80:dF6.598 5.90:h 6.00:h 6.10:h 6.20:h 6.30:h
+  intermittent_3  4.20:dF5.198 4.30:dF5.324 4.40:dF5.510 4.50:h 4.60:h 4.70:h 4.80:h 4.90:h 5.00:dF5.902 5.10:dF6.022 5.20:dF6.158 5.30:dF6.300 5.40:dF6.426 5.50:dF6.590 5.60:h 5.70:h 5.80:h 5.90:h 6.00:h 6.10:dF6.998 6.20:dF7.120 6.30:dF7.256
+### sweep4 (DCM >= 1 cm inside the two-foot support polygon)
+  outage_50ms     4.20:hF7.132 4.30:dF4.926 4.40:dF5.064 4.50:dF5.206 4.60:dF5.330 4.70:dF5.522 4.80:h 4.90:h 5.00:h 5.10:h 5.20:h 5.30:h 5.40:dF6.026 5.50:dF6.166 5.60:dF6.306 5.70:dF6.430 5.80:dF6.598 5.90:h 6.00:h 6.10:h 6.20:h 6.30:h
+  intermittent_3  4.20:dF5.198 4.30:dF5.324 4.40:dF5.510 4.50:h 4.60:h 4.70:h 4.80:h 4.90:h 5.00:h 5.10:dF6.022 5.20:dF6.158 5.30:dF6.300 5.40:dF6.426 5.50:dF6.590 5.60:h 5.70:h 5.80:h 5.90:h 6.00:h 6.10:h 6.20:dF7.120 6.30:dF7.256
+Without either check (6b64c4a, above): the hold at onset 4.20 fell after ~3 s; the hold at 5.30 stood. The 20 % load share damped both
+(falls at 4.81 and 5.91 s: one more fall). The DCM criterion changes nothing: at 4.20 the DCM was inside and the hold still collapsed
+3 s later. Neither predicts the stability of a joint hold started in the unload window; prolonged sensing loss while walking is
+NOT solved (D-052).

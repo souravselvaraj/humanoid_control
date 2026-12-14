@@ -1,0 +1,66 @@
+# D-052: RTI-1 / RTI-2 / event-triggered adaptive RTI on the EKF sensor axis (2026-12-14). Laptop (Core Ultra 7 255H), Release,
+# lockstep (MPC time measured but not fed back), MuJoCo 3.17.0. Binary g1_mpc_sim_art2 (= c4b1c92 for these features).
+# Walk 0.1 m/s, EKF, 2x noise + constant biases (D-046 sensor axis). MPC period = policy delay = 20 ms (the deadline).
+# Latency: the MPC's own time per tick. The 100-seed sweeps ran 6 in parallel; RTI-1/RTI-2 there shared the machine with other
+# experiments (inflated); the clean latency is from the 5-seed runs (3 in parallel, nothing else).
+
+## 1. The 5 held-out seeds that stopped (60 s)
+adaptive_s133          no-fall                  planner mode stand x 0.3867 | rejected 9 MPC per tick median 8.48 ms, P99 11.82, max 18.34 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 12 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive_s163          no-fall                  planner mode stand x 0.3861 | rejected 8 MPC per tick median 8.80 ms, P99 12.09, max 18.85 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 11 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive_s184          no-fall                  planner mode stand x 0.3774 | rejected 7 MPC per tick median 8.58 ms, P99 12.17, max 18.42 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 10 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive_s195          no-fall                  planner mode stand x 0.3824 | rejected 8 MPC per tick median 8.95 ms, P99 11.95, max 13.50 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 11 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive_s196          no-fall                  planner mode stand x 0.3890 | rejected 9 MPC per tick median 8.36 ms, P99 12.19, max 18.10 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 12 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+rti1_s133              no-fall                  planner mode stand x 0.3867 | rejected 9 MPC per tick median 8.47 ms, P99 11.69, max 13.36 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+rti1_s163              no-fall                  planner mode stand x 0.3861 | rejected 8 MPC per tick median 8.64 ms, P99 11.62, max 12.82 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+rti1_s184              no-fall                  planner mode stand x 0.3774 | rejected 7 MPC per tick median 8.81 ms, P99 11.96, max 13.35 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+rti1_s195              no-fall                  planner mode stand x 0.3824 | rejected 8 MPC per tick median 8.51 ms, P99 11.92, max 13.79 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+rti1_s196              no-fall                  planner mode stand x 0.3890 | rejected 9 MPC per tick median 9.00 ms, P99 12.16, max 14.01 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+rti2_s133              no-fall                  planner mode stepping x 5.7829 | rejected 0 MPC per tick median 17.94 ms, P99 22.11, max 26.75 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 0, longest 0 solves
+rti2_s163              no-fall                  planner mode stepping x 5.7835 | rejected 0 MPC per tick median 18.26 ms, P99 22.20, max 23.86 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 0, longest 0 solves
+rti2_s184              no-fall                  planner mode stepping x 5.7739 | rejected 0 MPC per tick median 18.43 ms, P99 22.31, max 24.22 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 0, longest 0 solves
+rti2_s195              no-fall                  planner mode stepping x 5.7933 | rejected 0 MPC per tick median 18.78 ms, P99 23.16, max 25.83 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 0, longest 0 solves
+rti2_s196              no-fall                  planner mode stepping x 5.7973 | rejected 0 MPC per tick median 17.57 ms, P99 22.68, max 26.77 | extra iterations 0 (ticks triggered by the gate 0, by a contact transition 0), refused by the budget 0 | rejection bursts (>= 3 consecutive) 0, longest 0 solves
+adaptive18000_s133     no-fall                  planner mode stand x 0.3867 | rejected 9 MPC per tick median 8.22 ms, P99 11.08, max 16.24 | extra iterations 1 (ticks triggered by the gate 0, by a contact transition 1), refused by the budget 11 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive18000_s163     no-fall                  planner mode stand x 0.3861 | rejected 8 MPC per tick median 8.27 ms, P99 11.22, max 16.29 | extra iterations 1 (ticks triggered by the gate 0, by a contact transition 1), refused by the budget 10 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive18000_s184     no-fall                  planner mode stand x 0.3774 | rejected 7 MPC per tick median 8.52 ms, P99 11.17, max 17.38 | extra iterations 1 (ticks triggered by the gate 0, by a contact transition 1), refused by the budget 9 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive18000_s195     no-fall                  planner mode stand x 0.3824 | rejected 8 MPC per tick median 8.62 ms, P99 11.93, max 21.11 | extra iterations 1 (ticks triggered by the gate 0, by a contact transition 1), refused by the budget 10 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive18000_s196     no-fall                  planner mode stand x 0.3890 | rejected 9 MPC per tick median 8.67 ms, P99 11.77, max 16.87 | extra iterations 1 (ticks triggered by the gate 0, by a contact transition 1), refused by the budget 11 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive19000_s133     no-fall                  planner mode stepping x 5.7900 | rejected 18 MPC per tick median 9.87 ms, P99 12.49, max 20.20 | extra iterations 12 (ticks triggered by the gate 6, by a contact transition 6), refused by the budget 20 | rejection bursts (>= 3 consecutive) 1, longest 4 solves
+adaptive19000_s163     no-fall                  planner mode stand x 0.3861 | rejected 8 MPC per tick median 8.54 ms, P99 11.33, max 18.41 | extra iterations 2 (ticks triggered by the gate 0, by a contact transition 2), refused by the budget 9 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive19000_s184     no-fall                  planner mode stand x 0.3775 | rejected 7 MPC per tick median 8.56 ms, P99 11.12, max 18.94 | extra iterations 3 (ticks triggered by the gate 0, by a contact transition 3), refused by the budget 7 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive19000_s195     no-fall                  planner mode stand x 0.3824 | rejected 8 MPC per tick median 8.66 ms, P99 11.87, max 16.52 | extra iterations 1 (ticks triggered by the gate 0, by a contact transition 1), refused by the budget 10 | rejection bursts (>= 3 consecutive) 1, longest 7 solves
+adaptive19000_s196     no-fall                  planner mode stand x 0.3890 | rejected 8 MPC per tick median 7.19 ms, P99 11.35, max 19.18 | extra iterations 3 (ticks triggered by the gate 1, by a contact transition 2), refused by the budget 9 | rejection bursts (>= 3 consecutive) 1, longest 6 solves
+
+## 2. 100 held-out seeds 101-200, 60 s
+### rti1
+nominal distance 5.806 m (60 s at 0.1 m/s); outcome per axis (100 seeds; Wilson 95 % interval of the walk rate):
+  sensor    walk  95/100 ( 95.0 %, CI  88.8- 97.8) | stop   5 | fall   0 | no fall 100.0 % (CI  96.3-100.0)
+            MPC time per tick: P99 over runs median 26.8 ms, worst P99 138.8 ms, max 10167.0 ms | rejection bursts (>= 3) 42, longest 7 solves | adaptive extra iterations 0, refused by the budget 0
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.095, max 0.116 rad
+### rti2
+nominal distance 5.806 m (60 s at 0.1 m/s); outcome per axis (100 seeds; Wilson 95 % interval of the walk rate):
+  sensor    walk 100/100 (100.0 %, CI  96.3-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  96.3-100.0)
+            MPC time per tick: P99 over runs median 31.5 ms, worst P99 57.8 ms, max 191.7 ms | rejection bursts (>= 3) 0, longest 0 solves | adaptive extra iterations 0, refused by the budget 0
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.095, max 0.123 rad
+### adaptive
+nominal distance 5.806 m (60 s at 0.1 m/s); outcome per axis (100 seeds; Wilson 95 % interval of the walk rate):
+  sensor    walk  95/100 ( 95.0 %, CI  88.8- 97.8) | stop   5 | fall   0 | no fall 100.0 % (CI  96.3-100.0)
+            MPC time per tick: P99 over runs median 13.0 ms, worst P99 15.6 ms, max 24.3 ms | rejection bursts (>= 3) 42, longest 7 solves | adaptive extra iterations 111, refused by the budget 2354
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.095, max 0.116 rad
+
+## 3. Independent seeds 201-300, 30 s
+### rti1
+nominal distance 2.789 m (30 s at 0.1 m/s); outcome per axis (100 seeds; Wilson 95 % interval of the walk rate):
+  sensor    walk  99/100 ( 99.0 %, CI  94.6- 99.8) | stop   1 | fall   0 | no fall 100.0 % (CI  96.3-100.0)
+            MPC time per tick: P99 over runs median 14.1 ms, worst P99 17.9 ms, max 40.6 ms | rejection bursts (>= 3) 8, longest 6 solves | adaptive extra iterations 0, refused by the budget 0
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.094, max 0.113 rad
+### rti2
+nominal distance 2.789 m (30 s at 0.1 m/s); outcome per axis (100 seeds; Wilson 95 % interval of the walk rate):
+  sensor    walk 100/100 (100.0 %, CI  96.3-100.0) | stop   0 | fall   0 | no fall 100.0 % (CI  96.3-100.0)
+            MPC time per tick: P99 over runs median 25.2 ms, worst P99 31.7 ms, max 36.2 ms | rejection bursts (>= 3) 0, longest 0 solves | adaptive extra iterations 0, refused by the budget 0
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.093, max 0.115 rad
+### adaptive
+nominal distance 2.789 m (30 s at 0.1 m/s); outcome per axis (100 seeds; Wilson 95 % interval of the walk rate):
+  sensor    walk  99/100 ( 99.0 %, CI  94.6- 99.8) | stop   1 | fall   0 | no fall 100.0 % (CI  96.3-100.0)
+            MPC time per tick: P99 over runs median 14.0 ms, worst P99 17.4 ms, max 23.4 ms | rejection bursts (>= 3) 8, longest 6 solves | adaptive extra iterations 9, refused by the budget 1033
+            max pelvis tilt (ground truth) of the runs without a fall: median 0.094, max 0.113 rad

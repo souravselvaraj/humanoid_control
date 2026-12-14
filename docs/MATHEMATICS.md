@@ -392,6 +392,13 @@ Every block is checked against central finite differences on the manifold.
 
   Without it, nothing holds the swing sole except its vertical velocity row. In the step-in-place trace it wandered 126 mm laterally and rolled 0.30 rad. It landed 43 mm and 125 mrad off the anchor, and the stabilized stance rows then dragged the loaded foot back at K_c e ≈ 0.43 m/s (DECISIONS D-020, amendment).
 
+### Event-triggered adaptive RTI (D-052; off by default)
+RTI with `iterations` SQP iterations per tick (1) is the baseline. Up to `adaptive_iterations` more are taken in a tick when either:
+- the contact modes of stages 0..2 differ from the warm start's (an accepted early or late touchdown makes the planner's clock jump; a planned lift-off is already in the shifted warm start); or
+- the gate rejects the plan on a dynamics defect or a stance residual, which another iteration contracts.
+
+An extra iteration runs only if t_elapsed + t_iteration ≤ `adaptive_budget_us`, where t_iteration is the tick's measured time per iteration. The gate (D-041) is unchanged, and each extra iterate is judged again.
+
 ## 10. Pinocchio ↔ MuJoCo state and dynamics conventions (`sim::StateMap`)
 **Coordinates.**
 
@@ -458,6 +465,14 @@ Each task j is a linear residual r_j(z) = A_j z − b_j with a weight W_j ⪰ 0 
 - **Joint posture:** S_j a = q̈_ref + K_p (q_ref − q) + K_d (q̇_ref − q̇).
 - **Contact wrench tracking:** λ_i = λ_ref,i.
 - **Torque and acceleration regularization:** τ = τ_ref, a = 0.
+
+### Joint-limit recovery task (D-051; soft, off by default)
+Per actuated joint j: d = distance to the nearer limit (negative beyond it), v_out = velocity toward it, s = ±1 its direction.
+- **Beyond** (d < 0): a*_out = −k_p(−d) − k_d v_out, a PD back into the range that also brakes the outward velocity.
+- **Inside, outward, within stopping distance** (v_out > 0, v_out²/(2a_b) ≥ d): a*_out = −v_out²/(2d), the constant deceleration that stops exactly at the limit. This accounts for the stopping distance, not only the sign of the acceleration.
+- **Otherwise:** row weight 0.
+- Row: a_j = s·max(a*_out, −a_max), with weight w only on rows that need it and never on a leg in the contact set. Recovering a stance ankle through a fixed foot moves the whole body (measured: it fought balance).
+- **Hard rows unchanged:** the full rigid-body dynamics, contacts, cones, torque limits, and the viability row "no further outward acceleration" for a nonviable joint (§11, hard inequalities). So the task can never make the QP infeasible. A hard brake-to-rest row (a ≤ −v/h) could, and was removed.
 
 ### Equality elimination (shared by both modes)
 Stack the hard equalities as E z = e. A rank-revealing QR of Eᵀ (column pivoting, relative tolerance) gives:
@@ -609,6 +624,15 @@ A tick that fails 1 or 2 runs no estimator update (for 1) and no controller (for
 - **Emergencies that stay immediate:** base tilt beyond `max_tilt`, an invalid state on a live link (estimator divergence), and joint-velocity and command faults as before.
 - **Consequences of a lost link are not double counted.** While the link is lost, the state's invalidity is not an emergency: the link-loss response decides. In Fallback the joint hold does not use the state, so an estimator left invalid by the outage does not escalate the hold to Damping. Tilt still does.
 - **Simulation candidates, not hardware values:** G = 10 ms (the watchdog), W = 250 ticks, B = 50 (20 %). With `bridge_observation_faults` false (the struct default), the pre-D-050 behaviour holds: any invalid or stale packet → Damping. The simulation configuration (`mpc.conf [safety]`) enables bridging.
+
+**Joint-limit recovery** (D-051; `joint_limit_recovery`). A joint beyond its range by more than `position_margin` opens an episode at t₀. It is recoverable (Degraded, kJointRecovery) while all three hold:
+- every command since t₀ is certified (the WBC's residual checks, `health.ok`);
+- for t − t₀ ≥ T_b (0.1 s), the deepest joint's outward velocity v_out ≤ 0;
+- t − t₀ ≤ T_r (0.5 s).
+
+Otherwise the episode is the hold-type fault kJointPosition. The depth is deliberately not a criterion: past the URDF range the joint is held by a stop whose position and stiffness are unknown, and in MuJoCo it is a soft constraint.
+
+**Joint-hold capturability** (D-052; `min_hold_dcm_inside`). A joint hold freezes the posture, so it can stand only if the DCM ξ = c + ċ/ω, with ω = √(g/z_c), is inside the support polygon S of the feet on the ground. Fallback needs ξ at least m (1 cm) inside the hull of both stance soles' CoP rectangles (WBC anchors); otherwise Damping. It is a necessary condition, not a sufficient one: a hold started in the unload before a lift-off had ξ inside and still collapsed after 3 s (D-052).
 
 ## 14. Gait references and the MPC–WBC policy (`humanoid_planning`, `humanoid_mpc`; D-032, D-033, D-036)
 **LIP / DCM CoM reference.** The LIP is c̈ = ω²(c − p) for the horizontal CoM c and ZMP p, with ω = √(g/z_c), where z_c is the standing CoM height above the mean foothold height.

@@ -1222,3 +1222,23 @@ Logs: `benchmark_logs/r11_imu_bias.txt` (D-047–D-049) and `benchmark_logs/r12_
 - **Bridged in 27 of 27:** 1, 4 or 10 % invalid packets, 4 missing, 6 ms late, 20 ms reordering. Gap ≤ 9 ms, tilt unchanged.
 - **Escalated in 27 of 27:** gaps of 12 ms or more, 8 ms after the onset (joint hold in double support, Damping in single support); 33 % invalid packets after 304 ms.
 - **No fall without an escalation.**
+
+## Joint-limit recovery and adaptive RTI (2026-12-14; laptop, Release, MuJoCo 3.17.0, lockstep)
+Logs: `benchmark_logs/r13_joint_limit_recovery.txt` (D-051) and `benchmark_logs/r14_adaptive_rti.txt` (D-052).
+
+**Foot lifts** (right ankle, 0.15 s; falls).
+| configuration | standing 150/180/220/250 N (3 onsets each) | walking 150/180/220/250 N (12 onsets each) |
+|---|---|---|
+| previous supervisor | 0/0/3/3 | 3/7/10/11 |
+| D-051 recovery | 0/0/0/0 | 2/3/5/7 |
+| no supervisor | 0/0/0/0 | 2/4/5/7 |
+| D-051, plant without range limits | 0/0/0/0 | 2/3/5/7 (overshoot median 0.50 rad vs 0.10) |
+
+**EKF sensor axis, MPC iterations** (walk / stop / fall; MPC time per tick).
+| variant | 100 held-out seeds, 60 s | MPC time (5 seeds, unloaded) |
+|---|---|---|
+| RTI-1 | 95 / 5 / 0 | median 8.5, P99 ≈ 12, max 14 ms |
+| RTI-2 | 100 / 0 / 0 | median 18, P99 22–23, max 27 ms (deadline 20 ms) |
+| adaptive (19 ms budget) | 95 / 5 / 0 | P99 median 13.0, max 24.3 ms (100 seeds) |
+
+Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 median 25.2 ms with 6 runs in parallel); adaptive 99 / 1 / 0.

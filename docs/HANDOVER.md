@@ -116,8 +116,9 @@ The other `g1_wbc_{weighted,hier}_*.mp4` files and `old/` are earlier renders of
 - **Hierarchical-WBC refinement** (exact lexicographic optimum, D-039): available but off. It raises torque jitter 8–30 %, and refined to convergence the hierarchical stepping demo fell.
 - **Owner decisions (2026-12-13), state:**
   - a single invalid packet no longer latches Damping (D-050, simulation; bridging is off by default in `SafetySettings`, on in `mpc.conf`);
-  - **open:** a joint pushed beyond its limit by an external force still gives Damping in single support. This caused falls in foot-lift tests that the controller alone survived (D-043). Contact-aware recovery is the next item.
-- **Held-out sensor-axis stops (D-048):** 5 of 100 60-s EKF runs stop after a burst of gate rejections at a touchdown (RTI defects, stance rows). The bounded recovery stops the gait and it does not resume. No fall.
+  - a joint pushed beyond its limit no longer damps while its recovery is certified, progressing and within 0.5 s (D-051, simulation; off by default in `SafetySettings`). The remaining walking foot-lift falls are the controller's own (no supervisor: same onsets).
+- **Held-out sensor-axis stops (D-048, D-052):** 5 of 100 60-s EKF runs stop after a burst of gate rejections at a touchdown. RTI-2 removes them (100 / 0 / 0) but its P99 (22–23 ms) misses the 20 ms deadline. Adaptive RTI within the deadline does not help. **Owner trade-off:** cheaper iterations, a 30 ms period, or accept the safe stops.
+- **Prolonged sensing loss while walking is not solved (D-050, D-052):** single support damps and falls; a joint hold started in an unload window can collapse seconds later, and neither a load-share nor a DCM criterion predicts it.
 - **Simulation idealizations:**
   - IMU biases are constant if enabled (D-046) and off by default; there is no bias drift;
   - flat ground;
@@ -144,9 +145,10 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 - **Hardware-justified limits:** the torque-rate limit (currently 2× the simulated maximum), and the ankle PR-mode limits.
 
 ## 5. Next milestones (recommended order)
-**Open [C]/[S] items first** (project rule: do not advance past them):
-- **The supervisor's single-support joint-limit Damping** (owner decision 2026-12-13: contact-aware constrained recovery). It turns survivable foot lifts into falls: 220–250 N standing, and 180 N walking at t = 5 s, where the pre-review controller only stops (D-043, D-046).
-- *Closed:* the IMU-bias divergence (D-047–D-049) and the single-packet Damping latch (D-050).
+**Open items first:**
+- **Owner decisions needed:** the RTI-2 / deadline trade-off (D-052).
+- **Stated as not solved:** prolonged sensing loss while walking (D-052).
+- *Closed:* the IMU-bias divergence (D-047–D-049), the single-packet Damping latch (D-050), and the supervisor-induced joint-limit falls (D-051).
 
 1. **Jetson measurement**, with the owner's authorization, and the policy delay T chosen from it.
 2. **Push recovery beyond the ankle strategy:**
