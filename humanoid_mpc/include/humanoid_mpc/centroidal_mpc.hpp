@@ -38,6 +38,13 @@ struct MpcSettings {
   // Warm start shifted by the elapsed time between solves (D-041, review finding 5); false reproduces the
   // pre-review behaviour (one stage per published solve, whatever the elapsed time) for comparisons only.
   bool shift_by_elapsed_time = true;
+  // Event-triggered adaptive RTI (D-052): RTI with `iterations` per tick stays the baseline; up to adaptive_iterations
+  // more SQP iterations are taken in a tick when (a) the gate rejects the plan on a criterion that iterating reduces
+  // (dynamics defect, stance residual) or (b) the contact mode of stages 0..2 changed since the warm start (a touchdown or
+  // lift-off), and only while the tick's measured time plus the last iteration's time stays within adaptive_budget_us.
+  // The gate is unchanged. 0: off (RTI-1).
+  int adaptive_iterations = 0;
+  double adaptive_budget_us = 15000.0;  // [us] of the 20 ms MPC period (the policy delay)
   GateSettings gate;
 };
 
@@ -48,6 +55,9 @@ struct MpcTickInfo {
   int iterations = 0;
   bool reseeded = false;             // the guess was re-seeded at this tick's measurement (previous iterate unusable)
   int shifted = -1;                  // stages the warm start was shifted by (elapsed time / dt); -1: re-seeded
+  int extra_iterations = 0;          // adaptive RTI (D-052): iterations taken beyond the tick's base count
+  const char* extra_trigger = "";    // "gate" | "transition" | "" (none)
+  bool budget_refused = false;       // an extra iteration was wanted but the budget did not allow it
   double solve_us = 0.0;             // SQP (evaluation, QP) [us]
   double total_us = 0.0;             // configuration + SQP + gate + publication [us]
   double stationarity = 0.0, primal = 0.0;
@@ -108,6 +118,7 @@ class CentroidalMpc {
   bool reseed_ = false;              // the previous iterate is unusable as a warm start
   double guess_t0_ = 0.0;            // time of the warm start's stage 0
   int last_shift_ = -1;
+  bool transition_near_ = false;     // configure(): a contact mode of stages 0..2 differs from the warm start's
   void shiftGuess(int n);
   GateWorkspace gate_ws_;
   PlanFault fault_ = PlanFault::None;

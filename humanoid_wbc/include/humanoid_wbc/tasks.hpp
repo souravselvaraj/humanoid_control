@@ -59,6 +59,27 @@ class MomentumTask final : public Task {
   Eigen::Matrix<double, 6, 1> gain = Eigen::Matrix<double, 6, 1>::Zero();
 };
 
+// Joint-limit recovery (D-051), one row per actuated joint, a_j = a*_j, weighted only where needed (other rows weight 0):
+//   d = distance to the nearer limit (negative beyond it), v_out = velocity toward it;
+//   beyond (d < 0):                          a*_out = -kp (-d) - kd v_out        (return into the range and brake)
+//   inside, v_out > 0, v_out^2 / (2 a_brake) >= d:  a*_out = -v_out^2 / (2 d)    (the deceleration that stops at the limit)
+//   a*_out >= -a_max. SOFT by design: dynamics, contacts, cones, torque limits and the viability bound stay the hard rows
+//   and decide what is feasible; this task makes the solver prefer braking and return over ordinary tracking.
+class JointLimitRecoveryTask final : public Task {
+ public:
+  JointLimitRecoveryTask(const std::string& name, const Eigen::VectorXd& q_min, const Eigen::VectorXd& q_max, double p_gain, double d_gain,
+                         double brake_acc, double max_acc, double weight_active);
+  void update(const WbcState& s) override;
+  double kp, kd, a_brake, a_max, w_active;
+  int active_rows = 0;  // joints weighted at the last update
+  // Joints the task may act on (1) or not (0), set by the controller each tick: contact-aware recovery (D-051) leaves
+  // the joints of a leg in the contact set to balance (recovering a stance ankle through a fixed foot moves the body).
+  Eigen::VectorXd enabled;
+
+ private:
+  Eigen::VectorXd q_min_, q_max_;
+};
+
 // Joint posture on a subset of the actuated joints (indices into the actuated joints, model order):
 //   a_j = ddq_ref + kp (q_ref - q) + kd (dq_ref - dq).
 class PostureTask final : public Task {

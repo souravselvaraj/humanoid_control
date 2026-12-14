@@ -26,6 +26,8 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
     if (opt_.armature >= 0.0) m_->dof_armature[map_.mjDof(j)] = opt_.armature;  // deliberate mismatch
     m_->dof_damping[map_.mjDof(j)] = opt_.joint_damping;
   }
+  if (!opt_.joint_limits)
+    for (int j = 0; j < kNj; ++j) m_->jnt_limited[m_->dof_jntid[map_.mjDof(j)]] = 0;  // plant without range limits (experiment)
   m_->opt.timestep = opt_.timestep;
   m_->opt.integrator = opt_.integrator;
   if (opt_.integrator != mjINT_EULER && opt_.integrator != mjINT_IMPLICITFAST && opt_.integrator != mjINT_IMPLICIT)
@@ -185,6 +187,23 @@ void Simulator::applyBiases(RobotObservation& o) const {
     const Eigen::Quaterniond qn(o.imu.quat_wxyz(0), o.imu.quat_wxyz(1), o.imu.quat_wxyz(2), o.imu.quat_wxyz(3));
     const Eigen::Quaterniond r = qn * Eigen::Quaterniond(Eigen::AngleAxisd(bias_ori_.norm(), bias_ori_.normalized()));
     o.imu.quat_wxyz << r.w(), r.x(), r.y(), r.z();
+  }
+}
+
+void Simulator::jointLimitTorques(Eigen::VectorXd& out) const {
+  if (out.size() != kNj) out.resize(kNj);
+  out.setZero();
+  for (int i = 0; i < d_->nefc; ++i) {
+    if (d_->efc_type[i] != mjCNSTR_LIMIT_JOINT) continue;
+    const int jnt = d_->efc_id[i];
+    for (int j = 0; j < kNj; ++j)
+      if (m_->dof_jntid[map_.mjDof(j)] == jnt) {
+        // A range limit is unilateral (efc_force >= 0) with a Jacobian of +1 at the lower and -1 at the upper limit: the
+        // side from the joint position relative to the range midpoint (no dependence on the Jacobian's storage format).
+        const double qj = d_->qpos[m_->jnt_qposadr[jnt]], mid = 0.5 * (m_->jnt_range[2 * jnt] + m_->jnt_range[2 * jnt + 1]);
+        out(j) += (qj > mid ? -1.0 : 1.0) * d_->efc_force[i];
+        break;
+      }
   }
 }
 

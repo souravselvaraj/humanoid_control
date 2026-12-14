@@ -79,6 +79,12 @@ class ControlLoop {
       safety::ControllerHealth h;
       h.ok = state_ok_ && out.ok && !inject_failure;
       h.double_support = ctl_.status().contact[0] && ctl_.status().contact[1];
+      // Load sharing (D-052; no force sensors): the WBC's last certified commanded normal forces.
+      if (state_ok_ && out.ok && out.wrench.size() >= 2) {
+        const double fl = std::max(0.0, out.wrench[0](2)), fr = std::max(0.0, out.wrench[1](2));
+        if (fl + fr > 1e-6) support_fraction_ = std::min(fl, fr) / (fl + fr);
+      }
+      h.support_fraction = support_fraction_;
       h.viability_conflicts = state_ok_ ? out.viability_conflicts : 0;
       policyHealth(h);
       sup_->apply(now, obs, st_, h, cmd);
@@ -99,6 +105,8 @@ class ControlLoop {
       stale_prev_ = ctl_.status().stale_ticks;
       h.recovering = state_ok_ && (ctl_.status().recovering || ctl_.status().contact_recovering);
       h.policy_stale = stale && !h.recovering;
+      if (state_ok_) hold_margin_ = ctl_.status().hold_dcm_margin;  // keeps the last computed one while the state is unusable
+      h.hold_dcm_margin = hold_margin_;  // capturability of a joint hold (D-052)
     } else {
       (void)h;
     }
@@ -111,6 +119,8 @@ class ControlLoop {
   wbc::WbcOutput skipped_;
   bool obs_ok_ = true, state_ok_ = true;
   long skipped_ticks_ = 0, stale_prev_ = 0;
+  double support_fraction_ = 0.5;
+  double hold_margin_ = -1e9;
 };
 
 }  // namespace hc::controllers

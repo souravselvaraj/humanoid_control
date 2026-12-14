@@ -58,6 +58,9 @@ struct SimulatorOptions {
   // orientation [rad] (rotation vector of the body-frame rotation), all in the IMU frame.
   Eigen::Vector3d bias_gyro_offset = Eigen::Vector3d::Zero(), bias_accel_offset = Eigen::Vector3d::Zero(),
                   bias_orientation_offset = Eigen::Vector3d::Zero();
+  // Plant joint-range limits (D-051 experiments): MuJoCo enforces the MJCF ranges with a SOFT constraint (solref,
+  // solimp), not a rigid stop. false disables them (does the controller's recovery rely on the plant's limit reaction?).
+  bool joint_limits = true;
 };
 
 struct GroundTruth {
@@ -99,6 +102,9 @@ class Simulator {
   const Eigen::Vector3d& biasAccel() const { return bias_accel_; }
   const Eigen::Vector3d& biasOrientation() const { return bias_ori_; }
   const Eigen::VectorXd& biasJoints() const { return bias_q_; }
+  // Joint-limit constraint torque per actuated joint (model order) of the last step [N m]: MuJoCo's efc forces of the
+  // joint-range constraints (diagnostics; allocation-free into `out` of size nj).
+  void jointLimitTorques(Eigen::VectorXd& out) const;
   // The current contacts that are not foot-on-floor, as "bodyA <-> bodyB" (diagnostics; allocates).
   std::vector<std::string> otherContactPairs() const;
 

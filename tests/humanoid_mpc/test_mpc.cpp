@@ -15,7 +15,10 @@
 #include <Eigen/Cholesky>
 #include <gtest/gtest.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <random>
+#include <string>
 
 using namespace hc;
 using Eigen::VectorXd;
@@ -289,4 +292,66 @@ TEST(CentroidalMpc, WarmStartIsShiftedByTheElapsedTimeBetweenSolves) {
     EXPECT_LT(std::max({a.defect_hang / 1e-3, a.defect_pos / 5e-4, a.defect_ori / 1e-3}),
               std::max({b.defect_hang / 1e-3, b.defect_pos / 5e-4, b.defect_ori / 1e-3}));
   }
+}
+
+// Adaptive RTI (D-052): RTI-1 stays the baseline; with adaptive_iterations > 0 extra iterations are taken when the contact
+// modes of the first stages change against the warm start (an accepted early or late touchdown makes the planner's clock
+// jump; a planned lift-off does not: the warm start is shifted with its modes) or the gate rejects on a criterion that
+// iterating reduces, and only within the time budget; budget 0 refuses them. The gate's thresholds are unchanged.
+TEST(CentroidalMpc, AdaptiveRtiAddsBoundedIterationsAtContactTransitionsWithinItsBudget) {
+  const auto& m = robot().model();
+  const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
+  pinocchio::Data d(m);
+  pinocchio::framesForwardKinematics(m, d, q);
+  const Eigen::Vector3d c = pinocchio::centerOfMass(m, d, q);
+  struct Run {
+    int extra = 0, transition_ticks = 0, refused = 0;
+    double worst_defect_ratio = 0.0;  // largest max(defect / threshold) over the ticks around the lift-off
+  };
+  auto run = [&](int adaptive, double budget_us) {
+    planning::GaitSettings gs;
+    gs.t_start = 0.9;
+    planning::GaitPlanner plan(gs);
+    const std::array<pinocchio::SE3, 2> soles{{d.oMf[robot().soleFrame(model::Side::Left)], d.oMf[robot().soleFrame(model::Side::Right)]}};
+    plan.reset(0.0, soles[0], soles[1], c);
+    plan.setMode(planning::GaitMode::StepInPlace);
+    mpc::MpcSettings s;
+    s.adaptive_iterations = adaptive;
+    s.adaptive_budget_us = budget_us;
+    mpc::CentroidalMpc mp(robot(), q, s);
+    mpc::MpcPolicy pol = mp.makePolicy();
+    mpc::PolicySampler sampler(robot());
+    mpc::PolicySample smp;
+    sampler.allocate(smp);
+    double t = 0.8;
+    plan.update(t, {false, false}, soles);
+    EXPECT_TRUE(mp.initialize(t, q, VectorXd::Zero(m.nv), plan, pol).published);
+    Run r;
+    for (int k = 0; k < 55; ++k) {  // lift-off at 1.40 s; an EARLY touchdown accepted at 1.76 s (phase 0.72 of the 0.5 s
+                                    // swing): the planner's clock jumps and the first stages' contact modes change
+      t += 0.02;
+      const bool touch = t >= 1.76 - 1e-9;
+      plan.update(t, {touch, touch}, soles);
+      EXPECT_TRUE(sampler.sample(pol, t, smp));
+      const mpc::MpcTickInfo info = mp.update(t, smp.q, smp.v, plan, pol);
+      if (std::getenv("HC_DEBUG_ADAPTIVE"))
+        std::printf("    t %.2f stance %d%d published %d reason %s reseeded %d shifted %d extra %d refused %d\n", t, plan.stance(0), plan.stance(1),
+                    info.published, info.reason, info.reseeded, info.shifted, info.extra_iterations, info.budget_refused);
+      r.extra += info.extra_iterations;
+      if (info.extra_iterations > 0 && std::string(info.extra_trigger) == "transition") ++r.transition_ticks;
+      if (info.budget_refused) ++r.refused;
+      EXPECT_LE(info.extra_iterations, adaptive);
+      r.worst_defect_ratio = std::max({r.worst_defect_ratio, info.gate.defect_hang / 1e-3, info.gate.defect_pos / 5e-4, info.gate.defect_ori / 1e-3});
+    }
+    return r;
+  };
+  const Run base = run(0, 1e9), ample = run(2, 1e9), none = run(2, 0.0);
+  std::printf("  [adaptive RTI] RTI-1: extra %d, worst defect/threshold %.2f | adaptive, ample budget: extra %d (transition ticks %d), worst %.2f | "
+              "adaptive, budget 0: extra %d, refused %d\n",
+              base.extra, base.worst_defect_ratio, ample.extra, ample.transition_ticks, ample.worst_defect_ratio, none.extra, none.refused);
+  EXPECT_EQ(base.extra, 0);
+  EXPECT_GE(ample.transition_ticks, 1);
+  EXPECT_LE(ample.worst_defect_ratio, base.worst_defect_ratio);
+  EXPECT_EQ(none.extra, 0);
+  EXPECT_GE(none.refused, 1);
 }

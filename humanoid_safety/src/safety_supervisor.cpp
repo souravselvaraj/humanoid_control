@@ -121,6 +121,8 @@ void SafetySupervisor::reset() {
   have_accepted_ = false;
   bad_ring_.fill(false);
   bad_head_ = bad_count_ = 0;
+  jr_since_ = -1.0;
+  jr_certified_ = true;
 }
 
 void SafetySupervisor::escalate(double now, Mode m, std::uint32_t cause, const common::RobotObservation& obs) {
@@ -174,13 +176,48 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
   }
   // ---- joints (measured) ---------------------------------------------------------------------------------
   bool near_limit = false;
+  bool beyond_margin = false;
+  double deepest = 0.0, deepest_vel = 0.0;  // the deepest violation beyond the margin and its velocity toward the limit
   if (sensors_ok) {
     const Eigen::VectorXd& q = obs.joints.q;
     for (Eigen::Index j = 0; j < q.size(); ++j) {
-      if (q(j) < q_min_(j) - s_.position_margin || q(j) > q_max_(j) + s_.position_margin) f |= kJointPosition;
-      else if (q(j) < q_min_(j) || q(j) > q_max_(j)) near_limit = true;
+      const double over_hi = q(j) - q_max_(j), over_lo = q_min_(j) - q(j);
+      if (over_hi > s_.position_margin || over_lo > s_.position_margin) {
+        beyond_margin = true;
+        const double depth = std::max(over_hi, over_lo);
+        if (depth > deepest) {
+          deepest = depth;
+          deepest_vel = over_hi > over_lo ? obs.joints.dq(j) : -obs.joints.dq(j);
+        }
+      } else if (over_hi > 0.0 || over_lo > 0.0) {
+        near_limit = true;
+      }
       if (std::abs(obs.joints.dq(j)) > s_.velocity_factor * v_max_(j)) f |= kJointVelocity;
     }
+  }
+  if (beyond_margin) {
+    if (!s_.joint_limit_recovery) {
+      f |= kJointPosition;
+    } else {
+      // D-051: a recoverable violation while certified, progressing and within its deadline.
+      if (jr_since_ < 0.0) {
+        jr_since_ = now;
+        jr_certified_ = true;
+        ++st_.joint_recoveries;
+      }
+      jr_certified_ = jr_certified_ && health.ok;
+      const double age = now - jr_since_;
+      const bool progressing = age < s_.joint_recovery_brake_time || deepest_vel <= 0.0;
+      if (jr_certified_ && progressing && age <= s_.joint_recovery_time + 1e-9) {
+        f |= kJointRecovery;
+        ++st_.joint_recovery_ticks;
+        st_.longest_joint_recovery = std::max(st_.longest_joint_recovery, age);
+      } else {
+        f |= kJointPosition;
+      }
+    }
+  } else {
+    jr_since_ = -1.0;
   }
   // ---- controller ----------------------------------------------------------------------------------------
   st_.controller_failures = health.ok ? 0 : st_.controller_failures + 1;
@@ -213,10 +250,15 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
   // In Fallback (D-050, bridging on) a further hold-type fault does not escalate to Damping: the joint hold is already the
   // response, and the controller's contact set (it may resume after an outage with its planner advanced) no longer
   // describes the held robot. Emergencies (tilt) still escalate.
+  // Load-bearing double support (D-052): the nominal contact set alone is not enough for a stable joint hold (an
+  // unloading foot is in the set until its lift-off).
+  const bool capturable = !std::isfinite(s_.min_hold_dcm_inside) || health.hold_dcm_margin <= -s_.min_hold_dcm_inside;
+  const bool supported = health.double_support && health.support_fraction >= s_.min_support_fraction && capturable;
   if (hold && s_.bridge_observation_faults && st_.mode == Mode::Fallback) st_.latched |= hold;
-  else if (hold) escalate(now, health.double_support && hold_posture ? Mode::Fallback : Mode::Damping, hold, obs);
+  else if (hold) escalate(now, supported && hold_posture ? Mode::Fallback : Mode::Damping, hold, obs);
   if (st_.mode == Mode::Nominal || st_.mode == Mode::Degraded)
-    st_.mode = (near_limit || health.policy_stale || health.recovering || !health.ok || health.viability_conflicts > 0 || (f & kSensorBridged)) ? Mode::Degraded
+    st_.mode = (near_limit || health.policy_stale || health.recovering || !health.ok || health.viability_conflicts > 0 ||
+                (f & (kSensorBridged | kJointRecovery))) ? Mode::Degraded
                                                                                                                          : Mode::Nominal;
 
   // ---- command -------------------------------------------------------------------------------------------

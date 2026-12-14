@@ -70,6 +70,10 @@ struct MpcWbcStatus {
   bool contact_recovering = false;     // a lost contact is being re-established (reported as recovering: bounded)
   // Recovery stepping (D-044): while standing, a DCM beyond the support polygon triggers one step.
   long recovery_steps = 0;
+  int joint_recovery_rows = 0;         // joints the WBC's joint-limit recovery task weighted this tick (D-051)
+  // Capturability of a joint hold (D-052): signed distance [m] of the DCM from the convex hull of both stance soles' CoP
+  // rectangles (WBC anchors), negative inside; +1e9 when not both feet are in the contact set.
+  double hold_dcm_margin = 1e9;
   Eigen::Vector2d standing_reanchor_shift = Eigen::Vector2d::Zero();  // [m] net standing re-anchor shift since start (D-049)
   double xi_outside = -1e9;            // [m] signed distance of the DCM beyond the support polygon (> 0: outside), this tick
   double max_xi_outside = -1e9;        // [m] largest over the run
@@ -242,6 +246,7 @@ class MpcWbcController {
   void contactLossAndRecontact(double t, const std::array<bool, 2>& touch, const std::array<pinocchio::SE3, 2>& soles);
   void recoveryStep(double t, const common::RobotState& state);
   void standingReanchor(double t);
+  void holdCapturability(const common::RobotState& state);
   bool policyMismatch(double t);  // false: the policy is refused (mismatch beyond its bound)
   bool adapt_feedforward_ = false;
   double now_ = 0.0;
@@ -255,6 +260,8 @@ class MpcWbcController {
   wbc::MomentumTask* am_ = nullptr;
   wbc::PostureTask* posture_ = nullptr;
   wbc::PostureTask* arms_ = nullptr;
+  wbc::JointLimitRecoveryTask* joint_recovery_ = nullptr;  // D-051
+  std::array<int, model::RobotModel::kNj> leg_of_joint_{};  // 0 left, 1 right, -1 not a leg joint
   std::array<wbc::FramePositionTask*, 2> swing_pos_{{nullptr, nullptr}};
   std::array<wbc::FrameOrientationTask*, 2> swing_ori_{{nullptr, nullptr}};
   std::array<wbc::WrenchTask*, 2> wrench_{{nullptr, nullptr}}, unload_{{nullptr, nullptr}};

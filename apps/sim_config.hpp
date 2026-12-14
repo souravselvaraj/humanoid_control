@@ -45,6 +45,7 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   o.bias_gyro_offset = vec3("simulation.bias_gyro_offset");
   o.bias_accel_offset = vec3("simulation.bias_accel_offset");
   o.bias_orientation_offset = vec3("simulation.bias_orientation_offset");
+  o.joint_limits = c.getBool("simulation.joint_limits", true);
   return o;
 }
 

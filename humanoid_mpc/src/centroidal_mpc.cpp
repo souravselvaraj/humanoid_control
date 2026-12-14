@@ -75,6 +75,7 @@ void CentroidalMpc::stateReference(const planning::PlanSample& ps, Eigen::Vector
 void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
   const int N = s_.ocp.N;
   const double dt = s_.ocp.dt;
+  transition_near_ = false;
   for (int k = 0; k <= N; ++k) {
     // Contact mode and foot targets of stage k from the plan at the stage MIDPOINT (the mode holding over
     // most of [t_k, t_k+1); robust to round-off at the boundaries); state reference at the node t_k.
@@ -103,7 +104,10 @@ void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
       // A stage whose contact mode differs from the guess's gets the reference wrenches (the guess's
       // wrench on a newly swinging foot would violate the swing equality by its full size).
       auto& g = guess_stance_[static_cast<std::size_t>(k)];
-      if (g[0] != pm.foot[0].stance || g[1] != pm.foot[1].stance) us_[static_cast<std::size_t>(k)].head<12>() = ocp_->inputReference(k).head<12>();
+      if (g[0] != pm.foot[0].stance || g[1] != pm.foot[1].stance) {
+        us_[static_cast<std::size_t>(k)].head<12>() = ocp_->inputReference(k).head<12>();
+        if (k <= 2) transition_near_ = true;
+      }
     }
     guess_stance_[static_cast<std::size_t>(k)] = {pm.foot[0].stance, pm.foot[1].stance};
   }
@@ -209,11 +213,40 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
   info.stationarity = r.residuals.stationarity;
   info.primal = r.residuals.maxPrimal();
   ocp::SqpStatus status = r.status;
-  if (fault_ticks_ > 0) applyFault(status);
+  const bool faulted = fault_ticks_ > 0;  // an injected fault is judged as injected (no adaptive iteration repairs it)
+  if (faulted) applyFault(status);
   info.status = status;
-  const bool usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
+  bool usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
   // The gate runs on every plan, independently of the solver's status (D-041); publication needs both.
   info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_);
+  // Adaptive RTI (D-052): bounded extra iterations on a contact transition near the start of the horizon or a rejection
+  // that iterating reduces, within the measured time budget. The gate's criteria are not changed.
+  auto nonlinear = [](const char* why) {
+    return std::strcmp(why, "defect") == 0 || std::strcmp(why, "defect_tail") == 0 || std::strcmp(why, "stance_residual") == 0 ||
+           std::strcmp(why, "stance_residual_plan") == 0;
+  };
+  const double per_iteration_us = info.solve_us / std::max(1, r.iterations);
+  while (s_.adaptive_iterations > info.extra_iterations && usable && !faulted) {
+    const bool by_gate = !info.gate.pass && nonlinear(info.gate.reason);
+    const bool by_transition = transition_near_ && info.extra_iterations == 0;
+    if (!by_gate && !by_transition) break;
+    if (usSince(t0) + per_iteration_us > s_.adaptive_budget_us) {
+      info.budget_refused = true;
+      break;
+    }
+    ocp::SqpSettings s1 = ss;
+    s1.max_iterations = 1;
+    const ocp::SqpResult r1 = solver_->solve(x_, xs_, us_, s1);
+    ++info.extra_iterations;
+    if (info.extra_trigger[0] == '\0') info.extra_trigger = by_gate ? "gate" : "transition";
+    info.iterations += r1.iterations;
+    info.stationarity = r1.residuals.stationarity;
+    info.primal = r1.residuals.maxPrimal();
+    status = r1.status;
+    info.status = status;
+    usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
+    info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_);
+  }
   info.published = usable && info.gate.pass;
   info.reason = !usable ? "solver" : info.gate.reason;
   const int N = s_.ocp.N;

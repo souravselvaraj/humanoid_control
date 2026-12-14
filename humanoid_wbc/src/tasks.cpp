@@ -74,6 +74,43 @@ PostureTask::PostureTask(const std::string& name, std::vector<int> joints, doubl
   ddq_ref.setZero(dim());
 }
 
+JointLimitRecoveryTask::JointLimitRecoveryTask(const std::string& name, const Eigen::VectorXd& q_min, const Eigen::VectorXd& q_max,
+                                               double p_gain, double d_gain, double brake_acc, double max_acc, double weight_active)
+    : Task(name, static_cast<int>(q_min.size())), kp(p_gain), kd(d_gain), a_brake(brake_acc), a_max(max_acc), w_active(weight_active),
+      q_min_(q_min), q_max_(q_max) {
+  weight.setZero();
+  enabled = Eigen::VectorXd::Ones(q_min.size());
+}
+
+void JointLimitRecoveryTask::update(const WbcState& s) {
+  resize(s);
+  active_rows = 0;
+  for (int j = 0; j < dim(); ++j) {
+    const int iq = 7 + j, iv = 6 + j;
+    const double q = s.q(iq), v = s.v(iv);
+    const double du = q_max_(j) - q, dl = q - q_min_(j);
+    const bool upper = du < dl;  // the nearer limit
+    const double d = upper ? du : dl, v_out = upper ? v : -v, sgn = upper ? 1.0 : -1.0;
+    A(j, iv) = 1.0;
+    b(j) = 0.0;
+    weight(j) = 0.0;
+    double a_out = 0.0;
+    bool need = false;
+    if (d < 0.0) {  // beyond the limit: back into the range, braking the outward velocity
+      a_out = -kp * (-d) - kd * v_out;
+      need = true;
+    } else if (v_out > 0.0 && v_out * v_out / (2.0 * a_brake) >= d) {  // the stopping distance reaches the limit
+      a_out = -v_out * v_out / (2.0 * std::max(d, 1e-4));
+      need = true;
+    }
+    if (need && enabled(j) > 0.0) {
+      b(j) = sgn * std::max(a_out, -a_max);
+      weight(j) = w_active;
+      ++active_rows;
+    }
+  }
+}
+
 void PostureTask::update(const WbcState& s) {
   resize(s);
   for (int i = 0; i < dim(); ++i) {

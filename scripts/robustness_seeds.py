@@ -70,11 +70,16 @@ def run(axis, seed, nominal_x, duration, estimator=None, binary=BIN, more=()):
     rej = re.search(r'rejected (\d+)', out)
     rec = re.search(r'recoveries (\d+)', out)
     tilt = re.search(r'pelvis tilt \(ground truth, before any fall\): max ([0-9.]+) rad, final ([0-9.]+) rad', out)
+    lat = re.search(r'per tick median ([0-9.]+) ms, P99 ([0-9.]+), max ([0-9.]+)', out)
+    ada = re.search(r'extra iterations (\d+) \(ticks triggered by the gate (\d+), by a contact transition (\d+)\), refused by the budget (\d+) \| rejection bursts \(>= 3 consecutive\) (\d+), longest (\d+) solves', out)
     outcome = 'fall' if fell else ('walk' if stepping and x >= 0.5 * nominal_x else 'stop')
     return dict(axis=axis, seed=seed, outcome=outcome, t_fall=fell.group(1) if fell else '', x=f'{x:.3f}',
                 safety=safety.group(1) if safety else '?', faults=safety.group(2) if safety else '',
                 wbc_failures=wbc.group(1) if wbc else '', mpc_rejected=rej.group(1) if rej else '',
                 recoveries=rec.group(1) if rec else '', max_tilt=tilt.group(1) if tilt else '', final_tilt=tilt.group(2) if tilt else '',
+                mpc_median_ms=lat.group(1) if lat else '', mpc_p99_ms=lat.group(2) if lat else '', mpc_max_ms=lat.group(3) if lat else '',
+                extra_iterations=ada.group(1) if ada else '', budget_refused=ada.group(4) if ada else '', reject_bursts=ada.group(5) if ada else '',
+                longest_burst=ada.group(6) if ada else '',
                 params=';'.join(f'{k}={v:.4g}' for k, v in s.items()) + (' ' + ' '.join(extra) if extra else ''))
 
 def wilson(k, n, z=1.96):
@@ -113,6 +118,15 @@ def main():
         nf_lo, nf_hi = wilson(k['walk'] + k['stop'], len(r))
         print(f"  {ax:9s} walk {k['walk']:3d}/{len(r)} ({100*k['walk']/len(r):5.1f} %, CI {100*lo:5.1f}-{100*hi:5.1f}) | stop {k['stop']:3d} | "
               f"fall {k['fall']:3d} | no fall {100*(k['walk']+k['stop'])/len(r):5.1f} % (CI {100*nf_lo:5.1f}-{100*nf_hi:5.1f})")
+        p99 = sorted(float(x['mpc_p99_ms']) for x in r if x.get('mpc_p99_ms'))
+        if p99:
+            mx = max(float(x['mpc_max_ms']) for x in r if x.get('mpc_max_ms'))
+            bursts = sum(int(x['reject_bursts']) for x in r if x.get('reject_bursts'))
+            lb = max((int(x['longest_burst']) for x in r if x.get('longest_burst')), default=0)
+            ex = sum(int(x['extra_iterations']) for x in r if x.get('extra_iterations'))
+            rf = sum(int(x['budget_refused']) for x in r if x.get('budget_refused'))
+            print(f"            MPC time per tick: P99 over runs median {p99[len(p99)//2]:.1f} ms, worst P99 {p99[-1]:.1f} ms, max {mx:.1f} ms | rejection "
+                  f"bursts (>= 3) {bursts}, longest {lb} solves | adaptive extra iterations {ex}, refused by the budget {rf}")
         tl = sorted(float(x['max_tilt']) for x in r if x['max_tilt'] and x['outcome'] != 'fall')
         if tl:
             print(f"            max pelvis tilt (ground truth) of the runs without a fall: median {tl[len(tl)//2]:.3f}, max {tl[-1]:.3f} rad")

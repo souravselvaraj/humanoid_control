@@ -35,6 +35,8 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.ocp.sigma_jvel = c.getDouble("mpc.sigma_jvel", s.ocp.sigma_jvel);
   s.ocp.terminal_factor = c.getDouble("mpc.terminal_factor", s.ocp.terminal_factor);
   s.iterations_after_reject = c.getInt("mpc.iterations_after_reject", s.iterations);
+  s.adaptive_iterations = c.getInt("mpc.adaptive_iterations", s.adaptive_iterations);  // D-052 (0: RTI baseline)
+  s.adaptive_budget_us = c.getDouble("mpc.adaptive_budget_us", s.adaptive_budget_us);
   s.unload_time = c.getDouble("gait.unload_time");
   s.lip_input_reference = c.getBool("gait.lip_reference", true);
   // Publication gate (D-041): defect thresholds per group [m/s, m^2/s, m, rad, rad]; initial-state tolerance.
@@ -132,6 +134,19 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
     setup(*u, "unload");
     u->active = false;
     unload_[static_cast<std::size_t>(i)] = &dynamic_cast<wbc::WrenchTask&>(wbc_->addTask(std::move(u)));
+  }
+  {  // joint-limit recovery (D-051; soft, weighted per row only where needed; weight 0 disables it)
+    auto jr = std::make_unique<wbc::JointLimitRecoveryTask>(
+        "joint_recovery", robot_.limits().q_min, robot_.limits().q_max, c.getDouble("task.joint_recovery.kp", 400.0),
+        c.getDouble("task.joint_recovery.kd", 40.0), c.getDouble("task.joint_recovery.brake_acc", 50.0),
+        c.getDouble("task.joint_recovery.max_acc", c.getDouble("wbc.max_joint_acceleration", 1000.0)), c.getDouble("task.joint_recovery.weight", 0.0));  // off by default: D-051
+    jr->level = c.getInt("task.joint_recovery.level", 2);
+    joint_recovery_ = &dynamic_cast<wbc::JointLimitRecoveryTask&>(wbc_->addTask(std::move(jr)));
+    for (int j = 0; j < model::RobotModel::kNj; ++j) {  // the leg of each joint, by name (hip, knee, ankle of left/right)
+      const std::string& n = robot_.jointNames()[static_cast<std::size_t>(j)];
+      const bool leg_joint = n.find("hip") != std::string::npos || n.find("knee") != std::string::npos || n.find("ankle") != std::string::npos;
+      leg_of_joint_[static_cast<std::size_t>(j)] = !leg_joint ? -1 : (n.rfind("left_", 0) == 0 ? 0 : (n.rfind("right_", 0) == 0 ? 1 : -1));
+    }
   }
   for (int j = 0; j < model::RobotModel::kNj; ++j) {
     const std::string& n = robot_.jointNames()[static_cast<std::size_t>(j)];
@@ -629,6 +644,31 @@ void MpcWbcController::recoveryReferences(double t) {
   posture_->ddq_ref.setZero();
 }
 
+// Capturability of a joint hold (D-052): a joint hold freezes the posture, so it can only stand if the DCM is inside the
+// support polygon of the feet on the ground. Computed every tick with both feet in the contact set (the WBC anchors and
+// its CoP rectangles; the state's CoM and CoM velocity), for the supervisor's choice between Fallback and Damping.
+void MpcWbcController::holdCapturability(const common::RobotState& state) {
+  st_.hold_dcm_margin = 1e9;
+  if (!wbc_->contactActive(0) || !wbc_->contactActive(1)) return;
+  pinocchio::centerOfMass(robot_.model(), fk_, state.q, state.v);
+  const Eigen::Vector3d c = fk_.com[0], cv = fk_.vcom[0];
+  const double zc = c.z() - 0.5 * (wbc_->contactAnchor(0).translation().z() + wbc_->contactAnchor(1).translation().z());
+  if (!(zc > 0.2)) return;
+  const Eigen::Vector2d xi = c.head<2>() + cv.head<2>() / std::sqrt(9.81 / zc);
+  std::array<Eigen::Vector2d, 8> pts;
+  int n = 0;
+  for (int i = 0; i < 2; ++i) {
+    const pinocchio::SE3& f = wbc_->contactAnchor(i);
+    const double hx = wbc_->contact(i).half_x, hy = wbc_->contact(i).half_y;
+    for (double sx : {-1.0, 1.0})
+      for (double sy : {-1.0, 1.0}) pts[static_cast<std::size_t>(n++)] = (f.translation() + f.rotation() * Eigen::Vector3d(sx * hx, sy * hy, 0.0)).head<2>();
+  }
+  std::array<Eigen::Vector2d, 9> hull;
+  const int hn = convexHull(pts, n, hull);
+  Eigen::Vector2d p;
+  st_.hold_dcm_margin = signedDistance(hull, hn, xi, p);
+}
+
 // Standing re-anchor (D-049). The estimate's horizontal position is unobservable and drifts (random walk; a biased
 // estimator drifts at its velocity bias). Walking re-anchors the stance feet at every touchdown; standing would keep the
 // anchors and footholds captured once, so the controller would move the true CoM against the drift until it leaves the
@@ -791,6 +831,7 @@ const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotStat
   st_.com_ref = com_->c_ref;
   if (state_ok) st_.com = wbc_->state().data->com[0];
   st_.orientation_error = base_->error.norm();
+  st_.joint_recovery_rows = joint_recovery_->active_rows;
   st_.base_R_ref = base_->R_ref;
   st_.base_w_ref = base_->w_ref;
   st_.base_error = base_->error;
@@ -847,6 +888,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     contactLossAndRecontact(t, touch, soles);
     recoveryStep(t, state);
     standingReanchor(t);
+    holdCapturability(state);
     if (scheduler_ == MpcScheduler::Realtime) collectWorkerOutput(t);
     if (t >= next_mpc_ - 1e-9) {
       if (scheduler_ == MpcScheduler::Realtime) {  // hand this tick's state and plan to the worker
@@ -880,6 +922,11 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     st_.phase = shadow ? "shadow" : "mpc";
     setPolicyReferences(t);
     setSwingReferences(t);
+  }
+  // Contact-aware joint-limit recovery (D-051): no recovery rows on the joints of a leg in the contact set.
+  for (int j = 0; j < model::RobotModel::kNj; ++j) {
+    const int leg = leg_of_joint_[static_cast<std::size_t>(j)];
+    joint_recovery_->enabled(j) = (leg >= 0 && wbc_->contactActive(leg)) ? 0.0 : 1.0;
   }
   confidence_.update(last_t_ >= 0.0 ? t - last_t_ : 0.0, {wbc_->contactActive(0), wbc_->contactActive(1)}, unload_fraction_);
   last_t_ = t;

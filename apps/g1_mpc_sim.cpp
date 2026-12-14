@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <limits>
 #include <map>
@@ -335,11 +336,21 @@ int main(int argc, char** argv) {
   const double mg = robot.mass() * 9.81;
   bool fell = false;
   Stats mpc_us, wbc_us, mpc_cold, gate_us;
+  long adaptive_gate = 0, adaptive_transition = 0, adaptive_refused = 0, adaptive_extra = 0, rej_run = 0, rej_longest = 0, rej_bursts = 0;
   std::array<double, 7> worst_gate{};  // initial state, defects (hlin, hang, pos, ori, joint), plan stance rows
   RegularizationStats reg_stats;
   std::map<std::string, int> reject;
   std::map<std::string, int> other_pairs;
   double max_tilt = 0.0, final_tilt = 0.0;
+  // Joint limits on the ground truth (D-051 measurements): deepest violation beyond the URDF limit, its joint and time,
+  // ticks beyond the limit and beyond limit + the supervisor's margin, largest velocity toward a violated limit.
+  double jl_max = 0.0, jl_t = -1.0, jl_vel = 0.0;
+  int jl_joint = -1;
+  long jl_ticks = 0, jl_ticks_margin = 0;
+  std::map<std::string, int> wbc_reasons;
+  Eigen::VectorXd lim_tau = Eigen::VectorXd::Zero(robot.kNj);
+  double lim_max = 0.0, lim_impulse = 0.0, motor_in_impulse = 0.0, ep_start = -1.0, ep_longest = 0.0, cmd_at_deepest = 0.0;
+  long episodes = 0;
   double worst_com = 0.0, worst_ori = 0.0, worst_tau = 0.0, worst_fz_sum = 0.0, worst_split = 0.0, worst_stance_res = 0.0, max_tau_rate = 0.0;
   Eigen::VectorXd prev_tau_ff = Eigen::VectorXd::Zero(robot.kNj);
   long non_foot = 0;
@@ -514,6 +525,17 @@ int main(int argc, char** argv) {
       if (realtime) arrival_ms.add(1e3 * s.last_arrival_age);
       (s.mpc_ticks == 1 ? mpc_cold : mpc_us).add(s.mpc_info.total_us);
       if (!s.mpc_info.published) ++reject[s.mpc_info.reason];
+      // Adaptive RTI (D-052) and rejection bursts (consecutive rejected solves; >= 3 exceed the stale-policy grace).
+      adaptive_extra += s.mpc_info.extra_iterations;
+      if (s.mpc_info.extra_iterations > 0) ++(std::strcmp(s.mpc_info.extra_trigger, "gate") == 0 ? adaptive_gate : adaptive_transition);
+      if (s.mpc_info.budget_refused) ++adaptive_refused;
+      if (!s.mpc_info.published) {
+        ++rej_run;
+        rej_longest = std::max(rej_longest, rej_run);
+      } else {
+        if (rej_run >= 3) ++rej_bursts;
+        rej_run = 0;
+      }
       if (s.mpc_info.published) worst_stance_res = std::max(worst_stance_res, s.mpc_info.gate.stance_res_lin);
       if (s.mpc_ticks > 1) gate_us.add(s.mpc_info.gate.gate_us);
       const auto& gg = s.mpc_info.gate;
@@ -584,6 +606,45 @@ int main(int argc, char** argv) {
       max_tilt = std::max(max_tilt, tilt);
       final_tilt = tilt;
     }
+    {
+      const Eigen::Index nj = robot.kNj;
+      double worst = 0.0;
+      for (Eigen::Index j = 0; j < nj; ++j) {
+        const double qj = g.q(7 + j), vj = g.v(6 + j);
+        const double over = std::max(qj - robot.limits().q_max(j), robot.limits().q_min(j) - qj);
+        if (over > 0.0) {
+          const double toward = qj > robot.limits().q_max(j) ? vj : -vj;
+          jl_vel = std::max(jl_vel, toward);
+        }
+        if (over > worst) worst = over;
+        if (over > jl_max) {
+          jl_max = over;
+          jl_joint = static_cast<int>(j);
+          jl_t = g.t;
+        }
+      }
+      // Plant limit reaction vs the motor on the violated joints (D-051): MuJoCo's range constraint is soft, not a rigid stop.
+      simulator.jointLimitTorques(lim_tau);
+      for (Eigen::Index j = 0; j < nj; ++j) {
+        lim_max = std::max(lim_max, std::abs(lim_tau(j)));
+        lim_impulse += std::abs(lim_tau(j)) * dt;
+        const double qj = g.q(7 + j);
+        const double in = qj > robot.limits().q_max(j) ? -1.0 : (qj < robot.limits().q_min(j) ? 1.0 : 0.0);  // inward direction
+        if (in != 0.0) motor_in_impulse += std::max(0.0, in * cmd.tau_ff(j)) * dt;
+      }
+      if (jl_joint >= 0 && std::abs(g.t - jl_t) < 1e-9) cmd_at_deepest = cmd.tau_ff(jl_joint);
+      if (worst > 0.0 && ep_start < 0.0) {
+        ep_start = g.t;
+        ++episodes;
+      }
+      if (worst <= 0.0 && ep_start >= 0.0) {
+        ep_longest = std::max(ep_longest, g.t - ep_start);
+        ep_start = -1.0;
+      }
+      if (worst > 0.0) ++jl_ticks;
+      if (worst > supervisor.settings().position_margin) ++jl_ticks_margin;
+      if (!out.ok) ++wbc_reasons[out.reason];
+    }
     if (g.other_contacts > 0) {
       ++non_foot;
       for (const auto& pair : simulator.otherContactPairs()) ++other_pairs[pair];
@@ -602,6 +663,10 @@ int main(int argc, char** argv) {
   for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);
   std::printf(" | cold start %.1f ms | per tick median %.2f ms, P99 %.2f, max %.2f (lockstep: not fed back to time)\n",
               mpc_cold.max() * 1e-3, mpc_us.pct(0.5) * 1e-3, mpc_us.pct(0.99) * 1e-3, mpc_us.max() * 1e-3);
+  std::printf("adaptive RTI (D-052, max %d extra, budget %.0f us): extra iterations %ld (ticks triggered by the gate %ld, by a contact transition %ld), "
+              "refused by the budget %ld | rejection bursts (>= 3 consecutive) %ld, longest %ld solves\n",
+              ccfg.getInt("mpc.adaptive_iterations", 0), ccfg.getDouble("mpc.adaptive_budget_us", 15000.0), adaptive_extra, adaptive_gate,
+              adaptive_transition, adaptive_refused, rej_bursts + (rej_run >= 3 ? 1 : 0), rej_longest);
   std::printf("gate (every plan, D-041): time median %.0f us, P99 %.0f, max %.0f | max initial-state error %.1e | max defects: hbar lin %.1e m/s, "
               "hbar ang %.1e m^2/s, base pos %.1e m, ori %.1e rad, joints %.1e rad | max plan stance rows (k >= 1) %.1e m/s\n",
               gate_us.pct(0.5), gate_us.pct(0.99), gate_us.max(), worst_gate[0], worst_gate[1], worst_gate[2], worst_gate[3], worst_gate[4],
@@ -641,6 +706,19 @@ int main(int argc, char** argv) {
   std::printf("wbc: failures %ld, fallback ticks %ld | latency median %.0f us, P99 %.0f, max %.0f | max |tau|/effort %.2f | max feed-forward torque rate %.0f N m/s\n",
               s.wbc_failures, s.fallback_ticks, wbc_us.pct(0.5), wbc_us.pct(0.99), wbc_us.max(), worst_tau, max_tau_rate);
   reg_stats.print();
+  std::printf("joint limits (ground truth, D-051): deepest violation %.3f rad (%s at %.3f s), ticks beyond the limit %ld, beyond limit + %.2f "
+              "rad %ld, largest velocity toward a violated limit %.2f rad/s | WBC failure reasons:",
+              jl_max, jl_joint >= 0 ? robot.jointNames()[static_cast<std::size_t>(jl_joint)].c_str() : "-", jl_t, jl_ticks,
+              supervisor.settings().position_margin, jl_ticks_margin, jl_vel);
+  for (const auto& [r, n] : wbc_reasons) std::printf(" [%s: %d]", r.c_str(), n);
+  std::printf("\n");
+  if (ep_start >= 0.0) ep_longest = std::max(ep_longest, simulator.groundTruth().t - ep_start);
+  std::printf("joint-limit episodes (D-051): %ld, longest %.3f s (beyond the URDF range) | plant range-limit torque max %.1f N m, impulse %.2f N m s | "
+              "motor feed-forward torque inward on violated joints, impulse %.2f N m s | plant share of the inward impulse %.0f %% | commanded "
+              "torque on the deepest joint at its deepest %.1f N m | WBC recovery rows %d (last tick)\n",
+              episodes, ep_longest, lim_max, lim_impulse, motor_in_impulse,
+              lim_impulse + motor_in_impulse > 0.0 ? 100.0 * lim_impulse / (lim_impulse + motor_in_impulse) : 0.0, cmd_at_deepest,
+              ctl.status().joint_recovery_rows);
   std::printf("tracking (after settle): max CoM error %.4f m, max pelvis orientation error %.3f rad | steps %d%s | non-foot contact ticks %ld",
               worst_com, worst_ori, s.steps, s.late_touchdown_timeout ? " (late touchdown timeout)" : "", non_foot);
   std::printf(" | pelvis tilt (ground truth, before any fall): max %.3f rad, final %.3f rad", max_tilt, final_tilt);

@@ -325,3 +325,35 @@ TEST(Wbc, AJointOutsideItsViableSetBrakesAndIsReported) {
                 mode == wbc::WbcMode::Weighted ? "weighted" : "hierarchical", out.a(6 + knee));
   }
 }
+
+// D-051: the joint-limit recovery task's rows. Beyond the limit: a PD back into the range (braking the outward velocity);
+// inside but approaching faster than a_brake can stop before the limit: the deceleration that stops at the limit; otherwise,
+// or on a disabled (stance-leg) joint, weight 0. Soft: the hard rows of the WBC decide what is feasible.
+TEST(JointLimitRecoveryTask, RowsFollowTheStoppingDistanceAndThePositionError) {
+  const int nj = 3;
+  const Eigen::VectorXd qmin = Eigen::VectorXd::Constant(nj, -1.0), qmax = Eigen::VectorXd::Constant(nj, 1.0);
+  wbc::JointLimitRecoveryTask task("joint_recovery", qmin, qmax, 400.0, 40.0, 50.0, 1000.0, 500.0);
+  wbc::WbcState s;
+  s.nv = 6 + nj;
+  s.nj = nj;
+  s.nz = s.nz_max = s.nv + nj;
+  s.q = Eigen::VectorXd::Zero(7 + nj);
+  s.q(6) = 1.0;
+  s.v = Eigen::VectorXd::Zero(s.nv);
+  s.q(7) = 1.02;    // joint 0: beyond the upper limit by 0.02, moving out at 0.5 rad/s
+  s.v(6) = 0.5;
+  s.q(8) = -0.95;   // joint 1: 0.05 inside the lower limit, moving out at 3 rad/s (stopping distance 0.09 > 0.05)
+  s.v(7) = -3.0;
+  s.q(9) = 0.5;     // joint 2: far inside
+  s.v(8) = 1.0;
+  task.update(s);
+  EXPECT_EQ(task.active_rows, 2);
+  EXPECT_NEAR(task.b(0), -400.0 * 0.02 - 40.0 * 0.5, 1e-9);
+  EXPECT_NEAR(task.b(1), 9.0 / (2.0 * 0.05), 1e-6);  // toward the inside of the lower limit: +v^2 / (2 d)
+  EXPECT_EQ(task.weight(2), 0.0);
+  EXPECT_EQ(task.A(0, 6), 1.0);
+  task.enabled(1) = 0.0;  // a stance-leg joint: left to balance
+  task.update(s);
+  EXPECT_EQ(task.active_rows, 1);
+  EXPECT_EQ(task.weight(1), 0.0);
+}

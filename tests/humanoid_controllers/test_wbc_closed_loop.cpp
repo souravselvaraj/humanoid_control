@@ -999,3 +999,71 @@ TEST(ObservationFaults, PersistentIntermittentCorruptionEscalates) {
   EXPECT_LT(r.escalated_at, 2.6);
   EXPECT_FALSE(r.fell);
 }
+
+// D-051: a 220 N upward force for 0.15 s on the standing robot's right ankle drives the ankle beyond its range (beyond the
+// 0.05 rad margin). The pre-D-051 supervisor damps in single support and the robot falls; with the certified, bounded
+// recovery the supervisor degrades, the controller re-establishes the contact and the robot stands (as without a
+// supervisor, D-043). Ground truth state.
+TEST(JointLimitRecovery, AFootLiftBeyondTheJointRangeIsRecoveredInsteadOfDamped) {
+  auto run = [](bool recovery) {
+    const std::string desc = HC_G1_DESCRIPTION_DIR;
+    static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+    sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+    const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+    Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                     sim_cfg.getDouble("standing.shoulder_roll"));
+    const Eigen::VectorXd qn = q0;
+    q0(2) += sim_cfg.getDouble("standing.clearance");
+    sim.reset(q0, Eigen::VectorXd::Zero(29));
+    common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+    cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+    controllers::MpcWbcController ctl(robot, cfg, qn);
+    ctl.own_fallback = false;
+    ctl.setGait(planning::GaitMode::Stand);
+    safety::SafetySettings ss;
+    ss.joint_limit_recovery = recovery;
+    safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max, ss);
+    controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, nullptr, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+    common::RobotState st;
+    st.source = common::RobotState::Source::GroundTruth;
+    st.valid = true;
+    auto g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    ctl.initialize(st);
+    common::MotorCommand cmd;
+    cmd.resize(23);
+    bool fell = false;
+    double deepest = 0.0;
+    for (long tick = 0; tick < 3000; ++tick) {  // 6 s
+      const double t = 0.002 * static_cast<double>(tick);
+      Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
+      if (t >= 3.0 && t < 3.15) w(2) = 220.0;
+      sim.setExternalWrench("right_ankle_roll_link", w);
+      g = sim.groundTruth();
+      st.q = g.q;
+      st.v = g.v;
+      st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
+      loop.tick(t, g.t, sim.observe(), &st, cmd);
+      sim.setCommand(cmd);
+      sim.advance(0.002);
+      for (int j = 0; j < 23; ++j)
+        deepest = std::max({deepest, g.q(7 + j) - robot.limits().q_max(j), robot.limits().q_min(j) - g.q(7 + j)});
+      if (sim.groundTruth().q(2) < 0.5) {
+        fell = true;
+        break;
+      }
+    }
+    std::printf("  [foot lift 220 N, recovery %d] fell %d, deepest joint overshoot %.3f rad, supervisor %s (latched 0x%x), recoveries %ld "
+                "(longest %.3f s)\n",
+                recovery, fell, deepest, safety::toString(sup.status().mode), sup.status().latched, sup.status().joint_recoveries,
+                sup.status().longest_joint_recovery);
+    return std::make_pair(fell, sup.status());
+  };
+  const auto with = run(true), without = run(false);
+  EXPECT_FALSE(with.first);
+  EXPECT_LE(static_cast<int>(with.second.mode), static_cast<int>(safety::Mode::Degraded));
+  EXPECT_GE(with.second.joint_recoveries, 1);
+  EXPECT_LE(with.second.longest_joint_recovery, 0.5);
+  EXPECT_TRUE(without.first || without.second.mode == safety::Mode::Damping);
+}

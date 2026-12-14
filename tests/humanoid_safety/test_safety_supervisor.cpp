@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <memory>
 #include <limits>
 
 using namespace hc;
@@ -393,5 +394,70 @@ TEST(SafetySupervisor, ObservationLinkBridgesWithinItsBoundsAndEscalatesBeyond) 
     EXPECT_EQ(r.sup.status().mode, Mode::Fallback);
     EXPECT_TRUE(r.sup.status().latched & safety::kSensorLost);
     EXPECT_LE(r.sup.status().max_bridged_gap, 0.0041);
+  }
+}
+
+// D-051: a joint beyond its limit by more than position_margin is a recoverable violation (Degraded, kJointRecovery) only
+// while every command is certified, the joint stops moving deeper after the brake window, and within the deadline;
+// otherwise the pre-D-051 hold-type fault (here single support: Damping). Without recovery: Damping at once.
+TEST(SafetySupervisor, JointLimitRecoveryIsCertifiedProgressingAndBounded) {
+  auto rig = [](bool recovery) {
+    auto r = std::make_unique<Rig>();
+    r->settings.joint_limit_recovery = recovery;
+    r->sup = safety::SafetySupervisor(r->effort, r->qmin, r->qmax, r->vmax, r->settings);
+    r->health.double_support = false;
+    return r;
+  };
+  {  // recoverable: pushed out (outward velocity inside the brake window), then retreating, back inside before the deadline
+    auto r = rig(true);
+    r->obs.joints.q(0) = 1.08;
+    r->obs.joints.dq(0) = 0.5;
+    for (int k = 0; k < 20; ++k) r->tick();  // 40 ms < brake window
+    EXPECT_EQ(r->sup.status().mode, Mode::Degraded);
+    EXPECT_TRUE(r->sup.status().faults & safety::kJointRecovery);
+    EXPECT_DOUBLE_EQ(r->cmd.tau_ff(1), 5.0);  // the controller's command passes
+    r->obs.joints.dq(0) = -0.5;
+    for (int k = 0; k < 50; ++k) r->tick();  // 100 ms retreating
+    EXPECT_EQ(r->sup.status().mode, Mode::Degraded);
+    r->obs.joints.q(0) = 0.9;
+    r->obs.joints.dq(0) = 0.0;
+    r->tick();
+    EXPECT_EQ(r->sup.status().mode, Mode::Nominal);
+    EXPECT_EQ(r->sup.status().latched, 0u);
+    EXPECT_EQ(r->sup.status().joint_recoveries, 1);
+  }
+  {  // still moving outward after the brake window: no progress
+    auto r = rig(true);
+    r->obs.joints.q(0) = 1.08;
+    r->obs.joints.dq(0) = 0.5;
+    for (int k = 0; k < 60; ++k) r->tick();
+    r->expectDamping();
+    EXPECT_TRUE(r->sup.status().latched & safety::kJointPosition);
+  }
+  {  // an uncertified command during the episode
+    auto r = rig(true);
+    r->obs.joints.q(0) = 1.08;
+    r->tick();
+    r->health.ok = false;
+    r->tick();
+    r->expectDamping();
+  }
+  {  // the deadline (0.5 s) with the joint resting beyond the margin
+    auto r = rig(true);
+    r->obs.joints.q(0) = 1.08;
+    r->obs.joints.dq(0) = 0.0;
+    int ticks = 0;
+    while (r->sup.status().mode != Mode::Damping && ticks < 400) {
+      r->tick();
+      ++ticks;
+    }
+    EXPECT_GE(ticks, 250);
+    EXPECT_LE(ticks, 252);
+  }
+  {  // without recovery (the pre-D-051 behaviour): Damping at once
+    auto r = rig(false);
+    r->obs.joints.q(0) = 1.08;
+    r->tick();
+    r->expectDamping();
   }
 }

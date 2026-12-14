@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 
 namespace hc::safety {
 
@@ -52,6 +53,8 @@ enum Fault : std::uint32_t {
                                  // extrapolation (Degraded, not latched)
   kSensorLost = 1u << 14,        // (D-050) the observation link is lost: no fresh valid packet for max_observation_gap, or
                                  // more than max_bad_packets bad ones in the last packet_window ticks -> Fallback/Damping
+  kJointRecovery = 1u << 15,     // (D-051) a joint beyond position_margin is in a certified, progressing, bounded recovery
+                                 // (Degraded, not latched); kJointPosition once a condition fails
 };
 
 // Classification of the packet received in a tick (D-050).
@@ -103,6 +106,26 @@ struct SafetySettings {
   double max_observation_gap = 0.01;     // [s]
   int packet_window = 250;               // ticks (0.5 s at 500 Hz)
   int max_bad_packets = 50;              // 20 % of the window: repeated or intermittent corruption = an unreliable link
+  // Joint-limit recovery (D-051; owner decision 2026-12-13). true: a joint beyond its limit by more than position_margin
+  // (e.g. driven by an external force) does not escalate at once. It is a recoverable violation (Degraded,
+  // kJointRecovery) while ALL hold: every command of the episode is certified by the controller (health.ok: the WBC's
+  // solution passed its own residual checks, including the braking bound on that joint); after joint_recovery_brake_time
+  // the deepest joint no longer moves deeper; the episode is at most joint_recovery_time old. Otherwise kJointPosition
+  // (hold-type: Fallback from double support, otherwise Damping), as before. Joint velocity beyond its limit, tilt and the
+  // other faults are unchanged. The violation depth itself is not a criterion: beyond the URDF range the plant's joint
+  // presses on a stop (MuJoCo: a soft constraint) whose position on the G1 is unknown. false (default): the pre-D-051
+  // behaviour. Simulation candidates, not hardware values.
+  bool joint_limit_recovery = false;
+  double joint_recovery_time = 0.5;        // [s]
+  double joint_recovery_brake_time = 0.1;  // [s]
+  // Load-bearing support for the joint hold (D-052): a hold-type fault gives Fallback only if both feet are in the contact
+  // set AND the smaller one carries at least this share of the commanded vertical load; otherwise Damping. 0 = the
+  // nominal contact set alone (pre-D-052). With no force sensors the share is inferred from the WBC's certified contact
+  // forces; a simulation candidate.
+  double min_support_fraction = 0.0;
+  // Capturable joint hold (D-052): Fallback also needs the DCM at least this far inside the two-foot support polygon
+  // [m]; +inf disables the check (pre-D-052). A joint hold freezes the posture: outside, it cannot stand.
+  double min_hold_dcm_inside = std::numeric_limits<double>::infinity();
 };
 
 // What the supervisor needs to know from the controller this tick.
@@ -110,7 +133,12 @@ struct ControllerHealth {
   bool ok = true;                        // the controller produced a valid command this tick
   bool policy_stale = false;             // the controller ran on a stale policy this tick (outside a recovery)
   bool recovering = false;               // the controller is recovering from missing policies (Degraded; bounded)
-  bool double_support = true;            // both feet in the controller's contact set
+  bool double_support = true;            // both feet in the controller's contact set AND, where the caller can tell, both
+                                         // load-bearing (D-052: see support_fraction)
+  double support_fraction = 0.5;         // smaller foot's share of the commanded vertical load (no force sensors: the
+                                         // WBC's last certified contact forces; 0.5 = equal; the caller's best inference)
+  double hold_dcm_margin = -1e9;         // signed distance of the DCM from the two-foot support polygon [m] (negative
+                                         // inside); -1e9: unknown (the caller cannot tell; treated as inside)
   int viability_conflicts = 0;           // joints the WBC found outside their viable set this tick (Degraded while > 0)
 };
 
@@ -122,6 +150,9 @@ struct SafetyStatus {
   int controller_failures = 0, stale_policy = 0, viability_conflict = 0, recovery = 0;  // consecutive
   double tilt = 0.0;
   double transition_time = -1.0;         // time of the last mode escalation [s]
+  // Joint-limit recovery (D-051).
+  long joint_recoveries = 0, joint_recovery_ticks = 0;
+  double longest_joint_recovery = 0.0;   // [s]
   // Observation link (D-050).
   long packets_corrupt = 0, packets_repeated = 0, packets_out_of_order = 0, packets_late = 0, packets_future = 0;
   long bridged_ticks = 0;
@@ -161,6 +192,8 @@ class SafetySupervisor {
   bool have_last_ = false;
   std::int64_t last_obs_t_ns_ = 0;  // previous tick's observation time stamp (out-of-order detection)
   bool have_obs_ = false;
+  double jr_since_ = -1.0;               // joint-limit recovery episode start [s] (< 0: none; D-051)
+  bool jr_certified_ = true;             // every command of the episode certified
   // Link state (D-050).
   ObservationVerdict verdict_;
   bool verdict_this_tick_ = false;

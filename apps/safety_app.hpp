@@ -27,6 +27,11 @@ inline safety::SafetySettings safetySettings(const common::Config& c) {
   s.max_observation_gap = c.getDouble("safety.max_observation_gap", s.max_observation_gap);
   s.packet_window = c.getInt("safety.packet_window", s.packet_window);
   s.max_bad_packets = c.getInt("safety.max_bad_packets", s.max_bad_packets);
+  s.joint_limit_recovery = c.getBool("safety.joint_limit_recovery", s.joint_limit_recovery);
+  s.joint_recovery_time = c.getDouble("safety.joint_recovery_time", s.joint_recovery_time);
+  s.joint_recovery_brake_time = c.getDouble("safety.joint_recovery_brake_time", s.joint_recovery_brake_time);
+  s.min_support_fraction = c.getDouble("safety.min_support_fraction", s.min_support_fraction);
+  s.min_hold_dcm_inside = c.getDouble("safety.min_hold_dcm_inside", s.min_hold_dcm_inside);
   return s;
 }
 
@@ -40,6 +45,9 @@ inline void printSafety(const safety::SafetySupervisor& sup) {
                 "future %ld | bridged ticks %ld, longest bridged gap %.1f ms\n",
                 sup.settings().bridge_observation_faults ? "on" : "off", 1e3 * sup.settings().max_observation_gap, s.packets_corrupt,
                 s.packets_repeated, s.packets_out_of_order, s.packets_late, s.packets_future, s.bridged_ticks, 1e3 * s.max_bridged_gap);
+  if (sup.settings().joint_limit_recovery || s.joint_recoveries > 0)
+    std::printf("joint-limit recovery (D-051, %s): episodes %ld, ticks %ld, longest %.3f s\n", sup.settings().joint_limit_recovery ? "on" : "off",
+                s.joint_recoveries, s.joint_recovery_ticks, s.longest_joint_recovery);
 }
 
 }  // namespace hc

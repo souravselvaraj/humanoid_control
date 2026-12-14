@@ -270,8 +270,10 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     } else if (!conflict) {
       // Outside the viable set: no acceleration within the velocity/capability bounds stops the joint before
       // the limit within the horizon. The velocity and capability bounds stay hard; the joint may not
-      // accelerate toward the violated limit (every such acceleration increases the overshoot), any braking
-      // acceleration is allowed. Reported (WbcOutput::viability_conflicts -> safety supervisor).
+      // accelerate toward the violated limit (every such acceleration increases the overshoot); any braking
+      // acceleration is allowed. How hard to brake and how to return is the joint-limit recovery TASK (soft, D-051):
+      // a hard brake-to-rest row could make the whole problem infeasible. Reported (WbcOutput::viability_conflicts
+      // -> safety supervisor).
       conflict = true;
       if (phi < lo) hi = std::max(lo, std::min(hi, 0.0));       // upper limit: a <= 0
       else if (plo > hi) lo = std::min(hi, std::max(lo, 0.0));  // lower limit: a >= 0
