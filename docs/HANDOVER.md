@@ -75,9 +75,15 @@ build/release/apps/g1_sim --controller wbc --demo squat --wbc-config humanoid_ex
 uv run --locked --group viz python tools/replay.py /tmp/walk.bin --video /tmp/walk.mp4
 scripts/mpc_walk_matrix.sh; scripts/wbc_demo_matrix.sh; scripts/mpc_push_comparison.sh; scripts/robustness_sweep.sh
 ```
-**Videos** (local, not committed: `bench_results/` is gitignored), in `bench_results/videos/`:
-- `g1_mpc_*.mp4`: MPC + WBC stand, step, walk forward / backward / lateral, turn, arc, stop, walk on the KF in realtime, backward 10 N·s push. Rendered with the final configuration.
-- `g1_wbc_{weighted,hier}_*.mp4`: the WBC demos. They predate the supervisor and the allocation refactor; both left the WBC demo numbers identical.
+**Videos** (local only, never committed; the owner asked for no GitHub release yet, 2026-12-13). Two copies:
+- working copy: `/home/sourav/humanoid_control/bench_results/videos/` (gitignored, so `git clean -x` would delete it);
+- preserved copy: `/home/sourav/humanoid_control_media/videos_2026-12-13/`, with `SHA256SUMS` (33 files; checked identical to the working copy).
+
+The 16 demonstration videos sent to the owner, under either directory:
+- MPC + WBC (final configuration): `g1_mpc_stand.mp4`, `g1_mpc_step_in_place.mp4`, `g1_mpc_walk_forward_0.1.mp4`, `g1_mpc_walk_backward.mp4`, `g1_mpc_walk_lateral.mp4`, `g1_mpc_turn.mp4`, `g1_mpc_walk_arc.mp4`, `g1_mpc_walk_stop.mp4`, `g1_mpc_walk_forward_kf_realtime.mp4`, `g1_mpc_push_backward_10Ns.mp4`. Each has a `.txt` with its command and end-of-run summary.
+- WBC demos: `g1_wbc_weighted_{squat,single_leg,shift_y,push_lateral_20Ns}.mp4` and `g1_wbc_hier_{squat,single_leg}.mp4`.
+
+The other `g1_wbc_{weighted,hier}_*.mp4` files and `old/` are earlier renders of the same demos. The WBC demos predate the supervisor and the allocation refactor; both left the WBC demo numbers identical.
 
 ## 2. Milestones
 | milestone | state | notes |
