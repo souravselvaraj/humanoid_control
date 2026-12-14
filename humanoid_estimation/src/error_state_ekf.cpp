@@ -177,6 +177,8 @@ void ErrorStateEkf::reset(const Eigen::Vector3d& p_b, const Eigen::Vector3d& v_b
   bg_.setZero();
   ba_.setZero();
   w_ = R_bi_ * obs.imu.gyro;
+  w_m_last_ = w_;
+  f_m_last_ = R_bi_ * obs.imu.accel;
   p_ = p_b;
   v_ = v_b;
   kinematics(obs);
@@ -388,13 +390,50 @@ void ErrorStateEkf::update(const common::RobotObservation& obs, const std::array
     return reject("non-finite update");
   }
   P_ = 0.5 * (P_ + P_.transpose());
+  w_m_last_ = w_m;
+  f_m_last_ = f_m;
   last_t_ns_ = obs.t_ns;
   ++status_.accepted;
   publish(obs);
 }
 
+bool ErrorStateEkf::extrapolate(int64_t t_ns, common::RobotState& out) {
+  out = st_;  // equal sizes: no allocation
+  out.t_ns = t_ns;
+  out.measurement_t_ns = last_t_ns_;
+  out.extrapolated = true;
+  const double dt = 1e-9 * static_cast<double>(t_ns - last_t_ns_);
+  if (!status_.initialized || !st_.valid || gap_ || !(dt >= 0.0) || dt > s_.max_extrapolation + 1e-12) {
+    out.valid = false;
+    ++status_.extrapolation_refusals;
+    return false;
+  }
+  const Nominal x0 = nominal();
+  const Nominal x1 = propagate(x0, w_m_last_, f_m_last_, r_imu_, dt);
+  const Matrix F = transition(x0, w_m_last_, f_m_last_, r_imu_, dt);
+  Matrix Pp = F * P_ * F.transpose();
+  Pp.diagonal().segment<3>(kTh).array() += s_.gyro_noise * s_.gyro_noise * dt;
+  Pp.diagonal().segment<3>(kV).array() += s_.accel_noise * s_.accel_noise * dt;
+  const double vstd = std::sqrt(Pp.diagonal().segment<3>(kV).maxCoeff());
+  const Eigen::Index nj = model::RobotModel::kNj;
+  out.q.head<3>() = x1.p;
+  const Eigen::Quaterniond qb(x1.R);
+  out.q.segment<4>(3) << qb.x(), qb.y(), qb.z(), qb.w();
+  out.q.tail(nj) += dt * st_.v.tail(nj);  // joints advanced by their last velocities (<= max_extrapolation)
+  out.v.head<3>() = x1.R.transpose() * x1.v;
+  out.v.segment<3>(3) = w_m_last_ - bg_;
+  out.valid = out.q.allFinite() && out.v.allFinite() && vstd <= s_.max_velocity_std;
+  status_.last_extrapolation = dt;
+  status_.extrapolated_velocity_std = vstd;
+  if (out.valid) ++status_.extrapolations;
+  else ++status_.extrapolation_refusals;
+  return out.valid;
+}
+
 void ErrorStateEkf::publish(const common::RobotObservation& obs) {
   st_.t_ns = obs.t_ns;
+  st_.measurement_t_ns = obs.t_ns;
+  st_.extrapolated = false;
   st_.q.head<3>() = p_;
   const Eigen::Quaterniond qb(R_);
   st_.q.segment<4>(3) << qb.x(), qb.y(), qb.z(), qb.w();  // Pinocchio (x, y, z, w)

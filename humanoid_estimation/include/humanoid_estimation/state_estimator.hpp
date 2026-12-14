@@ -25,6 +25,11 @@ struct EstimatorStatus {
   std::array<long, 2> gated{{0, 0}}; // per foot: measurement blocks rejected by the innovation gate
   std::array<double, 2> nis{{0.0, 0.0}};  // last normalized innovation squared per foot (0: not measured)
   double max_nis = 0.0;              // largest NIS of a measured foot since reset (diagnostics)
+  // Extrapolation across missing or invalid observations (D-050).
+  long extrapolations = 0;           // extrapolate() calls that produced a valid state
+  long extrapolation_refusals = 0;   // ... refused (beyond max_extrapolation, not initialized, invalid)
+  double last_extrapolation = 0.0;   // [s] interval of the last extrapolation
+  double extrapolated_velocity_std = 0.0;  // [m/s] largest base-velocity standard deviation of the last extrapolation
 };
 
 class StateEstimator {
@@ -38,6 +43,13 @@ class StateEstimator {
   // Pinocchio conventions: q = (p, quaternion (x, y, z, w), q_j), v = (LOCAL linear, LOCAL angular, dq_j).
   virtual const common::RobotState& state() const = 0;
   virtual const EstimatorStatus& status() const = 0;
+  // Bounded extrapolation (D-050): the state at t_ns predicted from the last ACCEPTED observation, its IMU sample held
+  // (zero-order hold) and the joints advanced by their last velocities, with the covariance propagated over the
+  // interval. The filter itself is not changed (a later valid observation updates it from its last accepted one).
+  // out: t_ns = t_ns, measurement_t_ns = the last accepted observation's, extrapolated = true; valid only if the
+  // interval is in [0, max_extrapolation] and the propagated base-velocity standard deviation is within the estimator's
+  // bound. Returns out.valid. Allocation-free when out has the model's sizes.
+  virtual bool extrapolate(int64_t t_ns, common::RobotState& out) = 0;
 };
 
 }  // namespace hc::estimation

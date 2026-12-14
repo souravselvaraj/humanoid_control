@@ -34,12 +34,72 @@ std::uint32_t SafetySupervisor::checkObservation(double now, const common::Robot
   return f;
 }
 
+const char* toString(PacketClass c) {
+  switch (c) {
+    case PacketClass::Fresh: return "fresh";
+    case PacketClass::Late: return "late";
+    case PacketClass::Corrupt: return "corrupt";
+    case PacketClass::Repeated: return "repeated";
+    case PacketClass::OutOfOrder: return "out of order";
+    case PacketClass::Future: return "future";
+  }
+  return "?";
+}
+
+const ObservationVerdict& SafetySupervisor::assessObservation(double now, const common::RobotObservation& obs) {
+  ObservationVerdict& v = verdict_;
+  const bool content_ok = (checkObservation(now, obs) & kSensorInvalid) == 0;
+  const double age = now - 1e-9 * static_cast<double>(obs.t_ns);
+  if (!content_ok) v.packet = PacketClass::Corrupt;
+  else if (age < -1e-6) v.packet = PacketClass::Future;  // clock error: never used
+  else if (have_accepted_ && obs.t_ns == accepted_t_ns_) v.packet = PacketClass::Repeated;
+  else if (have_accepted_ && obs.t_ns < accepted_t_ns_) v.packet = PacketClass::OutOfOrder;
+  else v.packet = age <= s_.max_observation_age ? PacketClass::Fresh : PacketClass::Late;
+  v.use_for_estimator = v.packet == PacketClass::Fresh || v.packet == PacketClass::Late;
+  v.fresh = v.packet == PacketClass::Fresh;
+  if (v.use_for_estimator) {
+    accepted_t_ns_ = obs.t_ns;
+    have_accepted_ = true;
+    last_valid_q_ = obs.joints.q;  // sized at the first packet; equal sizes afterwards (no allocation)
+  }
+  switch (v.packet) {
+    case PacketClass::Corrupt: ++st_.packets_corrupt; break;
+    case PacketClass::Repeated: ++st_.packets_repeated; break;
+    case PacketClass::OutOfOrder: ++st_.packets_out_of_order; break;
+    case PacketClass::Late: ++st_.packets_late; break;
+    case PacketClass::Future: ++st_.packets_future; break;
+    case PacketClass::Fresh: break;
+  }
+  // Sliding window of bad (non-fresh) ticks.
+  const int W = std::clamp(s_.packet_window, 1, static_cast<int>(bad_ring_.size()));
+  const bool bad = !v.fresh;
+  if (bad_ring_[static_cast<std::size_t>(bad_head_)]) --bad_count_;
+  bad_ring_[static_cast<std::size_t>(bad_head_)] = bad;
+  if (bad) ++bad_count_;
+  bad_head_ = (bad_head_ + 1) % W;
+  v.bad_in_window = bad_count_;
+  v.gap = have_accepted_ ? now - 1e-9 * static_cast<double>(accepted_t_ns_) : 1e9;
+  if (v.fresh) {
+    v.bridge = v.lost = false;
+  } else {
+    v.lost = !s_.bridge_observation_faults || !(v.gap <= s_.max_observation_gap + 1e-9) || v.bad_in_window > s_.max_bad_packets;
+    v.bridge = !v.lost;
+  }
+  // A fresh packet also needs the window within bounds (intermittent corruption: the link is unreliable).
+  if (v.fresh && s_.bridge_observation_faults && v.bad_in_window > s_.max_bad_packets) v.lost = true;
+  verdict_this_tick_ = true;
+  return v;
+}
+
 std::uint32_t SafetySupervisor::checkState(double now, const common::RobotState& state) const {
   const Eigen::Index nj = effort_.size();
   if (!state.valid || state.q.size() != 7 + nj || state.v.size() != 6 + nj || !finite(state.q) || !finite(state.v)) return kStateInvalid;
   if (!(std::abs(state.q.segment<4>(3).norm() - 1.0) <= s_.state_quat_tol)) return kStateInvalid;
   const double age = now - 1e-9 * static_cast<double>(state.t_ns);
   if (!(age <= s_.max_state_age) || age < -1e-6) return kStateInvalid;
+  // The newest measurement in it (D-050: an extrapolated state refers to now but carries older data).
+  const double mage = now - 1e-9 * static_cast<double>(common::measurementTime(state));
+  if (!(mage <= std::max(s_.max_state_age, s_.bridge_observation_faults ? s_.max_observation_gap : 0.0) + 1e-9)) return kStateInvalid;
   return 0;
 }
 
@@ -55,6 +115,12 @@ void SafetySupervisor::reset() {
   have_last_ = false;
   have_obs_ = false;
   last_obs_t_ns_ = 0;
+  verdict_ = ObservationVerdict{};
+  verdict_this_tick_ = false;
+  accepted_t_ns_ = 0;
+  have_accepted_ = false;
+  bad_ring_.fill(false);
+  bad_head_ = bad_count_ = 0;
 }
 
 void SafetySupervisor::escalate(double now, Mode m, std::uint32_t cause, const common::RobotObservation& obs) {
@@ -62,7 +128,10 @@ void SafetySupervisor::escalate(double now, Mode m, std::uint32_t cause, const c
     st_.latched |= cause;
     return;
   }
-  if (m == Mode::Fallback) q_hold_ = obs.joints.q;  // hold the posture at the transition
+  if (m == Mode::Fallback) {  // hold the posture at the transition (the newest valid joints if this packet is not valid)
+    const bool valid = obs.joints.q.size() == q_hold_.size() && obs.joints.q.allFinite();
+    q_hold_ = valid ? obs.joints.q : (last_valid_q_.size() == q_hold_.size() ? last_valid_q_ : q_hold_);
+  }
   st_.mode = m;
   st_.latched |= cause;
   st_.transition_time = now;
@@ -71,10 +140,30 @@ void SafetySupervisor::escalate(double now, Mode m, std::uint32_t cause, const c
 void SafetySupervisor::apply(double now, const common::RobotObservation& obs, const common::RobotState& state,
                              const ControllerHealth& health, common::MotorCommand& cmd) {
   // ---- checkpoints 1 and 2 (repeated: the verdict is the supervisor's) --------------------------------------
-  std::uint32_t f = checkObservation(now, obs);
-  const bool sensors_ok = (f & kSensorInvalid) == 0;
-  f |= checkState(now, state);
-  const bool state_ok = (f & kStateInvalid) == 0;
+  const bool bridging = s_.bridge_observation_faults && verdict_this_tick_;
+  verdict_this_tick_ = false;
+  std::uint32_t f = 0;
+  bool sensors_ok = false;
+  if (bridging) {
+    // D-050: this tick's verdict. A non-fresh packet is Degraded while bridged and a hold-type fault once the link is lost.
+    sensors_ok = verdict_.use_for_estimator;
+    if (!verdict_.fresh) f |= verdict_.lost ? kSensorLost : kSensorBridged;
+    if (verdict_.fresh && verdict_.lost) f |= kSensorLost;  // intermittent corruption beyond the window bound
+    if (verdict_.bridge) {
+      ++st_.bridged_ticks;
+      st_.max_bridged_gap = std::max(st_.max_bridged_gap, verdict_.gap);
+    }
+  } else {
+    f = checkObservation(now, obs);
+    sensors_ok = (f & kSensorInvalid) == 0;
+  }
+  const std::uint32_t state_fault = checkState(now, state);
+  // A lost link (D-050) leaves no current state by construction: its response (kSensorLost: Fallback from double
+  // support, otherwise Damping) decides, not the state's emergency. With a live link an invalid state stays an emergency.
+  // In Fallback (D-050, bridging on) the joint hold does not use the state: an invalid state there (e.g. the estimator
+  // invalid after an outage) does not escalate to Damping; the tilt check (needs a valid state) stays.
+  f |= ((bridging && verdict_.lost) || (s_.bridge_observation_faults && st_.mode == Mode::Fallback)) ? 0u : state_fault;
+  const bool state_ok = state_fault == 0;
   last_obs_t_ns_ = sensors_ok ? obs.t_ns : last_obs_t_ns_;
   have_obs_ = have_obs_ || sensors_ok;
   st_.tilt = 0.0;
@@ -117,11 +206,17 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
   const std::uint32_t emergency = f & (kSensorInvalid | kSensorStale | kStateInvalid | kBaseTilt);
   // Hold-type faults: joint hold from double support; from single support a joint hold is not assumed safe.
   const std::uint32_t hold = f & (kJointPosition | kJointVelocity | kControllerFailure | kPolicyStale | kCommandInvalid | kViabilityConflict |
-                                  kRecoveryTimeout);
+                                  kRecoveryTimeout | kSensorLost);
   if (emergency) escalate(now, Mode::Damping, emergency, obs);
-  if (hold) escalate(now, health.double_support && sensors_ok ? Mode::Fallback : Mode::Damping, hold, obs);
+  // A joint hold needs a hold posture: this packet's joints, or with bridging (D-050) the newest valid ones.
+  const bool hold_posture = sensors_ok || (bridging && last_valid_q_.size() == q_hold_.size());
+  // In Fallback (D-050, bridging on) a further hold-type fault does not escalate to Damping: the joint hold is already the
+  // response, and the controller's contact set (it may resume after an outage with its planner advanced) no longer
+  // describes the held robot. Emergencies (tilt) still escalate.
+  if (hold && s_.bridge_observation_faults && st_.mode == Mode::Fallback) st_.latched |= hold;
+  else if (hold) escalate(now, health.double_support && hold_posture ? Mode::Fallback : Mode::Damping, hold, obs);
   if (st_.mode == Mode::Nominal || st_.mode == Mode::Degraded)
-    st_.mode = (near_limit || health.policy_stale || health.recovering || !health.ok || health.viability_conflicts > 0) ? Mode::Degraded
+    st_.mode = (near_limit || health.policy_stale || health.recovering || !health.ok || health.viability_conflicts > 0 || (f & kSensorBridged)) ? Mode::Degraded
                                                                                                                          : Mode::Nominal;
 
   // ---- command -------------------------------------------------------------------------------------------

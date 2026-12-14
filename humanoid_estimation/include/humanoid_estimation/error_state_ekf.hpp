@@ -60,6 +60,7 @@ struct EkfSettings {
   double gate_chi2 = 27.88;          // chi^2(9) at 0.999 (24.32 = chi^2(7) when sole_flat_noise <= 0)
   double min_confidence = 0.1;
   double max_velocity_std = 0.5;     // [m/s]
+  double max_extrapolation = 0.01;   // [s] longest extrapolation across missing observations (D-050; simulation candidate)
 };
 
 class ErrorStateEkf final : public StateEstimator {
@@ -77,6 +78,7 @@ class ErrorStateEkf final : public StateEstimator {
   void update(const common::RobotObservation& obs, const std::array<double, 2>& confidence) override;
   const common::RobotState& state() const override { return st_; }
   const EstimatorStatus& status() const override { return status_; }
+  bool extrapolate(int64_t t_ns, common::RobotState& out) override;
 
   const Eigen::Matrix3d& rotation() const { return R_; }
   const Eigen::Vector3d& velocity() const { return v_; }          // world
@@ -135,6 +137,7 @@ class ErrorStateEkf final : public StateEstimator {
   Eigen::Vector3d v_ = Eigen::Vector3d::Zero(), p_ = Eigen::Vector3d::Zero(), bg_ = Eigen::Vector3d::Zero(),
                   ba_ = Eigen::Vector3d::Zero(), w_ = Eigen::Vector3d::Zero();
   std::array<Eigen::Vector3d, 2> d_{}, fk_{}, vrel_{};
+  Eigen::Vector3d w_m_last_ = Eigen::Vector3d::Zero(), f_m_last_ = Eigen::Vector3d::Zero();  // last accepted IMU sample (base axes)
   std::array<Eigen::Matrix3d, 2> Rfk_{{Eigen::Matrix3d::Identity(), Eigen::Matrix3d::Identity()}};
   Matrix P_ = Matrix::Identity();
   std::array<bool, 2> contact_prev_{{true, true}};

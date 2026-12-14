@@ -220,8 +220,10 @@ TEST(RealTimePath, CompleteOperationalTickDoesNotAllocateIncludingTransitionsAnd
   ctl.own_fallback = false;
   ctl.setScheduler(controllers::MpcScheduler::Realtime);
   ctl.setGait(planning::GaitMode::Walk, 0.1);
-  estimation::KinematicKf kf(robot);
-  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  estimation::ErrorStateEkf kf(robot);  // the bias-aware EKF (D-048) with observation-fault bridging (D-050)
+  safety::SafetySettings ss;
+  ss.bridge_observation_faults = true;
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max, ss);
   controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, &kf, &sup, robot.model().nq, robot.model().nv, robot.kNj);
   auto g = sim.groundTruth();
   kf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
@@ -239,7 +241,8 @@ TEST(RealTimePath, CompleteOperationalTickDoesNotAllocateIncludingTransitionsAnd
     if (tick == 2200) ctl.wbc().injectSolverFailures(3);  // numerical failures (classified; torque reused)
     if (tick == 1600) ctl.injectEarlyTouchdown(0);         // a premature touchdown: contact loss and re-contact
     obs = sim.observe();
-    if (tick >= n - 40) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();  // safety transition
+    if (tick == 1900 || tick == 2500 || (tick >= 2700 && tick < 2703)) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();  // bridged
+    if (tick >= n - 40) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();  // link lost: safety transition
     const bool measure = t > 1.2;  // after the MPC start (its cold start runs on the worker)
     const double now = sim.groundTruth().t;  // (the simulator's ground truth allocates: outside the measurement)
     if (measure) test::startCountingAllocations();
@@ -270,6 +273,8 @@ TEST(RealTimePath, CompleteOperationalTickDoesNotAllocateIncludingTransitionsAnd
   ASSERT_GE(transitions, 4);
   ASSERT_GE(failures, 1);
   ASSERT_GE(ctl.status().contact_losses, 1);
-  ASSERT_EQ(sup.status().mode, safety::Mode::Damping);
+  ASSERT_GE(sup.status().bridged_ticks, 5);  // isolated and consecutive invalid packets bridged on the extrapolation
+  ASSERT_TRUE(sup.status().mode == safety::Mode::Damping || sup.status().mode == safety::Mode::Fallback);
+  ASSERT_TRUE(sup.status().latched & safety::kSensorLost);
   EXPECT_EQ(allocs, 0);
 }

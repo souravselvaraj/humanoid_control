@@ -1,6 +1,7 @@
 // One tick of the operational control path (review findings 3 and 8, D-040), the single implementation used by
 // the simulation apps and the tests:
-//   1. checkpoint 1: the observation is validated (SafetySupervisor::checkObservation) BEFORE the estimator;
+//   1. checkpoint 1: the observation is validated (SafetySupervisor::checkObservation; with bridging, D-050,
+//      SafetySupervisor::assessObservation, which also classifies the packet and the link) BEFORE the estimator;
 //   2. the estimator (contact-aided KF; its own input checks too), or a ground-truth state (simulation only);
 //   3. checkpoint 2: the state is validated (SafetySupervisor::checkState) BEFORE Pinocchio, the planner, the
 //      MPC or the WBC run on it. A tick failing 1 or 2 runs no controller;
@@ -44,12 +45,28 @@ class ControlLoop {
   // output (a "skipped" output when no controller ran).
   const wbc::WbcOutput& tick(double t, double now, const common::RobotObservation& obs, const common::RobotState* gt,
                              common::MotorCommand& cmd, bool inject_failure = false) {
-    obs_ok_ = sup_ == nullptr || sup_->checkObservation(now, obs) == 0;
-    if (kf_ != nullptr) {
-      if (obs_ok_) kf_->update(obs, ctl_.contactConfidence());
-      st_ = kf_->state();  // equal sizes: no allocation; keeps the estimate's own time stamp
-    } else if (gt != nullptr) {
-      st_ = *gt;
+    if (sup_ != nullptr && sup_->settings().bridge_observation_faults) {
+      // D-050: the packet is classified against the last accepted one. Valid content newer than it (fresh or late)
+      // updates the estimator; a fresh packet gives the estimate itself; otherwise, while the link is bridged, the
+      // controller runs on the estimator's bounded extrapolation to now (Degraded); a lost link runs no controller.
+      const safety::ObservationVerdict& v = sup_->assessObservation(now, obs);
+      if (kf_ != nullptr) {
+        if (v.use_for_estimator) kf_->update(obs, ctl_.contactConfidence());
+        if (v.fresh) st_ = kf_->state();
+        else if (v.bridge) kf_->extrapolate(static_cast<std::int64_t>(std::llround(now * 1e9)), st_);
+        else st_ = kf_->state();  // aged: the state checkpoint refuses it
+      } else if (gt != nullptr) {
+        st_ = *gt;  // ground truth (simulation): unaffected by the sensor stream
+      }
+      obs_ok_ = v.fresh || v.bridge;
+    } else {
+      obs_ok_ = sup_ == nullptr || sup_->checkObservation(now, obs) == 0;
+      if (kf_ != nullptr) {
+        if (obs_ok_) kf_->update(obs, ctl_.contactConfidence());
+        st_ = kf_->state();  // equal sizes: no allocation; keeps the estimate's own time stamp
+      } else if (gt != nullptr) {
+        st_ = *gt;
+      }
     }
     state_ok_ = obs_ok_ && (sup_ == nullptr || sup_->checkState(now, st_) == 0);
     if (!state_ok_) ++skipped_ticks_;

@@ -296,3 +296,102 @@ TEST(SafetySupervisor, TotalTorqueAndTorqueRateAreLimited) {
   EXPECT_TRUE(s.sup.status().faults & safety::kTorqueRate);
   EXPECT_NEAR(s.cmd.tau_ff(0), 5.0 + 4.0, 1e-12);
 }
+
+// D-050: with bridging on, each packet is classified against the newest accepted one; a non-fresh packet within the gap
+// and window bounds is Degraded (bridged), beyond them the link is lost (hold-type: Fallback from double support with the
+// newest VALID joints as the hold posture, Damping from single support). Without bridging the pre-D-050 behaviour holds
+// (InvalidSensorGoesToDampingInTheSameTick).
+namespace {
+struct LinkRig : Rig {
+  LinkRig() {
+    settings.bridge_observation_faults = true;
+    settings.max_observation_gap = 0.01;
+    settings.packet_window = 20;
+    settings.max_bad_packets = 4;
+    sup = safety::SafetySupervisor(effort, qmin, qmax, vmax, settings);
+  }
+  // One tick: packet stamped at t (fresh) unless stamp_ns is given; the state refers to now, its measurement to the
+  // newest accepted packet (as an extrapolating estimator would report it).
+  const safety::ObservationVerdict& link(int64_t stamp_ns = -1) {
+    obs.t_ns = stamp_ns >= 0 ? stamp_ns : static_cast<int64_t>(std::llround(t * 1e9));
+    const auto& v = sup.assessObservation(t, obs);
+    if (v.use_for_estimator) measured_ns = obs.t_ns;
+    st.t_ns = static_cast<int64_t>(std::llround(t * 1e9));
+    st.measurement_t_ns = measured_ns;
+    cmd.tau_ff.setConstant(5.0);
+    cmd.kp.setZero();
+    cmd.kd.setZero();
+    sup.apply(t, obs, st, health, cmd);
+    t += 0.002;
+    return v;
+  }
+  int64_t measured_ns = 0;
+};
+}  // namespace
+
+TEST(SafetySupervisor, ObservationLinkBridgesWithinItsBoundsAndEscalatesBeyond) {
+  {  // classes, bridging, recovery to Nominal
+    LinkRig r;
+    EXPECT_EQ(r.link().packet, safety::PacketClass::Fresh);
+    const int64_t last = r.measured_ns;
+    r.obs.joints.dq(1) = std::numeric_limits<double>::quiet_NaN();
+    auto v = r.link();
+    EXPECT_EQ(v.packet, safety::PacketClass::Corrupt);
+    EXPECT_TRUE(v.bridge);
+    EXPECT_EQ(r.sup.status().mode, Mode::Degraded);
+    EXPECT_DOUBLE_EQ(r.cmd.tau_ff(0), 5.0);  // the controller's command passes (bridged)
+    r.obs.joints.dq(1) = 0.0;
+    EXPECT_EQ(r.link(last).packet, safety::PacketClass::Repeated);
+    EXPECT_EQ(r.link(last - 1000).packet, safety::PacketClass::OutOfOrder);
+    EXPECT_EQ(r.link().packet, safety::PacketClass::Fresh);
+    EXPECT_EQ(r.sup.status().mode, Mode::Nominal);
+    EXPECT_EQ(r.sup.status().latched, 0u);
+  }
+  {  // A valid packet newer than the last accepted one but older than max_observation_age is late: the estimator uses it.
+     // With the gap bound equal to that age (10 ms) its data are beyond the bridge bound as well: the link is lost.
+    LinkRig r;
+    r.link();
+    const int64_t t0 = r.measured_ns;
+    r.t += 0.012;
+    const auto& v = r.link(t0 + 1000000);
+    EXPECT_EQ(v.packet, safety::PacketClass::Late);
+    EXPECT_TRUE(v.use_for_estimator);
+    EXPECT_TRUE(v.lost);
+  }
+  {  // gap bound: Fallback from double support, holding the newest VALID joints although the current packet is corrupt
+    LinkRig r;
+    r.obs.joints.q.setConstant(0.2);
+    r.link();
+    r.obs.joints.q.setConstant(std::numeric_limits<double>::quiet_NaN());
+    int ticks = 0;
+    while (r.sup.status().mode != Mode::Fallback && ticks < 20) {
+      r.link();
+      ++ticks;
+    }
+    EXPECT_EQ(r.sup.status().mode, Mode::Fallback);
+    EXPECT_TRUE(r.sup.status().latched & safety::kSensorLost);
+    EXPECT_GE(ticks, 5);  // the newest valid measurement ages past 10 ms in the 6th tick (2 ms ticks)
+    EXPECT_LE(ticks, 6);
+    EXPECT_DOUBLE_EQ(r.cmd.q_des(0), 0.2);
+    EXPECT_DOUBLE_EQ(r.cmd.kp(0), r.sup.settings().kp_hold);
+  }
+  {  // the same in single support: Damping
+    LinkRig r;
+    r.health.double_support = false;
+    r.link();
+    r.obs.joints.dq(0) = std::numeric_limits<double>::quiet_NaN();
+    for (int k = 0; k < 8; ++k) r.link();
+    r.expectDamping();
+    EXPECT_TRUE(r.sup.status().latched & safety::kSensorLost);
+  }
+  {  // window bound: every 3rd packet corrupt -> more than 4 bad in 20 ticks although every gap is bridgeable
+    LinkRig r;
+    for (int k = 0; k < 30 && r.sup.status().mode != Mode::Fallback; ++k) {
+      r.obs.joints.dq(0) = (k % 3 == 2) ? std::numeric_limits<double>::quiet_NaN() : 0.0;
+      r.link();
+    }
+    EXPECT_EQ(r.sup.status().mode, Mode::Fallback);
+    EXPECT_TRUE(r.sup.status().latched & safety::kSensorLost);
+    EXPECT_LE(r.sup.status().max_bridged_gap, 0.0041);
+  }
+}

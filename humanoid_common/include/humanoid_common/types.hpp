@@ -59,11 +59,16 @@ struct MotorCommand {
 // and evaluation only).
 struct RobotState {
   enum class Source { Estimated, GroundTruth };
-  int64_t t_ns = 0;
+  int64_t t_ns = 0;                // the time this state refers to
+  // The time of the newest measurement in it (D-050): earlier than t_ns while the state is extrapolated across missing
+  // or invalid observations; 0 = t_ns (a state made from a measurement at t_ns, e.g. ground truth).
+  int64_t measurement_t_ns = 0;
+  bool extrapolated = false;       // predicted from the last valid measurement (no measurement at t_ns)
   Eigen::VectorXd q, v;
   Source source = Source::Estimated;
   bool valid = false;
 };
+inline int64_t measurementTime(const RobotState& s) { return s.measurement_t_ns != 0 ? s.measurement_t_ns : s.t_ns; }
 
 // A state a controller may run Pinocchio on: flagged valid, the expected sizes, finite, unit base quaternion
 // (|q_base| within quat_tol). The safety supervisor's checkpoint 2 additionally checks the time stamp; this is

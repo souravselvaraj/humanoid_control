@@ -48,6 +48,24 @@ enum Fault : std::uint32_t {
   kCommandInvalid = 1u << 10,    // wrong sizes, NaN/Inf, or PD gains outside [0, kp_max] x [0, kd_max] in the motor command
   kViabilityConflict = 1u << 11, // the WBC reported joints outside their viable set for longer than max_viability_conflict
   kRecoveryTimeout = 1u << 12,   // the controller's recovery from missing policies lasted longer than max_recovery
+  kSensorBridged = 1u << 13,     // (D-050) no fresh valid packet this tick; the controller ran on the estimator's bounded
+                                 // extrapolation (Degraded, not latched)
+  kSensorLost = 1u << 14,        // (D-050) the observation link is lost: no fresh valid packet for max_observation_gap, or
+                                 // more than max_bad_packets bad ones in the last packet_window ticks -> Fallback/Damping
+};
+
+// Classification of the packet received in a tick (D-050).
+enum class PacketClass { Fresh, Late, Corrupt, Repeated, OutOfOrder, Future };
+const char* toString(PacketClass c);
+
+struct ObservationVerdict {
+  PacketClass packet = PacketClass::Fresh;
+  bool use_for_estimator = false;  // valid content and newer than the last accepted packet (Fresh or Late)
+  bool fresh = false;              // ... and at most max_observation_age old
+  bool bridge = false;             // not fresh, within the bounds: the controller runs on the bounded extrapolation
+  bool lost = false;               // not fresh, beyond the bounds (or bridging disabled)
+  double gap = 0.0;                // [s] now - the newest accepted measurement
+  int bad_in_window = 0;           // non-fresh ticks among the last packet_window
 };
 
 struct SafetySettings {
@@ -74,6 +92,17 @@ struct SafetySettings {
                                          // 2x the largest measured in nominal MPC walking (2.5e4, touchdowns; D-035)
   double kp_hold = 300.0, kd_hold = 5.0; // Fallback joint hold (the WBC demos' fallback gains)
   double kd_damp = 5.0;                  // Damping [N m s/rad]
+  // Observation faults (D-050; owner decision 2026-12-13). true: an invalid (corrupt), missing (repeated), out-of-order or
+  // late packet is bridged - Degraded, the controller runs on the estimator's bounded extrapolation from the last valid
+  // measurement - while the newest accepted measurement is at most max_observation_gap old and at most max_bad_packets
+  // of the last packet_window ticks were bad; beyond either the link is lost (kSensorLost: Fallback from double support,
+  // otherwise Damping). Base tilt, an invalid state and the other emergencies stay immediate. false (default): the
+  // pre-D-050 behaviour, any invalid or stale packet is an emergency (Damping). The bounds are simulation candidates
+  // (the 10 ms watchdog), NOT validated hardware values; the simulation configuration enables bridging.
+  bool bridge_observation_faults = false;
+  double max_observation_gap = 0.01;     // [s]
+  int packet_window = 250;               // ticks (0.5 s at 500 Hz)
+  int max_bad_packets = 50;              // 20 % of the window: repeated or intermittent corruption = an unreliable link
 };
 
 // What the supervisor needs to know from the controller this tick.
@@ -93,6 +122,10 @@ struct SafetyStatus {
   int controller_failures = 0, stale_policy = 0, viability_conflict = 0, recovery = 0;  // consecutive
   double tilt = 0.0;
   double transition_time = -1.0;         // time of the last mode escalation [s]
+  // Observation link (D-050).
+  long packets_corrupt = 0, packets_repeated = 0, packets_out_of_order = 0, packets_late = 0, packets_future = 0;
+  long bridged_ticks = 0;
+  double max_bridged_gap = 0.0;          // [s] longest gap bridged
 };
 
 class SafetySupervisor {
@@ -102,6 +135,11 @@ class SafetySupervisor {
                    const Eigen::VectorXd& v_max, SafetySettings settings = {});
   // Checkpoint 1: the observation as received (sizes, finite values, IMU quaternion, time stamp). 0 = valid.
   std::uint32_t checkObservation(double now, const common::RobotObservation& obs) const;
+  // Checkpoint 1 with the link state (D-050): classify this tick's packet against the last accepted one and update the
+  // bad-packet history. Call once per tick, before the estimator; apply() of the same tick uses this verdict when
+  // bridge_observation_faults is on. Real-time safe.
+  const ObservationVerdict& assessObservation(double now, const common::RobotObservation& obs);
+  const ObservationVerdict& verdict() const { return verdict_; }
   // Checkpoint 2: the state a controller would use (valid flag, sizes, finite values, unit base quaternion,
   // time stamp). 0 = valid.
   std::uint32_t checkState(double now, const common::RobotState& state) const;
@@ -123,6 +161,14 @@ class SafetySupervisor {
   bool have_last_ = false;
   std::int64_t last_obs_t_ns_ = 0;  // previous tick's observation time stamp (out-of-order detection)
   bool have_obs_ = false;
+  // Link state (D-050).
+  ObservationVerdict verdict_;
+  bool verdict_this_tick_ = false;
+  std::int64_t accepted_t_ns_ = 0;  // newest packet with valid content (Fresh or Late)
+  bool have_accepted_ = false;
+  std::array<bool, 1024> bad_ring_{};
+  int bad_head_ = 0, bad_count_ = 0;
+  Eigen::VectorXd last_valid_q_;    // joints of the newest valid packet (Fallback hold posture when the current one is corrupt)
 };
 
 }  // namespace hc::safety

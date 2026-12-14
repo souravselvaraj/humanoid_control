@@ -23,6 +23,10 @@ inline safety::SafetySettings safetySettings(const common::Config& c) {
   s.kp_hold = c.getDouble("safety.kp_hold", s.kp_hold);
   s.kd_hold = c.getDouble("safety.kd_hold", s.kd_hold);
   s.kd_damp = c.getDouble("safety.kd_damp", s.kd_damp);
+  s.bridge_observation_faults = c.getBool("safety.bridge_observation_faults", s.bridge_observation_faults);
+  s.max_observation_gap = c.getDouble("safety.max_observation_gap", s.max_observation_gap);
+  s.packet_window = c.getInt("safety.packet_window", s.packet_window);
+  s.max_bad_packets = c.getInt("safety.max_bad_packets", s.max_bad_packets);
   return s;
 }
 
@@ -31,6 +35,11 @@ inline void printSafety(const safety::SafetySupervisor& sup) {
   std::printf("safety: mode %s (latched faults 0x%x, escalated at %.3f s) | degraded ticks %ld (torque clamped/rate-limited %ld), fallback "
               "ticks %ld, damping ticks %ld\n",
               safety::toString(s.mode), s.latched, s.transition_time, s.degraded_ticks, s.clamped_ticks, s.fallback_ticks, s.damping_ticks);
+  if (sup.settings().bridge_observation_faults || s.packets_corrupt + s.packets_repeated + s.packets_out_of_order + s.packets_late > 0)
+    std::printf("observation link (D-050, bridging %s, gap bound %.0f ms): packets corrupt %ld, repeated %ld, out of order %ld, late %ld, "
+                "future %ld | bridged ticks %ld, longest bridged gap %.1f ms\n",
+                sup.settings().bridge_observation_faults ? "on" : "off", 1e3 * sup.settings().max_observation_gap, s.packets_corrupt,
+                s.packets_repeated, s.packets_out_of_order, s.packets_late, s.packets_future, s.bridged_ticks, 1e3 * s.max_bridged_gap);
 }
 
 }  // namespace hc

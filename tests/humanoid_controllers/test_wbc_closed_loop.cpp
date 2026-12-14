@@ -7,6 +7,7 @@
 #include "humanoid_estimation/error_state_ekf.hpp"
 #include "humanoid_estimation/kinematic_kf.hpp"
 #include "humanoid_model/robot_model.hpp"
+#include "humanoid_mujoco/observation_channel.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "humanoid_safety/safety_supervisor.hpp"
 
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <vector>
 
 using namespace hc;
 
@@ -852,4 +854,148 @@ TEST(ErrorStateEkfClosedLoop, WalksOnTheSensorBiasSeedThatTheBaselineKfFellOn) {
   EXPECT_FALSE(ekf.fell);
   EXPECT_GE(ekf.steps, 6);
   EXPECT_LT(ekf.max_tilt, 0.15);
+}
+
+// ---- Fault-tolerant observation handling (D-050) ---------------------------------------------------------------------
+namespace {
+struct PacketRun {
+  bool fell = false;
+  safety::Mode mode = safety::Mode::Nominal;
+  std::uint32_t latched = 0;
+  double escalated_at = -1.0, max_tilt = 0.0;
+  long bridged = 0, corrupt = 0, repeated = 0, out_of_order = 0;
+  double max_gap = 0.0;
+  int steps = 0;
+};
+struct Fault {
+  sim::PacketFault kind;
+  double t0, duration;
+  int period = 10;
+};
+// MPC + weighted WBC on the EKF, supervisor with bridging on (the simulation configuration), the sensor stream through
+// sim::ObservationChannel with the given fault windows.
+PacketRun runPackets(planning::GaitMode mode, double vx, double duration, const std::vector<Fault>& faults) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim::SimulatorOptions{});
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd qn = q0;
+  q0(2) += sim_cfg.getDouble("standing.clearance");
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  controllers::MpcWbcController ctl(robot, cfg, qn);
+  ctl.own_fallback = false;
+  ctl.setGait(mode, vx, 0.0, 0.0);
+  estimation::ErrorStateEkf ekf(robot);
+  safety::SafetySettings ss;
+  ss.bridge_observation_faults = cfg.getBool("safety.bridge_observation_faults");
+  ss.max_observation_gap = cfg.getDouble("safety.max_observation_gap");
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max, ss);
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, &ekf, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+  sim::ObservationChannel channel(robot.kNj);
+  for (const auto& f : faults) channel.schedule(f.kind, f.t0, f.duration, f.period);
+  auto g = sim.groundTruth();
+  ekf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
+  ctl.initialize(ekf.state());
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  PacketRun r;
+  for (long tick = 0; tick < std::lround(duration / 0.002); ++tick) {
+    const double t = 0.002 * static_cast<double>(tick);
+    loop.tick(t, sim.groundTruth().t, channel.deliver(t, sim.observe()), nullptr, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    const auto gn = sim.groundTruth();
+    if (gn.q(2) < 0.5) {
+      r.fell = true;
+      break;
+    }
+    const Eigen::Quaterniond qt(gn.q(6), gn.q(3), gn.q(4), gn.q(5));
+    r.max_tilt = std::max(r.max_tilt, std::acos(std::clamp(qt.normalized().toRotationMatrix()(2, 2), -1.0, 1.0)));
+  }
+  const auto& s = sup.status();
+  r.mode = s.mode;
+  r.latched = s.latched;
+  r.escalated_at = s.transition_time;
+  r.bridged = s.bridged_ticks;
+  r.corrupt = s.packets_corrupt;
+  r.repeated = s.packets_repeated;
+  r.out_of_order = s.packets_out_of_order;
+  r.max_gap = s.max_bridged_gap;
+  r.steps = ctl.status().steps;
+  std::printf("  [packets] fell %d, supervisor %s (latched 0x%x at %.3f s), bridged %ld ticks (corrupt %ld, repeated %ld, out of order %ld), "
+              "longest bridged gap %.1f ms, max tilt %.3f, steps %d, EKF extrapolations %ld (refused %ld)\n",
+              r.fell, safety::toString(r.mode), r.latched, r.escalated_at, r.bridged, r.corrupt, r.repeated, r.out_of_order, 1e3 * r.max_gap,
+              r.max_tilt, r.steps, ekf.status().extrapolations, ekf.status().extrapolation_refusals);
+  return r;
+}
+// Walking at 0.1 m/s: the left foot swings 4.18-4.67 s, double support 4.67-5.27 s, the right foot swings 5.27-5.76 s;
+// the pattern repeats every 2.2 s. Phases: mid double support, lift-off, mid swing, just before touchdown.
+const double kPhases[4] = {4.95, 5.28, 5.50, 5.74};
+}  // namespace
+
+// Owner decision (D-050): a single invalid packet, a few consecutive invalid or missing packets, short reordering and
+// sparse intermittent corruption are bridged (Degraded, the controller on the EKF's bounded extrapolation) in every
+// walking phase: no escalation, no fall, the walk continues.
+TEST(ObservationFaults, ShortFaultsAreBridgedInEveryWalkingPhase) {
+  std::vector<Fault> f;
+  for (double p : kPhases) {
+    f.push_back({sim::PacketFault::Corrupt, p, 0.002});            // an isolated invalid packet
+    f.push_back({sim::PacketFault::Corrupt, p + 2.2, 0.008});      // 4 consecutive invalid packets (8 ms)
+    f.push_back({sim::PacketFault::Drop, p + 4.4, 0.008});         // 4 missing packets
+    f.push_back({sim::PacketFault::Reorder, p + 6.6, 0.02});       // 5 out-of-order packets in 20 ms
+  }
+  f.push_back({sim::PacketFault::Intermittent, 13.5, 1.0, 10});    // every 10th packet invalid for 1 s
+  const PacketRun r = runPackets(planning::GaitMode::Walk, 0.1, 15.0, f);
+  EXPECT_FALSE(r.fell);
+  EXPECT_LE(static_cast<int>(r.mode), static_cast<int>(safety::Mode::Degraded));
+  EXPECT_EQ(r.latched, 0u);
+  EXPECT_GE(r.corrupt, 4 + 16 + 50);
+  EXPECT_GE(r.repeated, 16);
+  EXPECT_GE(r.out_of_order, 16);
+  EXPECT_LE(r.max_gap, 0.0101);
+  EXPECT_GE(r.steps, 10);
+}
+
+TEST(ObservationFaults, ShortFaultsAreBridgedWhileStanding) {
+  const PacketRun r = runPackets(planning::GaitMode::Stand, 0.0, 6.0,
+                                 {{sim::PacketFault::Corrupt, 2.0, 0.002}, {sim::PacketFault::Corrupt, 2.5, 0.008},
+                                  {sim::PacketFault::Drop, 3.0, 0.008}, {sim::PacketFault::Reorder, 3.5, 0.02},
+                                  {sim::PacketFault::Intermittent, 4.0, 1.0, 10}});
+  EXPECT_FALSE(r.fell);
+  EXPECT_EQ(r.latched, 0u);
+  EXPECT_LT(r.max_tilt, 0.02);
+}
+
+// Beyond the bridge bound (a 50 ms outage: the newest measurement older than 10 ms) the link is lost and the supervisor
+// escalates within one tick of the bound: the joint hold from double support (the standing robot stays up), Damping from
+// single support. The command is never computed from stale data beyond the bound.
+TEST(ObservationFaults, AnOutageBeyondTheBoundEscalatesByContactState) {
+  const PacketRun stand = runPackets(planning::GaitMode::Stand, 0.0, 6.0, {{sim::PacketFault::Drop, 3.0, 0.05}});
+  EXPECT_EQ(stand.mode, safety::Mode::Fallback);
+  EXPECT_TRUE(stand.latched & safety::kSensorLost);
+  // The bound is on the newest accepted measurement (about 2 ms old at the onset: sensing and sampling), so the link is
+  // lost 8-10 ms into the outage.
+  EXPECT_GE(stand.escalated_at, 3.0 + 0.006);
+  EXPECT_LE(stand.escalated_at, 3.0 + 0.012);
+  EXPECT_FALSE(stand.fell);
+  const PacketRun swing = runPackets(planning::GaitMode::Walk, 0.1, 6.0, {{sim::PacketFault::Drop, kPhases[2], 0.05}});
+  EXPECT_EQ(swing.mode, safety::Mode::Damping);
+  EXPECT_TRUE(swing.latched & safety::kSensorLost);
+  EXPECT_GE(swing.escalated_at, kPhases[2] + 0.006);
+  EXPECT_LE(swing.escalated_at, kPhases[2] + 0.012);
+}
+
+// Repeated invalid packets (every 3rd for 1 s: 33 % of the window) mean an unreliable link: escalated once more than
+// max_bad_packets of the last packet_window ticks were bad, although each gap alone is bridgeable.
+TEST(ObservationFaults, PersistentIntermittentCorruptionEscalates) {
+  const PacketRun r = runPackets(planning::GaitMode::Stand, 0.0, 4.0, {{sim::PacketFault::Intermittent, 2.0, 1.0, 3}});
+  EXPECT_EQ(r.mode, safety::Mode::Fallback);
+  EXPECT_TRUE(r.latched & safety::kSensorLost);
+  EXPECT_GT(r.escalated_at, 2.2);
+  EXPECT_LT(r.escalated_at, 2.6);
+  EXPECT_FALSE(r.fell);
 }

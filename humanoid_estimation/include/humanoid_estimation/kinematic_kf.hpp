@@ -45,6 +45,7 @@ struct KfSettings {
   double gate_chi2 = 24.32;          // per-foot innovation gate: chi^2(7 dof) at 0.999 (3 position + 3 velocity + 1 height)
   double min_confidence = 0.1;       // contact confidence below this: the foot is treated as swinging
   double max_velocity_std = 0.5;     // [m/s] estimate invalid when a base velocity standard deviation exceeds this
+  double max_extrapolation = 0.01;   // [s] longest extrapolation across missing observations (D-050; simulation candidate)
 };
 
 using KfStatus = EstimatorStatus;  // (D-048: shared by both estimators)
@@ -67,6 +68,7 @@ class KinematicKf final : public StateEstimator {
   // velocity standard deviation <= max_velocity_std.
   const common::RobotState& state() const override { return st_; }
   const KfStatus& status() const override { return status_; }
+  bool extrapolate(int64_t t_ns, common::RobotState& out) override;
   const Eigen::Vector3d& footPosition(int i) const { return foot_[static_cast<std::size_t>(i)]; }
   const Eigen::Matrix<double, 12, 12>& covariance() const { return P_; }
   // Fault injection (tests): overwrite the covariance (e.g. indefinite, to exercise the decomposition check).
@@ -87,6 +89,7 @@ class KinematicKf final : public StateEstimator {
   Eigen::Matrix<double, 12, 12> P_ = Eigen::Matrix<double, 12, 12>::Identity();
   Eigen::Matrix3d R_ = Eigen::Matrix3d::Identity();
   Eigen::Vector3d w_ = Eigen::Vector3d::Zero();
+  Eigen::Vector3d a_last_ = Eigen::Vector3d::Zero();  // last accepted base acceleration (world; zero-order hold, D-050)
   std::array<Eigen::Vector3d, 2> fk_{}, vrel_{}, foot_{};
   std::array<bool, 2> contact_prev_{{true, true}};
   Eigen::VectorXd q_fk_, v_fk_;

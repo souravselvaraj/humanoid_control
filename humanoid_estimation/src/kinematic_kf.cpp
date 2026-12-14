@@ -227,13 +227,47 @@ void KinematicKf::update(const common::RobotObservation& obs, const std::array<d
     return reject("non-finite update");
   }
   for (int i = 0; i < 2; ++i) foot_[static_cast<std::size_t>(i)] = x_.segment<3>(6 + 3 * i);
+  a_last_ = a;
   last_t_ns_ = obs.t_ns;
   ++status_.accepted;
   publish(obs);
 }
 
+bool KinematicKf::extrapolate(int64_t t_ns, common::RobotState& out) {
+  out = st_;  // equal sizes: no allocation
+  out.t_ns = t_ns;
+  out.measurement_t_ns = last_t_ns_;
+  out.extrapolated = true;
+  const double dt = 1e-9 * static_cast<double>(t_ns - last_t_ns_);
+  if (!status_.initialized || !st_.valid || gap_ || !(dt >= 0.0) || dt > s_.max_extrapolation + 1e-12) {
+    out.valid = false;
+    ++status_.extrapolation_refusals;
+    return false;
+  }
+  // Held IMU: the orientation advances with the last rate, the base with the last acceleration.
+  const Eigen::Vector3d phi = dt * w_;
+  const Eigen::Matrix3d R = phi.norm() > 1e-12 ? Eigen::Matrix3d(R_ * Eigen::AngleAxisd(phi.norm(), phi / phi.norm()).toRotationMatrix()) : R_;
+  const Eigen::Vector3d p = x_.segment<3>(0) + dt * x_.segment<3>(3) + 0.5 * dt * dt * a_last_;
+  const Eigen::Vector3d v = x_.segment<3>(3) + dt * a_last_;
+  const double vstd = std::sqrt(P_.diagonal().segment<3>(3).maxCoeff() + s_.accel_noise * s_.accel_noise * dt);
+  const Eigen::Index nj = model::RobotModel::kNj;
+  out.q.head<3>() = p;
+  const Eigen::Quaterniond qb(R);
+  out.q.segment<4>(3) << qb.x(), qb.y(), qb.z(), qb.w();
+  out.q.tail(nj) += dt * st_.v.tail(nj);
+  out.v.head<3>() = R.transpose() * v;
+  out.valid = out.q.allFinite() && out.v.allFinite() && vstd <= s_.max_velocity_std;
+  status_.last_extrapolation = dt;
+  status_.extrapolated_velocity_std = vstd;
+  if (out.valid) ++status_.extrapolations;
+  else ++status_.extrapolation_refusals;
+  return out.valid;
+}
+
 void KinematicKf::publish(const common::RobotObservation& obs) {
   st_.t_ns = obs.t_ns;  // the measurement's time stamp (never overwritten by a caller's clock)
+  st_.measurement_t_ns = obs.t_ns;
+  st_.extrapolated = false;
   st_.q.head<3>() = x_.segment<3>(0);
   const Eigen::Quaterniond qb(R_);
   st_.q.segment<4>(3) << qb.x(), qb.y(), qb.z(), qb.w();  // Pinocchio (x, y, z, w)

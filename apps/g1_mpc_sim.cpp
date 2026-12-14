@@ -9,6 +9,7 @@
 #include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
+#include "humanoid_mujoco/observation_channel.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "estimation_eval.hpp"
 #include "wbc_diag.hpp"
@@ -110,6 +111,10 @@ int main(int argc, char** argv) {
   std::string diag_csv_path, horizon_csv_path, mix_all, mix_mpc, mix_wbc, mix_contact;
   bool abs_base_ref = false;
   std::string oracle_gyro = "none", oracle_ori = "none";
+  struct PacketWindow { std::string kind; double t0, dur; };
+  std::vector<PacketWindow> packet_windows;  // D-050: sensor-stream faults (corrupt | drop | outage | delay | reorder | intermittent)
+  double packet_delay = 0.015;
+  int packet_period = 10;
   double drift_pos[2] = {0.0, 0.0};  // synthetic horizontal base-position ramp [m/s] on the ground-truth state (diagnostics)  // kf | ctl | both: the true bias removed for that consumer
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
@@ -163,6 +168,14 @@ int main(int argc, char** argv) {
     else if (a == "--abs-base-ref") abs_base_ref = true;
     else if (a == "--oracle-gyro") oracle_gyro = next();    // kf | ctl | both | none: the simulator's true gyro bias removed (diagnostics)
     else if (a == "--oracle-ori") oracle_ori = next();
+    else if (a == "--packet-fault") {  // KIND T0 DURATION: a sensor-stream fault window (D-050; repeatable)
+      PacketWindow w;
+      w.kind = next();
+      w.t0 = std::stod(next());
+      w.dur = std::stod(next());
+      packet_windows.push_back(w);
+    } else if (a == "--packet-period") packet_period = std::stoi(next());   // intermittent: every N-th packet corrupt
+    else if (a == "--packet-delay") packet_delay = std::stod(next());       // delay: [s]
     else if (a == "--drift-pos") {  // VX VY: ground truth with base position + (VX, VY) t and velocity + (VX, VY), every consumer (no KF)
       drift_pos[0] = std::stod(next());
       drift_pos[1] = std::stod(next());
@@ -230,6 +243,8 @@ int main(int argc, char** argv) {
   st.valid = true;
   // Preallocated per-tick buffers (review finding 8: no allocation in the control loop).
   common::RobotObservation obs = simulator.observe();
+  sim::ObservationChannel channel(robot.kNj);
+  for (const auto& w : packet_windows) channel.schedule(sim::packetFaultFromString(w.kind), w.t0, w.dur, packet_period, packet_delay);
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
 
@@ -379,7 +394,7 @@ int main(int argc, char** argv) {
       for (int side = 0; side < 2; ++side) ctl.injectTouchdownDelay(side, rnd_td_delay * fault_u(fault_rng));
     if (early_td[0] >= 0 && tick == std::lround(early_td[1] / dt)) ctl.injectEarlyTouchdown(static_cast<int>(early_td[0]));
     const auto gt = simulator.groundTruth();
-    obs = simulator.observe();
+    obs = channel.deliver(t, simulator.observe());
     if (inject_nan >= 0.0 && t >= inject_nan && t < inject_nan + inject_nan_for) obs.joints.dq(3) = std::numeric_limits<double>::quiet_NaN();
     st.q = gt.q;  // ground truth (used only without the estimator), with its own time
     st.v = gt.v;
@@ -617,6 +632,9 @@ int main(int argc, char** argv) {
       std::printf(" | KF: accepted %ld, rejected %ld (last: %s), decomposition failures %ld, gated feet %ld + %ld, max NIS %.1f, valid %d",
                   est->status().accepted, est->status().rejected_count, est->status().rejected[0] ? est->status().rejected : "-",
                   est->status().decomposition_failures, est->status().gated[0], est->status().gated[1], est->status().max_nis, est->status().valid);
+    if (estimated)
+      std::printf(" | extrapolations %ld (refused %ld, last %.1f ms, velocity std %.3f m/s)", est->status().extrapolations,
+                  est->status().extrapolation_refusals, 1e3 * est->status().last_extrapolation, est->status().extrapolated_velocity_std);
     std::printf("\n");
   }
   else std::printf("safety: DISABLED (--no-safety)\n");

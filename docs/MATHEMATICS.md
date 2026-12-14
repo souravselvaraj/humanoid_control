@@ -590,6 +590,26 @@ A tick that fails 1 or 2 runs no estimator update (for 1) and no controller (for
 
 **Modes.** Nominal and Degraded are recoverable per tick. Fallback (q_des = q at the transition, kp_hold, kd_hold, τ_ff = 0) and Damping (kp = 0, kd = kd_damp, q̇_des = 0, τ_ff = 0) are latched. Fallback is chosen only in double support; otherwise Damping.
 
+**Observation faults: bridging and escalation** (D-050; owner decision: one invalid packet must not latch Damping).
+- **Classification** of the packet received in a tick, against the newest accepted one (`assessObservation`, checkpoint 1):
+
+  | class | condition | estimator |
+  |---|---|---|
+  | corrupt | sizes, NaN/Inf or IMU quaternion | not used |
+  | future | time stamp ahead of the clock | not used |
+  | repeated | same time stamp: no new packet, i.e. missing | not used |
+  | out of order | older | not used |
+  | fresh | newer and at most `max_observation_age` old | updates the estimator |
+  | late | newer but older than that | updates the estimator |
+- **Link state**, with g = now − (newest accepted measurement) and b the number of non-fresh ticks among the last `packet_window` (W):
+  - fresh: Nominal path;
+  - not fresh, g ≤ `max_observation_gap` (G) and b ≤ `max_bad_packets` (B): **bridged** (Degraded). The controller runs on the estimator's extrapolation to now, x̂(now) = f(x̂(t_m), u_held, now − t_m): the last accepted IMU sample held, joints advanced by their last velocities, covariance propagated over the interval and checked against the velocity bound. The filter itself is not changed.
+  - g > G, or b > B (repeated or intermittent invalid packets: an unreliable link), even with a fresh packet: **lost**, kSensorLost. That is a hold-type fault: Fallback from double support, holding the newest valid joints, otherwise Damping.
+- **Timestamps.** A state carries t (the time it refers to) and t_m (its newest measurement). Checkpoint 2 bounds both: t is at most `max_state_age` old, and t_m at most max(`max_state_age`, G).
+- **Emergencies that stay immediate:** base tilt beyond `max_tilt`, an invalid state on a live link (estimator divergence), and joint-velocity and command faults as before.
+- **Consequences of a lost link are not double counted.** While the link is lost, the state's invalidity is not an emergency: the link-loss response decides. In Fallback the joint hold does not use the state, so an estimator left invalid by the outage does not escalate the hold to Damping. Tilt still does.
+- **Simulation candidates, not hardware values:** G = 10 ms (the watchdog), W = 250 ticks, B = 50 (20 %). With `bridge_observation_faults` false (the struct default), the pre-D-050 behaviour holds: any invalid or stale packet → Damping. The simulation configuration (`mpc.conf [safety]`) enables bridging.
+
 ## 14. Gait references and the MPC–WBC policy (`humanoid_planning`, `humanoid_mpc`; D-032, D-033, D-036)
 **LIP / DCM CoM reference.** The LIP is c̈ = ω²(c − p) for the horizontal CoM c and ZMP p, with ω = √(g/z_c), where z_c is the standing CoM height above the mean foothold height.
 - **ZMP reference** (piecewise linear in gait time τ):
