@@ -56,9 +56,11 @@ def main():
     ap.add_argument('--rate-weight', type=float, default=1.0, help='continuity weight at its own (lowest) level')
     ap.add_argument('--rate-weight-weighted', type=float, default=1e-2, help='continuity weight inside the weighted WBC')
     ap.add_argument('--bin', default=BIN)
+    ap.add_argument('--only', default='', help='comma-separated variant names to run (default: all)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    jobs = [(v, d) for d in a.demos.split(',') for v in variants(a.rate_weight, a.rate_weight_weighted)]
+    only = set(a.only.split(',')) if a.only else None
+    jobs = [(v, d) for d in a.demos.split(',') for v in variants(a.rate_weight, a.rate_weight_weighted) if only is None or v[0] in only]
     with cf.ThreadPoolExecutor(a.jobs) as ex:
         rows = list(ex.map(lambda j: run(j[0][0], j[0][1], j[0][2], j[1], a.bin), jobs))
     hdr = f"{'demo':10s} {'variant':15s} {'fall':>6s} {'fail':>4s} {'deg':>5s} {'CoM mm':>7s} {'tau':>5s} | rate RMS  max   P50   P95   P99 N m/s | lat P50 P99 us | non-foot"

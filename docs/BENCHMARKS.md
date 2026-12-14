@@ -1315,6 +1315,7 @@ Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 
 | | refined (≤ 50) | – | 0 | 35.2 | 0.93 | 802 | 2548 / 11106 |
 | | refined (≤ 50) + centred | – | 0 (1 degraded) | 19.3 | 0.98 | 873 | 2280 / 11804 |
 - Squat and lateral shift: every variant within 1 N·m/s RMS of the others (no contact-force bound becomes active).
+- The weighted rows were first computed with the (inactive) continuity tasks registered, whose zero rows change the weighted level's arithmetic (the shipped closed loop then differed from `c5ec2b6` in the last bits). The tasks are now registered only with a positive weight (HEAD bitwise identical to `c5ec2b6` again); the weighted rows re-run at HEAD are identical at the printed precision. The hierarchical rows were not affected (the tasks sat in their own, skipped, level).
 - Further probes on stepping (strict hierarchy): wrench continuity at level 4 fell at every weight (1e-4, 1e-3, 1e-2; falls at 11.4–25.9 s); at level 2 it fell at 3.5 s; torque continuity at level 4 with 1e-3 fell at 15.6 s; ε = 1e-5 instead of 1e-7: P99 8357 N·m/s, no fall (it changes the regularization bias for every level, so it is not a continuity fix).
 - Diagnosis (per-tick level residuals and free dimensions): see MATHEMATICS §11 "Torque continuity options".
 
