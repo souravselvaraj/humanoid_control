@@ -513,6 +513,11 @@ There is no upper/lower-body split. **Two modes over the same task definitions**
 - missed deadlines;
 - solver and communication failures.
 
+**MPC computation (status 2026-12-14, D-053):** the MPC worker may use a persistent pool of helper threads for stage-local
+work (`mpc.threads`); results are bitwise equal to the serial path. Deadline accounting runs on the monotonic clock from the
+request stamp; policies are on time, late (activated within `mpc.max_policy_lateness`), expired (never activated) or
+rejected. The MPC thread makes no heap allocation per warm request. Laptop numbers only; the Jetson is unmeasured.
+
 **Limits on claims and changes:**
 - Hard real-time is never claimed because of SCHED_FIFO or affinity; only measured timing is reported.
 - **No kernel changes, privileged scheduler changes, CPU isolation or GPU clock changes without approval.**

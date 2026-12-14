@@ -394,3 +394,17 @@ An independent source review raised ten findings. Each was reproduced or verifie
 | (2) Joint-limit violations in single support | **recoverable violations no longer damp.** The supervisor accepts a violation beyond the margin while every command is certified, the joint stops moving deeper after 0.1 s, and within 0.5 s. Foot lifts: standing 220–250 N 6/6 falls → 0/6; walking 3/7/10/11 → 2/3/5/7 falls at 150/180/220/250 N, the controller-only level. Survival does not rely on MuJoCo's limit reaction (same outcomes without plant limits; overshoot 0.10 → 0.50 rad). A soft, contact-aware WBC recovery task exists but is off: it did not help, and at weight 500 it hurt | c4b1c92 | D-051 |
 | Held-out stops (D-048) | **RTI-2 walks 100 / 0 / 0 but misses the 20 ms deadline at P99 (22–23 ms).** Adaptive RTI within the deadline: 95 / 5 / 0, unchanged (one extra iteration does not fit at touchdowns). Owner trade-off; RTI-1 stays | c4b1c92 | D-052 |
 | Joint hold under sensing loss | DCM-inside-the-support-polygon condition added (necessary, not sufficient). **Not solved:** a hold started in an unload window can collapse later | c4b1c92 | D-052 |
+
+## RTI-2 / adaptive RTI at 50 Hz, WBC continuity, observability, faster walking (2026-12-14; owner request of 2026-12-14)
+| item | state | commit | decision |
+|---|---|---|---|
+| Controlled baseline and end-to-end timing | frozen arms and untouched seed set fixed before any change; request → publication on the monotonic clock with every phase; latency only from sequential pinned runs with thermal records | efb497e, cc44464 | D-053 |
+| Redundant SQP work | full step without merit or trial evaluation; no linearization after the last iteration (gate certifies); resuming computes nothing twice; `referenceInput` without a `pinocchio::Data` per call. Bitwise identical closed loop | a37e007 | D-053 |
+| Stage-parallel evaluation | persistent pool, deterministic assignment, in-order reductions, held per request; bitwise equal to serial (also TSan). Isolated: derivatives 3.2× on 4 threads | a37e007, 17f9a0a | D-053 |
+| Adaptive RTI and late policies | deadline counted from the request stamp; certified candidate kept; arrival classes on time / late (≤ 10 ms, activated) / expired (never activated) / rejected | 17f9a0a | D-053 |
+| MPC thread allocations | 207 → **0** per warm request (bitwise unchanged) | d1e19ca | D-053 addendum |
+| **RTI-2 latency** | realtime with the WBC running, 3 threads: request → publication **P99 13.2 ms** (baseline 17.6), max 15.5, **0 of 14 745 over 20 ms**; control tick P99 ≤ 0.70 ms | 17f9a0a | D-053 |
+| **Robustness** | RTI-2: **100 / 0 / 0** on the held-out, independent and untouched sets (0 rejected plans; RTI-1 95/5/0, 99/1/0, 100/0/0); ten axes 200/200 for every arm; optimized RTI-1 identical to the original seed by seed | — | D-053 |
+| (10) Hierarchical WBC torque continuity | investigated: not the regularization, rank changes or saturation; continuity options (centred regularization, torque and wrench continuity tasks) implemented, off, none a fix; not taken under the MPC | 42a7771, 3447422 | D-054 |
+| (11) EKF observability | **computed**: standing 19/21 observable (horizontal translation only); flat-sole rows needed for pitch vs accelerometer bias, heading row for yaw | 2c3b596 | D-055 |
+| (11) Faster walking | 0.4 m/s on ground truth with RTI-2 (RTI-1 stops); on the EKF it falls; located in the WBC's use of the estimated orientation; rolling-foot EKF option tried, not a fix | 9515f0a, 4d97b42, 3c19f39 | D-056 |

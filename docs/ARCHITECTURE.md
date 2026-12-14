@@ -19,7 +19,9 @@ scripts/fetch_cuda_redist.sh        user-space CUDA 12.9.1 for the laptop (SHA-2
 humanoid_common/                    header-only, robot-independent: types.hpp (JointState, ImuMeasurement, RobotObservation,
                                     MotorCommand, RobotState [estimated | ground truth], ContactState), robot_io.hpp
                                     (RobotIO interface), motor_law.hpp, config.hpp (INI-style files, merge; D-026),
-                                    triple_buffer.hpp (lock-free SPSC handoff, D-038)
+                                    triple_buffer.hpp (lock-free SPSC handoff, D-038), worker_pool.hpp (persistent
+                                    fork-join pool for stage-local MPC work: deterministic stage assignment, bounded spin
+                                    then sleep, request-scoped hold, clean shutdown; D-053)
 humanoid_optimization/              robot-independent numerical optimization (Eigen, HPIPM; no Pinocchio, no MuJoCo)
   include/humanoid_optimization/ocp/  ocp_qp.hpp            OcpQp (structured QP, masks, soft rows, eliminated x0),
                                                             OcpQpSolution, StageView/SolutionView, KktChecker
@@ -99,7 +101,7 @@ humanoid_estimation              -> humanoid_model, humanoid_common
 humanoid_safety                  -> humanoid_common, Eigen (independent of MPC/WBC by design)
 humanoid_controllers             -> humanoid_wbc, humanoid_mpc, humanoid_planning, humanoid_estimation, humanoid_safety, humanoid_model,
                                     humanoid_common, Threads
-humanoid_common                  INTERFACE Eigen (header-only)
+humanoid_common                  INTERFACE Eigen (header-only); humanoid_optimization links it (and Threads) for the pool
 humanoid_mujoco                  PUBLIC humanoid_common, MuJoCo, Pinocchio, Eigen (HC_WITH_MUJOCO; never linked by control libraries)
 humanoid_warnings                INTERFACE: warning flags for our own targets only
 humanoid_test_support            (tests and benchmarks only) -> humanoid_optimization
@@ -122,3 +124,9 @@ humanoid_test_support            (tests and benchmarks only) -> humanoid_optimiz
 | `dev` | RelWithDebInfo; daily development and tests |
 | `release` | `-O3`; benchmarks without CUDA |
 | `release-cuda` | `release` with `HC_WITH_CUDA=ON`, using the toolkit from `scripts/fetch_cuda_redist.sh` |
+
+## MPC execution and timing (D-053)
+- **Threads.** The control (RT) thread runs the 500 Hz tick; the MPC worker runs `CentroidalMpc::update` on the latest request (triple buffers, D-038); with `mpc.threads > 1` the worker is the caller of a persistent `common::WorkerPool` whose helpers run the stage-local regions of each request (evaluation, linearization, equality projection and recovery, KKT check, gate evaluations). The HPIPM Riccati recursion stays on the worker. Helpers spin while a request is in flight (`pool_hold`) and sleep between requests. Thread affinity is optional and unprivileged (`--cpu-rt`, `--cpu-mpc`, `mpc.thread_cpus`).
+- **Determinism.** Each stage writes only its own storage; every cross-stage reduction runs afterwards in stage order, so any thread count gives bitwise the serial result.
+- **Timing.** Every request carries monotonic stamps: request (RT thread), worker start, solve done, output published, received (RT thread), activated. `MpcTickInfo::phases` splits the computation (measured state, shift, planner sampling, reference inputs, configuration, SQP phases, gate, copy). `g1_mpc_sim --mpc-timing-csv` writes them; `scripts/mpc_timing_report.py`, `mpc_latency_protocol.py` and `mpc_latency_summary.py` analyse them.
+- **Deadline handling.** Adaptive RTI counts its deadline from the request stamp; the control thread classifies each output as on time, late (activated on receipt within `max_policy_lateness`), expired (never activated) or rejected (`mpc::classifyArrival`).
