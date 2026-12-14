@@ -63,6 +63,17 @@ struct CentroidalOcp::Work {
       de_dq[i] = Jl[i];
     }
     tmp6 = MatrixXd::Zero(6, kNv);
+    // Intermediates of the derivative evaluation, preallocated (D-053: no heap allocation per stage evaluation; they hold
+    // exactly the temporaries Eigen formed before, so the arithmetic is unchanged).
+    solve_vj = MatrixXd::Zero(6, kNj);
+    solve_q = MatrixXd::Zero(6, kNv);
+    jdiff = MatrixXd::Zero(3, kNv);
+    row = Eigen::RowVectorXd::Zero(kNv);
+    wdq = VectorXd::Zero(kNv);
+    qv = VectorXd::Zero(kNq);
+    grow = Eigen::RowVectorXd::Zero(kNv);
+    jz = Eigen::RowVectorXd::Zero(kNv);
+    JdW = MatrixXd::Zero(kNv, kNv);
   }
   pinocchio::Data data;
   Eigen::PartialPivLU<Eigen::Matrix<double, 6, 6>> lu;
@@ -70,6 +81,9 @@ struct CentroidalOcp::Work {
   VectorXd v, a0, dv, dq;
   MatrixXd Aj, dv_dh, dv_dq, dv_dvj, D0, D1, Jd, dh_dq, dhdot_dq, dhdot_dv, dhdot_da, Jcom, tmp6;
   MatrixXd Jl[2], Jw[2], dvq_l[2], dvv_l[2], de_dq[2];
+  MatrixXd solve_vj, solve_q, jdiff, JdW;
+  Eigen::RowVectorXd row, grow, jz;
+  VectorXd wdq, qv;  // qv: the configuration as a plain vector for Pinocchio's derivative algorithms
 };
 
 CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings settings)
@@ -163,13 +177,20 @@ CentroidalOcp::SoleState CentroidalOcp::soleState(const VectorXd& x, const Vecto
 }
 
 CentroidalOcp::SoleState CentroidalOcp::soleState(pinocchio::Data& d, const VectorXd& x, const VectorXd& u) const {
+  SoleStateWork w;
+  return soleState(d, w, x, u);
+}
+
+CentroidalOcp::SoleState CentroidalOcp::soleState(pinocchio::Data& d, SoleStateWork& w, const VectorXd& x, const VectorXd& u) const {
   const pinocchio::Model& model = robot_.model();
-  const VectorXd q = x.tail(kNq);
+  VectorXd& q = w.q;
+  q = x.tail(kNq);
   pinocchio::computeCentroidalMap(model, d, q);
   pinocchio::updateFramePlacements(model, d);
   SoleState out;
   out.com = d.com[0];
-  VectorXd v = VectorXd::Zero(kNv);
+  VectorXd& v = w.v;
+  v.setZero(kNv);
   if (u.size() == kNu) {
     Eigen::Matrix<double, 6, 1> rhs = mass_ * x.head<6>();
     rhs.noalias() -= d.Ag.rightCols(kNj) * u.tail(kNj);
@@ -177,13 +198,14 @@ CentroidalOcp::SoleState CentroidalOcp::soleState(pinocchio::Data& d, const Vect
     v.tail(kNj) = u.tail(kNj);
   }
   pinocchio::computeJointJacobians(model, d, q);
-  MatrixXd J = MatrixXd::Zero(6, kNv);
+  MatrixXd& J = w.J;
+  J.setZero(6, kNv);
   for (int i = 0; i < 2; ++i) {
     const auto frame = robot_.soleFrame(static_cast<Side>(i));
     out.pose[i] = d.oMf[frame];
     J.setZero();  // getFrameJacobian writes only the columns of the frame's support chain
     pinocchio::getFrameJacobian(model, d, frame, pinocchio::LOCAL, J);
-    out.velocity[i] = J * v;
+    out.velocity[i].noalias() = J * v;
   }
   return out;
 }
@@ -423,11 +445,14 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       w.dv_dh.setZero();
       w.dv_dh.topRows<6>() = w.lu.solve(mass_ * I6);   // m A_b^-1 (a Jacobian block, formed by LU solves)
       w.dv_dvj.setZero();
-      w.dv_dvj.topRows<6>() = -w.lu.solve(w.Aj);
+      w.solve_vj = w.lu.solve(w.Aj);
+      w.dv_dvj.topRows<6>() = -w.solve_vj;
       w.dv_dvj.bottomRows(kNj).setIdentity();
-      pinocchio::computeCentroidalDynamicsDerivatives(model, d, q, w.v, w.a0, w.dh_dq, w.dhdot_dq, w.dhdot_dv, w.dhdot_da);
+      w.qv = q;  // plain vector: called with a Block, these algorithms allocate temporaries (D-053)
+      pinocchio::computeCentroidalDynamicsDerivatives(model, d, w.qv, w.v, w.a0, w.dh_dq, w.dhdot_dq, w.dhdot_dv, w.dhdot_da);
       w.dv_dq.setZero();
-      w.dv_dq.topRows<6>() = -w.lu.solve(w.dh_dq);
+      w.solve_q = w.lu.solve(w.dh_dq);
+      w.dv_dq.topRows<6>() = -w.solve_q;
       w.Jcom = pinocchio::jacobianCenterOfMass(model, d, q, false);
       pinocchio::dIntegrate(model, q, w.dv, w.D0, pinocchio::ARG0);
       pinocchio::dIntegrate(model, q, w.dv, w.D1, pinocchio::ARG1);
@@ -435,8 +460,10 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       // ---- dynamics Jacobians ----------------------------------------------------------------------
       e.Fx.setZero();
       e.Fx.topLeftCorner<6, 6>().setIdentity();
-      for (int i = 0; i < 2; ++i)
-        e.Fx.block(3, 6, 3, kNv).noalias() += (s_.dt / mass_) * (-skew(f[i])) * (w.Jw[i].topRows<3>() - w.Jcom);
+      for (int i = 0; i < 2; ++i) {
+        w.jdiff = w.Jw[i].topRows<3>() - w.Jcom;
+        e.Fx.block(3, 6, 3, kNv).noalias() += (s_.dt / mass_) * (-skew(f[i])) * w.jdiff;
+      }
       e.Fx.block(6, 0, kNv, 6).noalias() = s_.dt * w.D1 * w.dv_dh;
       e.Fx.block(6, 6, kNv, kNv) = w.D0;
       e.Fx.block(6, 6, kNv, kNv).noalias() += s_.dt * w.D1 * w.dv_dq;
@@ -451,7 +478,7 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       // ---- constraint Jacobians ---------------------------------------------------------------------
       e.Gx.setZero();
       e.Gu.setZero();
-      pinocchio::computeForwardKinematicsDerivatives(model, d, q, w.v, w.a0);
+      pinocchio::computeForwardKinematicsDerivatives(model, d, w.qv, w.v, w.a0);
       for (int i = 0; i < 2; ++i) {
         const auto frame = robot_.soleFrame(static_cast<Side>(i));
         pinocchio::getFrameVelocityDerivatives(model, d, frame, pinocchio::LOCAL, w.dvq_l[i], w.dvv_l[i]);
@@ -480,10 +507,16 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
         const int rs = kRowSwing + i;
         const Eigen::RowVector3d rz = R[i].row(2);
         const Vector3d a = w.Jl[i].topRows<3>() * w.v;
-        e.Gu.block(rs, 12, 1, kNj).noalias() = w.Jw[i].row(2) * w.dv_dvj;
-        e.Gx.block(rs, 0, 1, 6).noalias() = w.Jw[i].row(2) * w.dv_dh;
+        w.jz = w.Jw[i].row(2);  // contiguous copy of the strided row (else Eigen copies it into a heap temporary per product)
+        e.Gu.block(rs, 12, 1, kNj).noalias() = w.jz * w.dv_dvj;
+        e.Gx.block(rs, 0, 1, 6).noalias() = w.jz * w.dv_dh;
         e.Gx.block(rs, 6, 1, kNv).noalias() = rz * w.dvq_l[i].topRows<3>();
-        e.Gx.block(rs, 6, 1, kNv).noalias() += (rz * w.Jl[i].topRows<3>()) * w.dv_dq;
+        w.row.noalias() = rz * w.Jl[i].topRows<3>();
+        // Accumulated in a contiguous row (a strided row destination makes Eigen allocate a temporary): the same kernel
+        // on the same initial value, so the same arithmetic (checked bitwise in closed loop, D-053).
+        w.grow = e.Gx.block(rs, 6, 1, kNv);
+        w.grow.noalias() += w.row * w.dv_dq;
+        e.Gx.block(rs, 6, 1, kNv) = w.grow;
         e.Gx.block(rs, 6, 1, kNv).noalias() -= (rz * skew(a)) * w.Jl[i].bottomRows<3>();
         e.Gx.block(rs, 6, 1, kNv) += s_.kz * w.Jw[i].row(2);
       }
@@ -501,8 +534,10 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       e.Hxx(i, i) = wi2;
     }
     const auto W2 = (tf * wx_.tail(kNv).array().square()).matrix();
-    e.gx.tail(kNv).noalias() = w.Jd.transpose() * W2.cwiseProduct(w.dq);
-    e.Hxx.bottomRightCorner(kNv, kNv).noalias() = w.Jd.transpose() * W2.asDiagonal() * w.Jd;
+    w.wdq = W2.cwiseProduct(w.dq);
+    e.gx.tail(kNv).noalias() = w.Jd.transpose() * w.wdq;
+    w.JdW = w.Jd.transpose() * W2.asDiagonal();
+    e.Hxx.bottomRightCorner(kNv, kNv).noalias() = w.JdW * w.Jd;
     if (!terminal) {
       // Swing-foot tracking: d p / d dq = J_LWA,lin; d log3(R_A^T R) / d dq = Jlog3 J_LOCAL,ang (= de_dq rows 3-5).
       const double wp = 1.0 / (s_.sigma_swing_pos * s_.sigma_swing_pos), wo = 1.0 / (s_.sigma_swing_ori * s_.sigma_swing_ori);

@@ -148,7 +148,7 @@ PlanGate judgePlan(const CentroidalOcp& ocp, const Eigen::VectorXd& x_init, cons
     }
   }
   // Stage 0: the stabilized stance rows at the MEASURED state (the rows the WBC's contact constraints mirror).
-  const auto ss = ocp.soleState(*ws.data, x_init, us[0]);
+  const auto ss = ocp.soleState(*ws.data, ws.sole, x_init, us[0]);
   ocp.evaluate(0, x_init, us[0], false, ws.e[0]);
   for (int i = 0; i < 2; ++i) {
     if (!ocp.stance(0, static_cast<model::Side>(i))) continue;

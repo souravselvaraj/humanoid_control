@@ -4,6 +4,9 @@
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
+#include <cstdlib>
+
+#include <execinfo.h>
 
 extern "C" {
 void* __libc_malloc(std::size_t);
@@ -17,12 +20,29 @@ namespace {
 // Counting is per thread: only allocations made by the thread that called startCountingAllocations() are
 // counted (a concurrent worker thread, e.g. the MPC in the realtime scheduler, is not).
 thread_local bool t_counting = false;
+thread_local bool t_in_trace = false;
 std::atomic<long> g_count{0};
 unsigned long g_sizes[16];
+// Diagnostics: with HC_MALLOC_TRACE_SIZE=n, a counted allocation of n bytes prints its call stack to stderr (glibc
+// backtrace; symbol names need -rdynamic or addr2line on the printed addresses).
+long traceSize() {
+  static const long n = [] {
+    const char* e = std::getenv("HC_MALLOC_TRACE_SIZE");
+    return e ? std::atol(e) : -1L;
+  }();
+  return n;
+}
 inline void note(std::size_t n = 0) {
-  if (t_counting) {
+  if (t_counting && !t_in_trace) {
     const long i = g_count.fetch_add(1, std::memory_order_relaxed);
     if (i < 16) g_sizes[i] = n;
+    if (traceSize() >= 0 && static_cast<long>(n) == traceSize()) {
+      t_in_trace = true;
+      void* frames[24];
+      const int k = backtrace(frames, 24);
+      backtrace_symbols_fd(frames, k, 2);
+      t_in_trace = false;
+    }
   }
 }
 }  // namespace

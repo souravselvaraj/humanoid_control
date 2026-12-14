@@ -120,6 +120,11 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   };
   SoleState soleState(const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;
   SoleState soleState(pinocchio::Data& d, const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;  // caller's workspace
+  struct SoleStateWork {  // caller's buffers (no allocation once sized; D-053)
+    Eigen::VectorXd q, v;
+    Eigen::MatrixXd J;
+  };
+  SoleState soleState(pinocchio::Data& d, SoleStateWork& w, const Eigen::VectorXd& x, const Eigen::VectorXd& u) const;
 
   // Diagnostics (allocates; NOT for real-time use; D-047): stage k's cost by group and its active constraints at
   // (x, u) (u ignored at k = N). Groups of 1/2 |W (.)|^2, terminal factor included: hbar lin, hbar ang, base

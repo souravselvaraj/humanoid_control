@@ -91,6 +91,7 @@ struct GateWorkspace {
   Eigen::VectorXd d;
   std::vector<Eigen::VectorXd> dk;          // per-stage defect F(x_k, u_k) (-) x_k+1 (D-053: stages may run in parallel)
   std::unique_ptr<pinocchio::Data> data;   // stage-0 sole state at the measured state (no Data construction per call)
+  CentroidalOcp::SoleStateWork sole;       // ... and its buffers
   void allocate(const CentroidalOcp& ocp);
 };
 
