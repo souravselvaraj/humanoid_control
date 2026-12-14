@@ -35,6 +35,9 @@
 #include <string>
 #include <vector>
 
+#include <pthread.h>
+#include <sched.h>
+
 using namespace hc;
 
 namespace {
@@ -116,6 +119,8 @@ int main(int argc, char** argv) {
   std::vector<PacketWindow> packet_windows;  // D-050: sensor-stream faults (corrupt | drop | outage | delay | reorder | intermittent)
   double packet_delay = 0.015;
   int packet_period = 10;
+  std::string mpc_timing_csv;   // D-053: one row per MPC request (phase times, request/worker/receipt stamps) + activations
+  int cpu_rt = -1, cpu_mpc = -1;  // D-053: pin the control (RT) thread and the MPC worker (own threads only; unprivileged)
   double drift_pos[2] = {0.0, 0.0};  // synthetic horizontal base-position ramp [m/s] on the ground-truth state (diagnostics)  // kf | ctl | both: the true bias removed for that consumer
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
@@ -183,6 +188,9 @@ int main(int argc, char** argv) {
     }      // ... the true IMU orientation bias removed       // WBC pelvis orientation reference absolute (planner heading, initial tilt)
     else if (a == "--print-footholds") print_footholds = true;
     else if (a == "--realtime") realtime = true;
+    else if (a == "--mpc-timing-csv") mpc_timing_csv = next();
+    else if (a == "--cpu-rt") cpu_rt = std::stoi(next());
+    else if (a == "--cpu-mpc") cpu_mpc = std::stoi(next());
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--push") for (double& p : push) p = std::stod(next());
     else if (a == "--csv") csv_path = next();
@@ -233,6 +241,13 @@ int main(int argc, char** argv) {
   ctl.own_fallback = !use_safety;  // with the supervisor, it decides the fallback (D-035)
   ctl.use_policy_references = ccfg.getBool("mpc.use_policy_references", true);
   ctl.use_policy_feedforward = ccfg.getBool("mpc.use_policy_feedforward", true);
+  if (cpu_rt >= 0) {  // the calling (control) thread; the simulator runs in it too
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu_rt, &set);
+    if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0) throw std::runtime_error("cannot pin the control thread");
+  }
+  ctl.setWorkerCpu(cpu_mpc);
   if (realtime) ctl.setScheduler(controllers::MpcScheduler::Realtime);
   ctl.diag_absolute_base_reference = abs_base_ref;
   if (gait == "stand") ctl.setGait(planning::GaitMode::Stand);
@@ -356,6 +371,24 @@ int main(int argc, char** argv) {
   long non_foot = 0;
   const auto wall0 = std::chrono::steady_clock::now();
   const long n_ticks = std::lround(duration / dt);
+  // D-053 request timing rows, preallocated (no allocation or I/O in the loop; written after the run).
+  struct TimingRow {
+    double t;
+    bool stepping;
+    controllers::MpcWbcStatus::RequestTiming rt;
+    mpc::MpcTickInfo info;
+  };
+  struct ActivationRow {
+    double t;
+    std::uint64_t seq;
+    std::int64_t request_ns, activated_ns;
+  };
+  std::vector<TimingRow> timing_rows;
+  std::vector<ActivationRow> activation_rows;
+  if (!mpc_timing_csv.empty()) {
+    timing_rows.reserve(static_cast<std::size_t>(n_ticks / 5 + 16));
+    activation_rows.reserve(static_cast<std::size_t>(n_ticks / 5 + 16));
+  }
   // Realtime pacing (--realtime): each tick starts at an absolute monotonic deadline (clock_nanosleep,
   // unprivileged; no scheduler or CPU changes). Simulated time advances with wall time.
   Stats tick_us, wake_late_us, arrival_ms;
@@ -521,6 +554,12 @@ int main(int argc, char** argv) {
     }
     wbc_us.add(out.total_us);
     reg_stats.add(ctl.wbc(), out);
+    if (!mpc_timing_csv.empty()) {
+      if (s.mpc_ticked && timing_rows.size() < timing_rows.capacity())
+        timing_rows.push_back({t, ctl.planner().mode() != planning::GaitMode::Stand, s.last_request, s.mpc_info});
+      if (s.policy_activated && activation_rows.size() < activation_rows.capacity())
+        activation_rows.push_back({t, s.activated_seq, s.activated_request_ns, s.activated_ns});
+    }
     if (s.mpc_ticked) {
       if (realtime) arrival_ms.add(1e3 * s.last_arrival_age);
       (s.mpc_ticks == 1 ? mpc_cold : mpc_us).add(s.mpc_info.total_us);
@@ -654,6 +693,44 @@ int main(int argc, char** argv) {
       std::printf("FALL detected at t = %.3f s (base height %.3f m)\n", g.t, g.q(2));
       break;
     }
+  }
+  if (!mpc_timing_csv.empty()) {
+    FILE* f = std::fopen(mpc_timing_csv.c_str(), "w");
+    if (!f) throw std::runtime_error("cannot open " + mpc_timing_csv);
+    // Times in us. Request path (monotonic): build = request handed over - request start; queue = worker start - handed over;
+    // compute = solve done - worker start; handoff = output published - solve done; req_to_pub = output published - request
+    // start; arrival = received by the control thread - request start. Phases: CentroidalMpc (MpcPhaseTimes).
+    std::fprintf(f, "kind,t,seq,stepping,cold,published,reason,status,iterations,extra,trigger,budget_refused,reseeded,shifted,stance0,"
+                    "horizon_swing,transition_near,qp_iterations,deriv_passes,value_passes,gate_passes,sqp_calls,"
+                    "build_us,queue_us,compute_us,handoff_us,req_to_pub_us,arrival_us,"
+                    "measured_state,shift,plan_sampling,reference_inputs,ocp_config,eval_derivatives,eval_values,linearize,qp_project,"
+                    "qp_recreate,qp_pack,qp_solve,qp_unpack,qp_recover,qp_scale,qp_check,line_search,residuals,sqp_logging,sqp_total,gate,"
+                    "policy_copy,mpc_total,it0_us,it1_us,it2_us,it3_us,it0_qp,it1_qp,it2_qp,it3_qp,it0_qpsolve,it1_qpsolve,it2_qpsolve,"
+                    "it3_qpsolve\n");
+    auto us = [](std::int64_t a, std::int64_t b) { return 1e-3 * static_cast<double>(a - b); };
+    for (const auto& r : timing_rows) {
+      const auto& i = r.info;
+      const auto& p = i.phases;
+      std::fprintf(f, "req,%.3f,%llu,%d,%d,%d,%s,%s,%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f", r.t,
+                   static_cast<unsigned long long>(r.rt.seq), r.stepping, i.cold, i.published, i.published ? "-" : i.reason,
+                   ocp::toString(i.status), i.iterations, i.extra_iterations, i.extra_trigger[0] ? i.extra_trigger : "-", i.budget_refused,
+                   i.reseeded, i.shifted, i.stance0, i.horizon_swing, i.transition_near, p.qp_iterations, p.eval_derivative_passes,
+                   p.eval_value_passes, p.gate_passes, p.sqp_calls, us(r.rt.request_published_ns, r.rt.request_ns),
+                   us(r.rt.worker_start_ns, r.rt.request_published_ns), us(r.rt.solve_done_ns, r.rt.worker_start_ns),
+                   us(r.rt.output_published_ns, r.rt.solve_done_ns), us(r.rt.output_published_ns, r.rt.request_ns),
+                   us(r.rt.received_ns, r.rt.request_ns));
+      const double ph[] = {p.measured_state, p.shift, p.plan_sampling, p.reference_inputs, p.ocp_config, p.eval_derivatives, p.eval_values,
+                           p.linearize, p.qp_project, p.qp_recreate, p.qp_pack, p.qp_solve, p.qp_unpack, p.qp_recover, p.qp_scale,
+                           p.qp_check, p.line_search, p.residuals, p.sqp_logging, p.sqp_total, p.gate, p.policy_copy, p.total};
+      for (double v : ph) std::fprintf(f, ",%.1f", v);
+      for (float v : p.iter_us) std::fprintf(f, ",%.1f", static_cast<double>(v));
+      for (int v : p.iter_qp_iterations) std::fprintf(f, ",%d", v);
+      for (float v : p.iter_qp_solve_us) std::fprintf(f, ",%.1f", static_cast<double>(v));
+      std::fprintf(f, "\n");
+    }
+    for (const auto& a : activation_rows)
+      std::fprintf(f, "act,%.3f,%llu,,,,,,,,,,,,,,,,,,,,,,,,,%.1f\n", a.t, static_cast<unsigned long long>(a.seq), us(a.activated_ns, a.request_ns));
+    std::fclose(f);
   }
   if (csv) std::fclose(csv);
   if (diag) std::fclose(diag);

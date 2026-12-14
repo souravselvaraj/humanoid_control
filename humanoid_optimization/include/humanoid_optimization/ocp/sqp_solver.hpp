@@ -103,6 +103,7 @@ struct SqpIterationInfo {
   double directional_derivative = 0.0;  // D used in the Armijo test (must be < 0 for descent)
   double penalty = 0.0;
   NlpResiduals nlp;      // at the new iterate
+  double time_us = 0.0;  // wall time of the iteration: QP, step, evaluation and linearization at the new iterate, residuals
 };
 
 // Wall-clock breakdown of one solve() in microseconds, accumulated over its iterations.

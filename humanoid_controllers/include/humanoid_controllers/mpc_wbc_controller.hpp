@@ -91,6 +91,22 @@ struct MpcWbcStatus {
   long outputs_lost = 0;               // worker outputs overwritten before the RT thread collected them
   int max_shift = 0;                   // largest warm-start shift of a solve [stages] (elapsed time between solves)
   double last_arrival_age = 0.0;       // arrival time - t0 of the last policy [s]
+  // End-to-end timing of the last collected MPC request on the monotonic wall clock (D-053; never simulation time).
+  // Realtime: RT thread (request, received), worker (start, solve done, output published). Lockstep: the inline solve
+  // (request = worker start, solve done = output published = received).
+  struct RequestTiming {
+    std::uint64_t seq = 0;
+    std::int64_t request_ns = 0;            // RT thread: start of the request (state and planner copied)
+    std::int64_t request_published_ns = 0;  // RT thread: request handed over
+    std::int64_t worker_start_ns = 0;       // worker: request taken
+    std::int64_t solve_done_ns = 0;         // worker: CentroidalMpc returned (plan copied into the output policy)
+    std::int64_t output_published_ns = 0;   // worker: output handed over
+    std::int64_t received_ns = 0;           // RT thread: output collected
+  };
+  RequestTiming last_request;
+  bool policy_activated = false;       // a pending policy became active this tick
+  std::uint64_t activated_seq = 0;     // its request sequence number
+  std::int64_t activated_request_ns = 0, activated_ns = 0;  // its request time and the activation time (monotonic)
   // Gait
   int steps = 0;
   bool late_touchdown_timeout = false;
@@ -124,6 +140,9 @@ class MpcWbcController {
   void setScheduler(MpcScheduler s);
   // Fault injection (realtime scheduler): the worker sleeps this long before its next solve (M8 tests).
   void injectWorkerStall(double seconds) { stall_s_.store(seconds, std::memory_order_release); }
+  // Realtime scheduler: pin the MPC worker thread to this CPU (pthread affinity of our own thread; unprivileged).
+  // -1: no pinning. Call before setScheduler().
+  void setWorkerCpu(int cpu) { worker_cpu_ = cpu; }
   // Fault injection (D-043): the next kinematic touchdown of `side` is accepted `seconds` after it is first detected
   // (a late detection: the foot is on the ground, the WBC keeps it swinging); or the next swing of `side` is declared
   // touched down as soon as the planner accepts touchdowns (phase >= touchdown_window), wherever the foot is (a
@@ -204,9 +223,13 @@ class MpcWbcController {
   std::array<mpc::MpcPolicy, kPendingSlots> pending_;
   std::array<double, kPendingSlots> pending_at_{};
   std::array<bool, kPendingSlots> pending_used_{};
+  std::array<std::uint64_t, kPendingSlots> pending_seq_{};       // request sequence number (D-053)
+  std::array<std::int64_t, kPendingSlots> pending_request_ns_{};  // request time, monotonic (D-053)
+  int worker_cpu_ = -1;
   // Realtime scheduler: inputs to and outputs from the MPC worker (preallocated slots).
   struct MpcInput {
     std::uint64_t seq = 0;
+    std::int64_t request_ns = 0, request_published_ns = 0;  // monotonic (D-053)
     bool initialize = false;
     double t = 0.0;
     Eigen::VectorXd q, v;
@@ -217,6 +240,7 @@ class MpcWbcController {
     std::uint64_t skipped_inputs = 0;  // inputs the worker never took before this one
     double t0 = 0.0;
     bool published = false;
+    std::int64_t request_ns = 0, request_published_ns = 0, worker_start_ns = 0, solve_done_ns = 0, output_published_ns = 0;
     mpc::MpcTickInfo info;
     mpc::MpcPolicy policy;
   };
@@ -234,6 +258,7 @@ class MpcWbcController {
   int freePendingSlot();
   void activateDuePolicies(double t);
   void publishPending(int slot, double t);
+  void lockstepTiming(std::int64_t request_ns, int slot);
   double mpc_start_ = 1.0, mpc_period_ = 0.02, policy_delay_ = 0.02, next_mpc_ = 0.0, unload_time_ = 0.1;
   double recovery_start_ = 0.0;
   double stale_since_ = -1.0;  // [s] start of the current stale streak (< 0: none)

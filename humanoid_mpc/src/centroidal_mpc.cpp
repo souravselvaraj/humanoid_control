@@ -73,14 +73,18 @@ void CentroidalMpc::stateReference(const planning::PlanSample& ps, Eigen::Vector
 }
 
 void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
+  const auto t_cfg = std::chrono::steady_clock::now();
+  double sampling_us = 0.0, refin_us = 0.0;
   const int N = s_.ocp.N;
   const double dt = s_.ocp.dt;
   transition_near_ = false;
   for (int k = 0; k <= N; ++k) {
     // Contact mode and foot targets of stage k from the plan at the stage MIDPOINT (the mode holding over
     // most of [t_k, t_k+1); robust to round-off at the boundaries); state reference at the node t_k.
+    const auto t_s = std::chrono::steady_clock::now();
     const planning::PlanSample pm = plan.sample(t + (k < N ? (k + 0.5) * dt : k * dt));
     const planning::PlanSample ps = plan.sample(t + k * dt);
+    sampling_us += usSince(t_s);
     ocp_->setStance(k, pm.foot[0].stance, pm.foot[1].stance);
     for (int i = 0; i < 2; ++i) {
       const planning::FootPlan& f = pm.foot[static_cast<std::size_t>(i)];
@@ -98,9 +102,11 @@ void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
     stateReference(ps, x_ref_);
     ocp_->setStateReference(k, x_ref_);
     if (k < N) {
+      const auto t_r = std::chrono::steady_clock::now();
       ocp_->setInputReference(k, s_.lip_input_reference
                                      ? ocp_->referenceInput(x_ref_, pm.foot[0].stance, pm.foot[1].stance, pm.com_acc, pm.zmp)
                                      : ocp_->referenceInput(x_ref_, pm.foot[0].stance, pm.foot[1].stance));
+      refin_us += usSince(t_r);
       // A stage whose contact mode differs from the guess's gets the reference wrenches (the guess's
       // wrench on a newly swinging foot would violate the swing equality by its full size).
       auto& g = guess_stance_[static_cast<std::size_t>(k)];
@@ -111,6 +117,9 @@ void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
     }
     guess_stance_[static_cast<std::size_t>(k)] = {pm.foot[0].stance, pm.foot[1].stance};
   }
+  ph_.plan_sampling += sampling_us;
+  ph_.reference_inputs += refin_us;
+  ph_.ocp_config += usSince(t_cfg) - sampling_us - refin_us;
 }
 
 namespace {
@@ -127,11 +136,18 @@ MpcTickInfo CentroidalMpc::initialize(double t, const Eigen::VectorXd& q, const 
     reseed_ = true;
     return info;
   }
+  entry_ = std::chrono::steady_clock::now();
+  ph_ = MpcPhaseTimes{};
   measuredState(q, v, x_);
+  ph_.measured_state = usSince(entry_);
   configure(t, plan);
+  const auto t_seed = std::chrono::steady_clock::now();
   for (int k = 0; k <= s_.ocp.N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
   for (int k = 0; k < s_.ocp.N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
-  return solveAndPublish(t, s_.cold_start_iterations, out);
+  ph_.shift = usSince(t_seed);
+  MpcTickInfo info = solveAndPublish(t, s_.cold_start_iterations, out);
+  info.cold = true;
+  return info;
 }
 
 MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eigen::VectorXd& v, const planning::GaitPlanner& plan,
@@ -142,7 +158,11 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
     reseed_ = true;  // the next valid tick starts from its own measurement
     return info;
   }
+  entry_ = std::chrono::steady_clock::now();
+  ph_ = MpcPhaseTimes{};
   measuredState(q, v, x_);
+  ph_.measured_state = usSince(entry_);
+  const auto t_shift = std::chrono::steady_clock::now();
   // Shift the warm start by the elapsed time since its stage 0 (whole stages; D-041): one stage when every MPC
   // period is solved, more after skipped requests or a stall. Beyond the horizon (or backwards): re-seed.
   if (!reseed_) {
@@ -157,12 +177,15 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
   } else {
     last_shift_ = -1;
   }
+  ph_.shift = usSince(t_shift);
   configure(t, plan);
   const bool reseeded = reseed_;
   if (reseed_) {  // previous tick rejected: start from this tick's measurement and the references
+    const auto t_seed = std::chrono::steady_clock::now();
     for (int k = 0; k <= s_.ocp.N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
     for (int k = 0; k < s_.ocp.N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
     reseed_ = false;
+    ph_.shift += usSince(t_seed);
   }
   MpcTickInfo info = solveAndPublish(t, reseeded ? s_.iterations_after_reject : s_.iterations, out);
   info.reseeded = reseeded;
@@ -208,6 +231,7 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
   const auto ts = std::chrono::steady_clock::now();
   const ocp::SqpResult r = solver_->solve(x_, xs_, us_, ss);
   info.solve_us = usSince(ts);
+  addSqp(r);
   info.status = r.status;
   info.iterations = r.iterations;
   info.stationarity = r.residuals.stationarity;
@@ -219,6 +243,8 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
   bool usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
   // The gate runs on every plan, independently of the solver's status (D-041); publication needs both.
   info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_);
+  ph_.gate += info.gate.gate_us;
+  ++ph_.gate_passes;
   // Adaptive RTI (D-052): bounded extra iterations on a contact transition near the start of the horizon or a rejection
   // that iterating reduces, within the measured time budget. The gate's criteria are not changed.
   auto nonlinear = [](const char* why) {
@@ -237,6 +263,7 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
     ocp::SqpSettings s1 = ss;
     s1.max_iterations = 1;
     const ocp::SqpResult r1 = solver_->solve(x_, xs_, us_, s1);
+    addSqp(r1);
     ++info.extra_iterations;
     if (info.extra_trigger[0] == '\0') info.extra_trigger = by_gate ? "gate" : "transition";
     info.iterations += r1.iterations;
@@ -246,10 +273,13 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
     info.status = status;
     usable = status == ocp::SqpStatus::Converged || status == ocp::SqpStatus::IterationLimit;
     info.gate = judgePlan(*ocp_, x_, xs_, us_, s_.gate, gate_ws_);
+    ph_.gate += info.gate.gate_us;
+    ++ph_.gate_passes;
   }
   info.published = usable && info.gate.pass;
   info.reason = !usable ? "solver" : info.gate.reason;
   const int N = s_.ocp.N;
+  const auto t_copy = std::chrono::steady_clock::now();
   if (info.published) {
     for (int k = 0; k <= N; ++k) {
       out.xs[static_cast<std::size_t>(k)] = xs_[static_cast<std::size_t>(k)];
@@ -263,6 +293,7 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
     out.valid = true;
     ++out.seq;
   }
+  ph_.policy_copy = usSince(t_copy);
   // Warm start of the next tick (D-041). The iterate refers to t (its stage 0); update() shifts it by the time that
   // actually elapses. A plan the gate rejected on a physical criterion (dynamics defect, constraint, stance row) is
   // finite and one RTI iteration from consistent: continuing from it lets the next iteration contract the residual.
@@ -273,7 +304,47 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, MpcPolicy& 
   if (unusable) reseed_ = true;
   guess_t0_ = t;
   info.total_us = usSince(t0);
+  // Tags (D-053): stage-0 contact mode, a swing stage in the horizon, a contact transition near the start.
+  info.stance0 = static_cast<std::uint8_t>((ocp_->stance(0, Side::Left) ? 1 : 0) | (ocp_->stance(0, Side::Right) ? 2 : 0));
+  for (int k = 0; k <= N && !info.horizon_swing; ++k)
+    info.horizon_swing = !ocp_->stance(k, Side::Left) || !ocp_->stance(k, Side::Right);
+  info.transition_near = transition_near_;
+  ph_.total = usSince(entry_);
+  info.phases = ph_;
   return info;
+}
+
+void CentroidalMpc::addSqp(const ocp::SqpResult& r) {
+  const ocp::SqpTimings& tm = r.timings;
+  ph_.eval_derivatives += tm.evaluate_derivatives;
+  ph_.eval_values += tm.evaluate_values;
+  ph_.linearize += tm.linearize;
+  ph_.qp_project += tm.qp_project;
+  ph_.qp_recreate += tm.qp_recreate;
+  ph_.qp_pack += tm.qp_pack;
+  ph_.qp_solve += tm.qp_solve;
+  ph_.qp_unpack += tm.qp_unpack;
+  ph_.qp_recover += tm.qp_recover;
+  ph_.qp_scale += tm.qp_scale;
+  ph_.qp_check += tm.qp_check;
+  ph_.line_search += tm.line_search;
+  ph_.residuals += tm.residuals;
+  ph_.sqp_logging += tm.logging;
+  ph_.sqp_total += r.time_total_us;
+  ph_.eval_derivative_passes += tm.evaluations_derivatives;
+  ph_.eval_value_passes += tm.evaluations_values;
+  ph_.qp_iterations += r.qp_iterations;
+  ++ph_.sqp_calls;
+  // Per-iteration records, appended in request order (adaptive iterations follow the base ones).
+  int base = 0;
+  while (base < MpcPhaseTimes::kMaxIter && ph_.iter_us[static_cast<std::size_t>(base)] > 0.0f) ++base;
+  for (const auto& it : solver_->iterationLog()) {
+    if (base >= MpcPhaseTimes::kMaxIter) break;
+    const auto b = static_cast<std::size_t>(base++);
+    ph_.iter_us[b] = static_cast<float>(it.time_us > 0.0 ? it.time_us : 1e-3);
+    ph_.iter_qp_solve_us[b] = static_cast<float>(it.qp.solve_us);
+    ph_.iter_qp_iterations[b] = it.qp.iterations;
+  }
 }
 
 }  // namespace hc::mpc

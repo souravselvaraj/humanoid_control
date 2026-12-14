@@ -472,6 +472,7 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
     tm.residuals += usSince(t);
 
     t = Clock::now();
+    info.time_us = usSince(t_iteration);
     log_.push_back(info);
     tm.logging += usSince(t);
     result.iterations = it + 1;

@@ -20,6 +20,8 @@
 #include <pinocchio/multibody/data.hpp>
 
 #include <array>
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -48,6 +50,34 @@ struct MpcSettings {
   GateSettings gate;
 };
 
+// Monotonic wall clock [ns] for deadline accounting (steady_clock; never simulation time; D-053).
+inline std::int64_t monotonicNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Wall-clock phase times of one MPC request [us] (D-053), summed over every SQP iteration and gate pass of the request.
+// Fixed size: it crosses the realtime scheduler's triple buffer inside MpcTickInfo.
+struct MpcPhaseTimes {
+  double measured_state = 0.0;    // centroidal momentum of the measured state
+  double shift = 0.0;             // warm-start shift (or re-seed)
+  double plan_sampling = 0.0;     // GaitPlanner::sample over the horizon (configure)
+  double reference_inputs = 0.0;  // CentroidalOcp::referenceInput over the horizon (configure)
+  double ocp_config = 0.0;        // the rest of configure (stage data, state references, guess repair)
+  // SQP (ocp::SqpTimings, summed over solve() calls)
+  double eval_derivatives = 0.0, eval_values = 0.0, linearize = 0.0;
+  double qp_project = 0.0, qp_recreate = 0.0, qp_pack = 0.0, qp_solve = 0.0, qp_unpack = 0.0, qp_recover = 0.0, qp_scale = 0.0;
+  double qp_check = 0.0, line_search = 0.0, residuals = 0.0, sqp_logging = 0.0;
+  double sqp_total = 0.0;         // solve() wall time (includes the above)
+  double gate = 0.0;              // every gate pass of the request
+  double policy_copy = 0.0;       // copying a published plan into the output policy
+  double total = 0.0;             // entry of update()/initialize() to return
+  int eval_derivative_passes = 0, eval_value_passes = 0, gate_passes = 0, sqp_calls = 0, qp_iterations = 0;
+  // Per SQP iteration of the request (first kMaxIter): wall time, QP interior-point iterations, HPIPM solve time.
+  static constexpr int kMaxIter = 4;
+  std::array<float, kMaxIter> iter_us{}, iter_qp_solve_us{};
+  std::array<int, kMaxIter> iter_qp_iterations{};
+};
+
 struct MpcTickInfo {
   bool published = false;
   const char* reason = "";           // rejection reason: "solver" or the gate's criterion
@@ -62,6 +92,11 @@ struct MpcTickInfo {
   double total_us = 0.0;             // configuration + SQP + gate + publication [us]
   double stationarity = 0.0, primal = 0.0;
   PlanGate gate;
+  // Tags of the request (D-053 latency analysis): stage-0 stance (bit 0 left, bit 1 right), a swing stage anywhere in the
+  // horizon (walking), a contact mode of stages 0..2 changed against the warm start (transition).
+  std::uint8_t stance0 = 3;
+  bool horizon_swing = false, transition_near = false, cold = false;
+  MpcPhaseTimes phases;
 };
 
 // Fault injection (tests and experiments, review finding 2): corrupt the solved plan before the gate.
@@ -105,6 +140,9 @@ class CentroidalMpc {
   void configure(double t, const planning::GaitPlanner& plan);
   void stateReference(const planning::PlanSample& ps, Eigen::VectorXd& x_ref) const;
   MpcTickInfo solveAndPublish(double t, int iterations, MpcPolicy& out);
+  void addSqp(const ocp::SqpResult& r);  // accumulates a solve()'s timings into ph_
+  MpcPhaseTimes ph_;                     // phase times of the current request (reset on entry)
+  std::chrono::steady_clock::time_point entry_;
 
   const model::RobotModel& robot_;
   MpcSettings s_;

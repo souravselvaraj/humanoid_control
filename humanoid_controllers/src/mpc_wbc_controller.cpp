@@ -10,6 +10,10 @@
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
+#include <string>
+
+#include <pthread.h>
+#include <sched.h>
 #include <utility>
 
 namespace hc::controllers {
@@ -217,6 +221,13 @@ void MpcWbcController::setScheduler(MpcScheduler sched) {
   out_ = std::make_unique<common::TripleBuffer<MpcOutput>>(out);
   stop_.store(false, std::memory_order_release);
   worker_ = std::thread([this] { workerLoop(); });
+  if (worker_cpu_ >= 0) {  // our own thread's affinity (no privilege, no scheduler or system change)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(worker_cpu_, &set);
+    if (pthread_setaffinity_np(worker_.native_handle(), sizeof(set), &set) != 0)
+      throw std::runtime_error("MpcWbcController: cannot pin the MPC worker to CPU " + std::to_string(worker_cpu_));
+  }
 }
 
 // The MPC worker (realtime scheduler): owns mpc_ exclusively; takes the most recent input, solves, publishes.
@@ -230,14 +241,20 @@ void MpcWbcController::workerLoop() {
     if (fticks > 0) mpc_->injectPlanFault(static_cast<mpc::PlanFault>(fault_kind_.load(std::memory_order_relaxed)), fticks);
     const double stall = stall_s_.exchange(0.0, std::memory_order_acq_rel);
     if (stall > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(stall));  // injected fault
+    const std::int64_t start_ns = mpc::monotonicNs();
     const MpcInput& in = in_->front();
     MpcOutput& o = out_->back();
     o.skipped_inputs = in.seq > worker_last_seq_ + 1 ? in.seq - worker_last_seq_ - 1 : 0;
     worker_last_seq_ = in.seq;
     o.seq = in.seq;
     o.t0 = in.t;
+    o.request_ns = in.request_ns;
+    o.request_published_ns = in.request_published_ns;
+    o.worker_start_ns = start_ns;
     o.info = in.initialize ? mpc_->initialize(in.t, in.q, in.v, in.planner, o.policy) : mpc_->update(in.t, in.q, in.v, in.planner, o.policy);
     o.published = o.info.published;
+    o.solve_done_ns = mpc::monotonicNs();
+    o.output_published_ns = o.solve_done_ns;  // the hand-over itself is an index exchange (no copy)
     out_->publish();
   }
 }
@@ -262,6 +279,8 @@ void MpcWbcController::collectWorkerOutput(double t) {
   const std::uint64_t gap = o.seq - last_taken_seq_ - 1;
   st_.outputs_lost += static_cast<long>(gap > o.skipped_inputs ? gap - o.skipped_inputs : 0);
   last_taken_seq_ = o.seq;
+  st_.last_request = {o.seq, o.request_ns, o.request_published_ns, o.worker_start_ns, o.solve_done_ns, o.output_published_ns,
+                      mpc::monotonicNs()};
   st_.max_shift = std::max(st_.max_shift, o.info.shifted);
   st_.mpc_info = o.info;
   st_.mpc_ticked = true;
@@ -272,9 +291,20 @@ void MpcWbcController::collectWorkerOutput(double t) {
   const int slot = freePendingSlot();
   pending_[static_cast<std::size_t>(slot)] = o.policy;  // same dimensions: no allocation
   pending_used_[static_cast<std::size_t>(slot)] = true;
+  pending_seq_[static_cast<std::size_t>(slot)] = o.seq;
+  pending_request_ns_[static_cast<std::size_t>(slot)] = o.request_ns;
   const double due = o.t0 + policy_delay_;
   if (t > due + 1e-9) ++st_.deadline_misses;
   pending_at_[static_cast<std::size_t>(slot)] = std::max(due, t);
+}
+
+// Lockstep: the request is solved inline; its stamps are the solve's (D-053).
+void MpcWbcController::lockstepTiming(std::int64_t request_ns, int slot) {
+  const std::int64_t done = mpc::monotonicNs();
+  ++input_seq_;
+  st_.last_request = {input_seq_, request_ns, request_ns, request_ns, done, done, done};
+  pending_seq_[static_cast<std::size_t>(slot)] = input_seq_;
+  pending_request_ns_[static_cast<std::size_t>(slot)] = request_ns;
 }
 
 int MpcWbcController::freePendingSlot() {
@@ -300,6 +330,10 @@ void MpcWbcController::activateDuePolicies(double t) {
   }
   if (best < 0) return;
   std::swap(active_, pending_[static_cast<std::size_t>(best)]);  // vectors swap buffers: no allocation
+  st_.policy_activated = true;
+  st_.activated_seq = pending_seq_[static_cast<std::size_t>(best)];
+  st_.activated_request_ns = pending_request_ns_[static_cast<std::size_t>(best)];
+  st_.activated_ns = mpc::monotonicNs();
   for (int k = 0; k < kPendingSlots; ++k)  // the activated one and any older due ones are consumed
     if (pending_used_[static_cast<std::size_t>(k)] && pending_at_[static_cast<std::size_t>(k)] <= t + 1e-9)
       pending_used_[static_cast<std::size_t>(k)] = false;
@@ -794,6 +828,7 @@ void MpcWbcController::setPolicyReferences(double t) {
 
 const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotState& state, common::MotorCommand& cmd) {
   st_.mpc_ticked = false;
+  st_.policy_activated = false;
   // Guard (review finding 3): an invalid state never reaches Pinocchio, the planner, the MPC or the WBC. The
   // tick is a controller failure (bounded torque reuse; the safety supervisor decides beyond that).
   const bool state_ok = common::stateUsable(state, robot_.model().nq, robot_.model().nv);
@@ -860,17 +895,21 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     planner_.update(t, {false, false}, {wbc_->contactAnchor(0), wbc_->contactAnchor(1)});
     if (scheduler_ == MpcScheduler::Realtime) {  // cold start on the worker; the WBC stands meanwhile
       MpcInput& in = in_->back();
+      in.request_ns = mpc::monotonicNs();
       in.seq = ++input_seq_;
       in.initialize = true;
       in.t = t;
       in.q = state.q;
       in.v = state.v;
       in.planner = planner_;
+      in.request_published_ns = mpc::monotonicNs();
       in_->publish();
     } else {
       const int slot = freePendingSlot();
       const common::RobotState& ms = diag_mpc_state != nullptr ? *diag_mpc_state : state;
+      const std::int64_t req = mpc::monotonicNs();
       st_.mpc_info = mpc_->initialize(t, ms.q, ms.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+      lockstepTiming(req, slot);
       st_.mpc_ticked = true;
       ++st_.mpc_ticks;
       if (st_.mpc_info.published) {
@@ -894,17 +933,21 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     if (t >= next_mpc_ - 1e-9) {
       if (scheduler_ == MpcScheduler::Realtime) {  // hand this tick's state and plan to the worker
         MpcInput& in = in_->back();
+        in.request_ns = mpc::monotonicNs();
         in.seq = ++input_seq_;
         in.initialize = false;
         in.t = t;
         in.q = state.q;
         in.v = state.v;
         in.planner = planner_;
+        in.request_published_ns = mpc::monotonicNs();
         in_->publish();
       } else {
         const int slot = freePendingSlot();
         const common::RobotState& ms = diag_mpc_state != nullptr ? *diag_mpc_state : state;
+        const std::int64_t req = mpc::monotonicNs();
         st_.mpc_info = mpc_->update(t, ms.q, ms.v, planner_, pending_[static_cast<std::size_t>(slot)]);
+        lockstepTiming(req, slot);
         st_.max_shift = std::max(st_.max_shift, st_.mpc_info.shifted);
         st_.mpc_ticked = true;
         ++st_.mpc_ticks;
