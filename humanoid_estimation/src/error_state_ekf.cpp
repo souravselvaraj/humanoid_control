@@ -245,6 +245,7 @@ void ErrorStateEkf::update(const common::RobotObservation& obs, const std::array
   kinematics(obs);
   const Nominal x0 = nominal();
   lin_.Phi = transition(x0, w_m, f_m, r_imu_, dt);
+  lin_.Reset.setIdentity();
   setNominal(propagate(x0, w_m, f_m, r_imu_, dt));
   P_ = lin_.Phi * P_ * lin_.Phi.transpose();
   P_.diagonal().segment<3>(kTh).array() += s_.gyro_noise * s_.gyro_noise * dt;
@@ -268,6 +269,7 @@ void ErrorStateEkf::update(const common::RobotObservation& obs, const std::array
       Eigen::Matrix<double, 3, kNx> J = Eigen::Matrix<double, 3, kNx>::Zero();
       J.block<3, 3>(0, kTh) = -R_ * skew(fk_[ii]);
       J.block<3, 3>(0, kP).setIdentity();
+      lin_.Reset.block<3, kNx>(kD + 3 * i, 0) = J;  // diagnostics (D-055): the foot's error after the re-initialization
       const Eigen::Matrix<double, 3, kNx> M = J * P_;
       P_.block<3, kNx>(kD + 3 * i, 0) = M;
       P_.block<kNx, 3>(0, kD + 3 * i) = M.transpose();

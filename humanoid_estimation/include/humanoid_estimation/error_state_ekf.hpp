@@ -92,6 +92,9 @@ class ErrorStateEkf final : public StateEstimator {
   // measurement rows and their noise variances.
   struct Linearization {
     Matrix Phi = Matrix::Identity();
+    // Touchdown re-initialization of a foot (d_i = p + R fk_i): its error rows become J dx (identity otherwise). The error
+    // after this step is Reset Phi dx (observability analysis, D-055; not used by the filter itself).
+    Matrix Reset = Matrix::Identity();
     MeasMatrix H;
     MeasVector noise;
     int rows = 0;

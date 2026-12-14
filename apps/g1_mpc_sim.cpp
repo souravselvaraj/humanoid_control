@@ -20,6 +20,7 @@
 #include <pinocchio/algorithm/centroidal.hpp>
 #include <pinocchio/algorithm/frames.hpp>
 
+#include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
 
 #include <algorithm>
@@ -121,6 +122,8 @@ int main(int argc, char** argv) {
   int packet_period = 10;
   std::string mpc_timing_csv;   // D-053: one row per MPC request (phase times, request/worker/receipt stamps) + activations
   int cpu_rt = -1, cpu_mpc = -1;  // D-053: pin the control (RT) thread and the MPC worker (own threads only; unprivileged)
+  double obs_window = 0.0;        // D-055: EKF local observability Gramian over windows of this length [s] (0: off)
+  std::string obs_csv;            // D-055: one row per window
   double drift_pos[2] = {0.0, 0.0};  // synthetic horizontal base-position ramp [m/s] on the ground-truth state (diagnostics)  // kf | ctl | both: the true bias removed for that consumer
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
@@ -189,6 +192,8 @@ int main(int argc, char** argv) {
     else if (a == "--print-footholds") print_footholds = true;
     else if (a == "--realtime") realtime = true;
     else if (a == "--mpc-timing-csv") mpc_timing_csv = next();
+    else if (a == "--ekf-observability") obs_window = std::stod(next());
+    else if (a == "--ekf-observability-csv") obs_csv = next();
     else if (a == "--cpu-rt") cpu_rt = std::stoi(next());
     else if (a == "--cpu-mpc") cpu_mpc = std::stoi(next());
     else if (a == "--duration") duration = std::stod(next());
@@ -385,6 +390,25 @@ int main(int argc, char** argv) {
     std::uint64_t seq;
     std::int64_t request_ns, activated_ns;
   };
+  // D-055: local observability Gramian of the EKF's error state over a window starting at t0, referenced to the error at t0:
+  //   W = sum_k Psi_k^T H_k^T R_k^-1 H_k Psi_k,  Psi_k = Reset_k Phi_k Psi_{k-1},  Psi_{t0} = I
+  // (deterministic: process noise ignored). Scaled by the prior standard deviations S (W~ = S W S), an eigenvalue >= 1 means the
+  // window's measurements carry more information on that direction than the prior.
+  using EkfMat = estimation::ErrorStateEkf::Matrix;
+  EkfMat obs_psi = EkfMat::Identity(), obs_W = EkfMat::Zero();
+  double obs_t0 = -1.0;
+  bool obs_walk = false;
+  long obs_accepted = 0;
+  Eigen::Matrix<double, 21, 1> obs_scale;
+  obs_scale << 0.02, 0.02, 0.01, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.01, 0.01, 0.01, 0.1, 0.1, 0.1;
+  struct ObsRow {
+    double t0, t1;
+    bool walk;
+    Eigen::Matrix<double, 21, 1> eig;
+    Eigen::Matrix<double, 21, 21> vec;
+  };
+  std::vector<ObsRow> obs_rows;
+  if (obs_window > 0.0) obs_rows.reserve(static_cast<std::size_t>(duration / obs_window) + 4);
   std::vector<TimingRow> timing_rows;
   std::vector<ActivationRow> activation_rows;
   if (!mpc_timing_csv.empty()) {
@@ -486,6 +510,31 @@ int main(int argc, char** argv) {
     const auto& out = loop.tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
     if (realtime) ctl_us.add(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_ctl).count());
     if (estimated) est_err.add(app_kf ? est->state() : loop.state(), gt);
+    if (obs_window > 0.0 && estimator == "ekf" && t >= 1.0) {  // D-055 (after the MPC start; diagnostics, lockstep)
+      const long acc = ekf_impl.status().accepted;
+      if (acc != obs_accepted) {  // an accepted update this tick: its linearization is current
+        obs_accepted = acc;
+        const auto& L = ekf_impl.linearization();
+        if (obs_t0 < 0.0) {
+          obs_t0 = t;
+          obs_psi.setIdentity();
+          obs_W.setZero();
+          obs_walk = false;
+        }
+        obs_psi = (L.Reset * L.Phi * obs_psi).eval();
+        for (int i = 0; i < L.rows; ++i) {
+          const Eigen::Matrix<double, 1, 21> hp = L.H.row(i) * obs_psi;
+          obs_W.noalias() += hp.transpose() * hp / L.noise(i);
+        }
+        obs_walk = obs_walk || !(ctl.status().contact[0] && ctl.status().contact[1]);
+        if (t - obs_t0 >= obs_window - 1e-9) {
+          const EkfMat Ws = obs_scale.asDiagonal() * obs_W * obs_scale.asDiagonal();
+          const Eigen::SelfAdjointEigenSolver<EkfMat> es(Ws);
+          if (obs_rows.size() < obs_rows.capacity()) obs_rows.push_back({obs_t0, t, obs_walk, es.eigenvalues(), es.eigenvectors()});
+          obs_t0 = -1.0;
+        }
+      }
+    }
     const auto& s = ctl.status();
     if (diag) {
       const common::RobotState& used = loop.state();
@@ -739,6 +788,67 @@ int main(int argc, char** argv) {
     for (const auto& a : activation_rows)
       std::fprintf(f, "act,%.3f,%llu,,,,,,,,,,,,,,,,,,,,,,,,,%.1f\n", a.t, static_cast<unsigned long long>(a.seq), us(a.activated_ns, a.request_ns));
     std::fclose(f);
+  }
+  if (obs_window > 0.0) {  // D-055 summary
+    static const char* blk[21] = {"th_x", "th_y", "th_z", "v_x", "v_y", "v_z", "p_x", "p_y", "p_z", "dL_x", "dL_y", "dL_z", "dR_x",
+                                  "dR_y", "dR_z", "bg_x", "bg_y", "bg_z", "ba_x", "ba_y", "ba_z"};
+    FILE* of = obs_csv.empty() ? nullptr : std::fopen(obs_csv.c_str(), "w");
+    if (of) {
+      std::fprintf(of, "t0,t1,walk,n_observable");
+      for (int i = 0; i < 21; ++i) std::fprintf(of, ",eig%d", i);
+      std::fprintf(of, ",weak_directions\n");
+    }
+    for (int phase = 0; phase < 2; ++phase) {
+      int n = 0, min_obs = 99, max_obs = 0;
+      Eigen::Matrix<double, 21, 1> worst = Eigen::Matrix<double, 21, 1>::Constant(1e300);
+      for (const auto& r : obs_rows) {
+        if (r.walk != (phase == 1)) continue;
+        ++n;
+        const int nobs = static_cast<int>((r.eig.array() >= 1.0).count());
+        min_obs = std::min(min_obs, nobs);
+        max_obs = std::max(max_obs, nobs);
+        worst = worst.cwiseMin(r.eig);
+      }
+      if (n == 0) continue;
+      std::printf("ekf observability (D-055, %s windows of %.2f s: %d): directions with information >= prior: min %d, max %d of 21 | "
+                  "smallest eigenvalues (scaled, worst window):", phase ? "walking" : "standing", obs_window, n, min_obs, max_obs);
+      for (int i = 0; i < 6; ++i) std::printf(" %.2e", worst(i));
+      std::printf("\n");
+    }
+    for (const auto& r : obs_rows) {  // weak directions of every window: dominant components of eigenvectors with eigenvalue < 1
+      std::string weak;
+      for (int j = 0; j < 21 && r.eig(j) < 1.0; ++j) {
+        char b[160];
+        Eigen::Matrix<double, 21, 1> v = r.vec.col(j).cwiseAbs();
+        int i0 = 0, i1 = 0;
+        v.maxCoeff(&i0);
+        v(i0) = 0.0;
+        v.maxCoeff(&i1);
+        std::snprintf(b, sizeof b, "%s[%.1e: %s %.2f, %s %.2f]", weak.empty() ? "" : " ", r.eig(j), blk[i0], std::abs(r.vec(i0, j)), blk[i1],
+                      std::abs(r.vec(i1, j)));
+        weak += b;
+      }
+      if (of) {
+        std::fprintf(of, "%.3f,%.3f,%d,%d", r.t0, r.t1, r.walk, static_cast<int>((r.eig.array() >= 1.0).count()));
+        for (int i = 0; i < 21; ++i) std::fprintf(of, ",%.4e", r.eig(i));
+        std::fprintf(of, ",%s\n", weak.c_str());
+      }
+    }
+    if (!obs_rows.empty()) {
+      const auto& r = obs_rows[obs_rows.size() / 2];
+      std::printf("ekf observability, window %.2f-%.2f s (%s): weak directions (eigenvalue: two largest components):", r.t0, r.t1,
+                  r.walk ? "walking" : "standing");
+      for (int j = 0; j < 21 && r.eig(j) < 1.0; ++j) {
+        Eigen::Matrix<double, 21, 1> v = r.vec.col(j).cwiseAbs();
+        int i0 = 0, i1 = 0;
+        v.maxCoeff(&i0);
+        v(i0) = 0.0;
+        v.maxCoeff(&i1);
+        std::printf(" [%.1e: %s %.2f, %s %.2f]", r.eig(j), blk[i0], std::abs(r.vec(i0, j)), blk[i1], std::abs(r.vec(i1, j)));
+      }
+      std::printf("\n");
+    }
+    if (of) std::fclose(of);
   }
   if (csv) std::fclose(csv);
   if (diag) std::fclose(diag);

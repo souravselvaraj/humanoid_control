@@ -1317,3 +1317,10 @@ Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 
 - Squat and lateral shift: every variant within 1 N·m/s RMS of the others (no contact-force bound becomes active).
 - Further probes on stepping (strict hierarchy): wrench continuity at level 4 fell at every weight (1e-4, 1e-3, 1e-2; falls at 11.4–25.9 s); at level 2 it fell at 3.5 s; torque continuity at level 4 with 1e-3 fell at 15.6 s; ε = 1e-5 instead of 1e-7: P99 8357 N·m/s, no fall (it changes the regularization bias for every level, so it is not a continuity fix).
 - Diagnosis (per-tick level residuals and free dimensions): see MATHEMATICS §11 "Torque continuity options".
+
+## EKF observability along closed-loop trajectories (2026-12-14; D-055; laptop, MuJoCo, EKF, clean sensors, 20 s runs, 1 s windows)
+`bench_results/ekf_obs/`. Directions with scaled information ≥ 1 (of 21), min–max over windows after the MPC start:
+| run | default (flat-sole + heading rows) | no heading row | no flat-sole rows |
+|---|---|---|---|
+| stand | 19–19 (unobservable: horizontal translation) | 18–18 (+ yaw, 1e-8) | 18–18 (+ pitch/forward accel bias, 5e-5) |
+| walk 0.1 m/s | 16–19 (+ the swing foot while it swings) | 15–18 (+ yaw, 4.8e-2) | 15–19 (+ pitch/forward accel bias, 2.8e-2) |

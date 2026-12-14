@@ -8,6 +8,7 @@
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 
+#include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
 #include <gtest/gtest.h>
 
@@ -225,4 +226,68 @@ TEST(ErrorStateEkf, RejectsUnusableObservationsAsTheBaselineDoes) {
   EXPECT_EQ(ekf.status().nis[1], 0.0);
   EXPECT_GT(ekf.status().nis[0], 0.0);
   EXPECT_EQ(ekf.linearization().rows, 9 + (ekf.settings().imu_yaw_noise > 0.0 ? 1 : 0));  // one foot + the IMU heading row
+}
+
+// D-055: numerical observability of the error state along the recorded standing data (MATHEMATICS §15). Local observability
+// Gramian over 1 s, W = sum Psi_k^T H_k^T R_k^-1 H_k Psi_k with Psi_k = Reset_k Phi_k Psi_k-1 (the filter's own linearizations),
+// scaled by prior standard deviations: an eigenvalue >= 1 means the second of data carries more information than the prior.
+// With the flat-sole rows and the IMU heading row, only the horizontal translation (p_x, p_y with both feet) is
+// unobservable; without the flat-sole rows the pitch tilt and the forward accelerometer bias become inseparable; without
+// the heading row the yaw is unobservable.
+namespace {
+struct Spectrum {
+  Ekf::Vector eig;
+  Ekf::Matrix vec;
+  int observable = 0;
+};
+Spectrum standingGramian(const estimation::EkfSettings& s) {
+  const auto& r = standing();
+  Ekf ekf(robot(), s);
+  start(ekf, r);
+  Ekf::Matrix psi = Ekf::Matrix::Identity(), W = Ekf::Matrix::Zero();
+  for (std::size_t k = 1; k <= 500 && k < r.obs.size(); ++k) {
+    ekf.update(r.obs[k], {1.0, 1.0});
+    const auto& L = ekf.linearization();
+    psi = (L.Reset * L.Phi * psi).eval();
+    for (int i = 0; i < L.rows; ++i) {
+      const Eigen::Matrix<double, 1, Ekf::kNx> hp = L.H.row(i) * psi;
+      W.noalias() += hp.transpose() * hp / L.noise(i);
+    }
+  }
+  Ekf::Vector scale;
+  scale << 0.02, 0.02, 0.01, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.01, 0.01, 0.01, 0.1, 0.1, 0.1;
+  const Eigen::SelfAdjointEigenSolver<Ekf::Matrix> es(scale.asDiagonal() * W * scale.asDiagonal());
+  Spectrum sp{es.eigenvalues(), es.eigenvectors(), static_cast<int>((es.eigenvalues().array() >= 1.0).count())};
+  return sp;
+}
+// Weight of an eigenvector on a set of error-state indices.
+double weightOn(const Ekf::Matrix& vec, int col, std::initializer_list<int> idx) {
+  double s = 0.0;
+  for (int i : idx) s += vec(i, col) * vec(i, col);
+  return std::sqrt(s);
+}
+}  // namespace
+
+TEST(ErrorStateEkf, StandingObservabilityLeavesOnlyHorizontalTranslation) {
+  const Spectrum def = standingGramian(estimation::EkfSettings{});
+  EXPECT_EQ(def.observable, 19);
+  for (int j = 0; j < 2; ++j)  // the two unobservable directions are horizontal translations of base and feet together
+    EXPECT_GT(weightOn(def.vec, j, {6, 7, 9, 10, 12, 13}), 0.999) << "eigenvalue " << def.eig(j);
+  EXPECT_GT(def.eig(2), 1.0);
+
+  estimation::EkfSettings noflat;
+  noflat.sole_flat_noise = 0.0;
+  const Spectrum nf = standingGramian(noflat);
+  EXPECT_EQ(nf.observable, 18);
+  EXPECT_LT(nf.eig(2), 1e-2);
+  EXPECT_GT(weightOn(nf.vec, 2, {1, 18}), 0.9);  // pitch tilt with the forward accelerometer bias
+
+  estimation::EkfSettings noyaw;
+  noyaw.imu_yaw_noise = 0.0;
+  const Spectrum ny = standingGramian(noyaw);
+  EXPECT_EQ(ny.observable, 18);
+  EXPECT_LT(ny.eig(2), 1e-2);
+  EXPECT_GT(weightOn(ny.vec, 2, {2}), 0.9);  // yaw
+  std::printf("  [observability, 1 s standing] default %d/21 (3rd eigenvalue %.1f) | no flat-sole rows %d/21 (%.1e) | no heading row "
+              "%d/21 (%.1e)\n", def.observable, def.eig(2), nf.observable, nf.eig(2), ny.observable, ny.eig(2));
 }

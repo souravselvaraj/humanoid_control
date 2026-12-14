@@ -845,3 +845,13 @@ The second block is the baseline's foot-at-rest row with the bias as a state: th
   - joint encoder offsets, which shift the kinematic tilt reference and the foot positions;
   - the global heading.
   None of these is claimed.
+- *Numerical check (D-055; the argument above was not computed before).* Local observability Gramian of the error state over a window from t₀, from the filter's own linearizations: W = Σ_k Ψ_kᵀ H_kᵀ R_k⁻¹ H_k Ψ_k, Ψ_k = Reset_k Φ_k Ψ_{k−1}, Ψ_{t₀} = I, where Reset_k is the touchdown re-initialization of a foot (d_i = p + R fk_i, rows J dx) and Φ_k the propagation; process noise is ignored (deterministic observability). It is scaled by prior standard deviations S (θ 0.02/0.02/0.01 rad, v, p, d 0.1 m(/s), b_g 0.01 rad/s, b_a 0.1 m/s²): an eigenvalue of S W S ≥ 1 means the window carries more information on that direction than the prior. Results, 1 s windows along closed-loop runs (`g1_mpc_sim --estimator ekf --ekf-observability 1`; test `ErrorStateEkf.StandingObservabilityLeavesOnlyHorizontalTranslation` on recorded standing data):
+  | configuration | observable of 21 | unobservable or weak directions (scaled eigenvalue) |
+  |---|---|---|
+  | standing, flat-sole + heading rows (default) | 19 | horizontal translation of base and feet together (2; ~1e-9); third eigenvalue 43 |
+  | standing, no heading row | 18 | + yaw (2e-6) |
+  | standing, no flat-sole rows | 18 | + pitch tilt with the forward accelerometer bias (1e-3) |
+  | walking 0.1 m/s, default | 16–19 | horizontal translation; the swinging foot's position (3) in windows that contain a swing |
+  | walking, no flat-sole rows | 15–19 | + pitch tilt with the forward accelerometer bias (2.8e-2) |
+  | walking, no heading row | 15–18 | + yaw (4.8e-2: walking yaws the base against the feet a little) |
+  The yaw-rate bias is observable standing even without the heading row (through the foot-at-rest rows), as argued; it is the walking contamination (D-048) that the heading row removes. This is deterministic observability of the model as linearized by the filter; the unmodelled quantities in the list above (quaternion offset, encoder offsets) are outside the model and cannot appear in it.
