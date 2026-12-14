@@ -88,6 +88,10 @@ class GaitPlanner {
   // `t_swing` (instead of the gait's); then the planner stands again. Returns false (nothing changed) otherwise.
   bool requestRecoveryStep(int side, const pinocchio::SE3& foothold, double lift_delay, double t_swing);
   bool recoveryStepActive() const { return recovery_.active; }
+  // Standing re-anchor (D-049): while standing (Stand requested and in effect, both feet in stance, not stepping, no
+  // recovery step), move each foothold by dxy[i] in the ground plane (height and yaw unchanged) and the LIP reference
+  // with their mean, so the CoM reference translates with the feet. Returns false (nothing changed) otherwise.
+  bool reanchorStanding(const std::array<Eigen::Vector2d, 2>& dxy);
   // A late touchdown is being waited for: the clock is held just before the end of the swing of `side`.
   bool holding(int side) const { return holding_ && !stance_[static_cast<std::size_t>(side)]; }
   // Advance to time t (non-decreasing). touchdown[i]: the controller's kinematic touchdown detection;

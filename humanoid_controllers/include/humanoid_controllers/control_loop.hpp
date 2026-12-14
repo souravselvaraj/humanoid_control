@@ -15,6 +15,7 @@
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_controllers/wbc_demo_controller.hpp"
 #include "humanoid_estimation/kinematic_kf.hpp"
+#include "humanoid_estimation/state_estimator.hpp"
 #include "humanoid_safety/safety_supervisor.hpp"
 #include "humanoid_wbc/whole_body_controller.hpp"
 
@@ -27,8 +28,9 @@ namespace hc::controllers {
 template <class Controller>
 class ControlLoop {
  public:
-  // kf: nullptr = ground-truth state (simulation); sup: nullptr = no supervisor (diagnostics).
-  ControlLoop(Controller& ctl, estimation::KinematicKf* kf, safety::SafetySupervisor* sup, int nq, int nv, int nj) : ctl_(ctl), kf_(kf), sup_(sup) {
+  // kf: the state estimator (KinematicKf or ErrorStateEkf); nullptr = ground-truth state (simulation); sup: nullptr = no
+  // supervisor (diagnostics).
+  ControlLoop(Controller& ctl, estimation::StateEstimator* kf, safety::SafetySupervisor* sup, int nq, int nv, int nj) : ctl_(ctl), kf_(kf), sup_(sup) {
     st_.q.setZero(nq);
     st_.v.setZero(nv);
     skipped_.reason = "skipped: invalid observation or state";
@@ -86,7 +88,7 @@ class ControlLoop {
   }
 
   Controller& ctl_;
-  estimation::KinematicKf* kf_;
+  estimation::StateEstimator* kf_;
   safety::SafetySupervisor* sup_;
   common::RobotState st_;
   wbc::WbcOutput skipped_;

@@ -686,3 +686,81 @@ A plan rejected on a physical criterion (defect, constraint, stance row) is cont
 - *Foothold.* During the unload (`lift_delay`) and the swing (`t_swing`), the only ZMP is the stance foot. With the CoP at its point p_s closest to ξ, the new foot goes to ξ(T) = p_s + (ξ − p_s)e^{ωT}, T = lift_delay + t_swing, so that ξ is captured on it. It is kept at least `min_width` laterally from the stance foot (no crossing) and within `max_step` of where it is.
   - *Lifting a foot from centred standing is itself a divergence* toward the swing side of half the stance width. A first version used the two-foot polygon's ZMP and fell even unperturbed.
 - *Execution:* the planner runs one step with the requested foothold and swing duration (`GaitPlanner::requestRecoveryStep`), then stands. The MPC re-plans with the new contact schedule; when its plans are rejected, the WBC runs on the planner's references (D-041).
+
+**Standing re-anchor** (D-049). The estimate's horizontal position is unobservable (§12, §15) and drifts.
+- *Why:* walking re-anchors each stance foot at its touchdown. Standing kept the anchors and footholds captured once, so the WBC's contact position hold and the MPC's stabilized stance rows held the estimated soles at points fixed in a drifting frame. The controller then moved the true CoM against the drift. Under a consistent drift (ground truth plus a ramp on position and velocity), standing fell at 3.8 mm/s (11 s) and 2 mm/s (19 s).
+- *Rule:* while standing (Stand requested and in effect, no step or lift-off scheduled, no recovery step, both feet in the contact set), both anchors and both footholds move by the same displacement Δ each tick:
+  - Δ = min(1, dt/τ) · ½ Σ_i (ŝ_i − A_i)_xy, rate-limited to |Δ| ≤ ρ dt;
+  - τ = 1 s, ρ = 1 cm/s;
+  - ŝ_i are the estimated soles and A_i the anchors.
+  The planner's LIP anchor moves by Δ too. The LIP solution is translation-invariant, so the CoM reference translates with the feet without a transient.
+- *Why the common mode only:* a drift of the estimate frame moves both estimated soles by the same translation, while a foot creeping on the ground moves one relative to the other. The contact position hold keeps resisting the differential motion. Per-foot re-anchoring accepted the feet's creep in MuJoCo's soft contact: they spread by 7 cm and yawed over 250 s, and the MPC's stance rows, still holding the feet's yaw, were rejected by the gate.
+- *Bound:* under a drift v the references lag by vτ instead of accumulating. Common-mode creep (the whole robot sliding) is indistinguishable from drift and is accepted at ≤ ρ.
+
+## 15. Bias-aware error-state EKF (`estimation::ErrorStateEkf`, D-048)
+**Why** (D-047). The baseline KF (§12) copies the IMU's orientation and rate. Its foot-at-rest row v_b = −R(ω_m × fk + J q̇) then carries the gyro bias: the velocity estimate is biased by −R(b_g × fk), about 0.75 m × b_g. The base and the random-walk feet drift together, so the innovations stay small and the drift is invisible to the gate.
+
+**State.** Nominal x = (R ∈ SO(3), v, p, d_L, d_R ∈ R³ in W, b_g, b_a ∈ R³ in base axes). The G1's IMU has no mounting rotation; a general R_bi rotates the IMU's samples into base axes first.
+
+**Error state** δx ∈ R²¹ = (δθ, δv, δp, δd_L, δd_R, δb_g, δb_a), with R = R̂ Exp(δθ) (body-frame error) and additive errors elsewhere. Injection x̂ ← x̂ ⊕ δx. The reset Jacobian I − ½[δθ]× is neglected (|δθ| ≪ 1 per update).
+
+**Propagation** with the IMU as input over dt (the observations' own time stamps):
+- ω̂ = ω_m − b̂_g;
+- f̂ = f_m − b̂_a − ω̂ × (ω̂ × r_imu). As in §12, ω̇ × r_imu is neglected and covered by the process noise.
+- â = R̂ f̂ + g;
+- p̂ ← p̂ + dt v̂ + ½dt² â, v̂ ← v̂ + dt â, R̂ ← R̂ Exp(dt ω̂). Feet and biases are constant.
+
+**Error transition** Φ = I, except:
+| block | value | note |
+|---|---|---|
+| Φ_θθ | Exp(dt ω̂)ᵀ | |
+| Φ_θbg | −dt I | J_r(dt ω̂) ≈ I; error ½\|ω̂\|dt² |
+| Φ_vθ | −dt R̂[f̂]× | |
+| Φ_vba | −dt R̂ | |
+| Φ_pv | dt I | |
+| Φ_pθ | −½dt² R̂[f̂]× | |
+| Φ_pba | −½dt² R̂ | |
+
+The dependence of the centripetal term on b_g is neglected: at most |ω̂||r_imu| dt per unit bias.
+
+**Process noise** (continuous densities × dt): σ_g² on δθ, σ_a² on δv, ¼dt²σ_a² on δp, σ_d² on a foot (stance: micro-slip; swing: large), σ_bg² and σ_ba² on the bias random walks.
+
+Both Jacobians are checked against central finite differences on the manifold (`test_error_state_ekf`). The flat-sole rows below make the measurement Jacobian 9 × 21.
+
+**Measurements of a stance foot i** (fk_i, R_fk,i, J_i: sole position, rotation and Jacobian in the base frame from the encoders):
+| rows | measurement | model h(x) | Jacobian (non-zero blocks) |
+|---|---|---|---|
+| 3 | fk_i | Rᵀ(d_i − p) | θ: [Rᵀ(d_i − p)]×; p: −Rᵀ; d_i: Rᵀ |
+| 3 | −J_i q̇ | Rᵀv + (ω_m − b_g) × fk_i | θ: [Rᵀv]×; v: Rᵀ; b_g: [fk_i]× |
+| 1 | ground height | d_i,z | d_i,z: 1 |
+| 2 | 0 | Sᵀ R_fk,iᵀ Rᵀ e_z, S = [e_x e_y] | θ: Sᵀ R_fk,iᵀ [R̂ᵀe_z]× |
+
+The second block is the baseline's foot-at-rest row with the bias as a state: this is where b_g enters linearly. The last block says the stance sole is flat on flat ground (D-034; the WBC's stance contacts are flat 6D contacts).
+
+**Update.**
+- Per-foot gate: NIS on the foot's 9 rows against χ²₉(0.999) = 27.88.
+- Noise scaled by 1/confidence; below c_min the foot swings.
+- K = (S⁻¹(H P))ᵀ by Cholesky; Joseph form.
+- Touchdown: d_i ← p̂ + R̂ fk_i, with the covariance this implies (J = [−R̂[fk_i]×, I] on (θ, p)), plus σ_kin².
+- **The IMU quaternion's tilt is never used after reset** (R̂₀ with init_tilt_std, init_yaw_std): its constant offset is unobservable and, used as a white-noise measurement, would pass straight to the estimate.
+- **Its heading is used** (default `imu_yaw_noise` = 0.01 rad, 1 row): r = wrap(ψ(R_imu) − ψ(R̂)), H_θ = e_zᵀR̂ (the world-z part of the body-frame error; small tilt). The baseline KF uses the IMU's heading too, and a constant heading offset is harmless: the heading reference is arbitrary.
+  - *Why it is needed (measured, D-048):* without it the yaw-rate bias is weakly observable, through the base yawing against the feet. In single support, the foot-at-rest row confounds it with the base velocity through the foot's lateral lever arm (b_g,z × fk_i has a component ±0.1 m × b_g,z along x). Systematic contact-transition residuals then drove b̂_g,z to 0.01 rad/s (true 0), with a 0.08 rad heading error; 27 of 50 noise-only walks fell. With the heading row, or with b_g,z frozen, all 6 of the failing seeds tried walked.
+  - *Caveat:* in this simulator the quaternion's heading is gyro-consistent by construction (D-047), so b_g,z is calibrated against it. On the G1 that depends on the vendor AHRS (magnetometer or not: unknown). The roll and pitch rate biases, which drive the D-047 failure, are estimated without the quaternion.
+- Optionally (`imu_orientation_noise` > 0, experiments only), Log(R̂ᵀR_imu) is a 3-row measurement with H_θ = I.
+
+**Observability** (what can and cannot be estimated from these sensors).
+- *Never:* the horizontal position (2) and the yaw (1). Only the stance feet anchor them, and the feet are random-walk states. Every estimator of this class drifts in them. The controller must tolerate slow drift: D-047 shows that standing does not.
+- *Tilt without the flat-sole rows.*
+  - Gravity enters only through f_m. A body-frame tilt error δθ and a horizontal accelerometer bias produce the same specific-force residual δθ × Rᵀg while R is constant, so standing still they are not separable. Walking rotates the pelvis by only ±0.03 rad, so the separation is weak there too.
+  - Two flat feet side by side (d_L,z = d_R,z = 0 with Rᵀ(d_L − d_R) measured) fix the roll about their connecting line. Nothing fixes the pitch.
+  - Measured: after the initial drop the pitch error stayed at 0.009 rad, and a pitch-rate bias was 13 % estimated after 3 s standing.
+- *With the flat-sole rows,* the tilt is referenced to the leg kinematics:
+  - observable: roll and pitch, the roll and pitch rate biases, and then the horizontal accelerometer bias;
+  - limit: the tilt error is bounded by the encoder offsets of the leg chain (hip pitch + knee + ankle pitch for pitch, ≈ σ_q√3), by sole compliance, and by the flatness of the ground;
+  - measured: the roll- and pitch-rate biases estimated within 1 % after 3 s standing, tilt error 0.6 mrad.
+- *Yaw-rate bias:* from the kinematics alone, observable only as the base yawing against fixed feet. It converges more slowly (64 % after 3 s standing) and is contaminated while walking (above). With the heading row it is calibrated against the IMU's heading.
+- *Not observable:*
+  - a constant IMU-quaternion offset, since the quaternion is not used;
+  - joint encoder offsets, which shift the kinematic tilt reference and the foot positions;
+  - the global heading.
+  None of these is claimed.

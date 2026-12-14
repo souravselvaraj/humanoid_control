@@ -70,6 +70,7 @@ struct MpcWbcStatus {
   bool contact_recovering = false;     // a lost contact is being re-established (reported as recovering: bounded)
   // Recovery stepping (D-044): while standing, a DCM beyond the support polygon triggers one step.
   long recovery_steps = 0;
+  Eigen::Vector2d standing_reanchor_shift = Eigen::Vector2d::Zero();  // [m] net standing re-anchor shift since start (D-049)
   double xi_outside = -1e9;            // [m] signed distance of the DCM beyond the support polygon (> 0: outside), this tick
   double max_xi_outside = -1e9;        // [m] largest over the run
   bool stale = false;                  // this tick ran without a covering policy (after the first one)
@@ -142,6 +143,12 @@ class MpcWbcController {
   double mismatch_bound_swing = 0.06;    // [s] type B bound (policy_delay + 2 MPC periods)
   double contact_loss_height = 0.015;    // [m] a contact foot this much above the other (double support): lifted
   double late_touchdown_height = 0.005;  // [m] touchdown height criterion once a touchdown is late (D-046; 1.5 mm before)
+  // Standing re-anchor (D-049): while standing, both stance anchors and footholds follow the common (mean) displacement
+  // of the estimated soles in the ground plane with this time constant (0: off), at most standing_reanchor_max_rate.
+  // Horizontal position is unobservable (D-047/D-048): references fixed in a drifting estimate frame let the true CoM
+  // leave the support; differential motion (a foot creeping) is still resisted by the contact position hold.
+  double standing_reanchor_tau = 1.0;        // [s]
+  double standing_reanchor_max_rate = 0.01;  // [m/s]
   // Fault injection: the next `ticks` MPC plans are corrupted before the gate (mpc::PlanFault; D-041). Lockstep:
   // applied directly; realtime: handed to the worker, which owns the MPC.
   void injectPlanFault(mpc::PlanFault f, int ticks);
@@ -234,6 +241,7 @@ class MpcWbcController {
   std::array<bool, 2> early_td_{{false, false}};
   void contactLossAndRecontact(double t, const std::array<bool, 2>& touch, const std::array<pinocchio::SE3, 2>& soles);
   void recoveryStep(double t, const common::RobotState& state);
+  void standingReanchor(double t);
   bool policyMismatch(double t);  // false: the policy is refused (mismatch beyond its bound)
   bool adapt_feedforward_ = false;
   double now_ = 0.0;

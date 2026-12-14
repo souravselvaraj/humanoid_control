@@ -64,6 +64,16 @@ void GaitPlanner::reset(double t, const pinocchio::SE3& left_sole, const pinocch
 
 double GaitPlanner::omega() const { return std::sqrt(9.81 / std::max(com_height_, 0.1)); }
 
+bool GaitPlanner::reanchorStanding(const std::array<Eigen::Vector2d, 2>& dxy) {
+  if (stepping_ || !stance_[0] || !stance_[1] || recovery_.active || mode_ != GaitMode::Stand || requested_mode_ != GaitMode::Stand) return false;
+  if (!dxy[0].allFinite() || !dxy[1].allFinite()) return false;
+  for (int i = 0; i < 2; ++i) foothold_[static_cast<std::size_t>(i)].translation().head<2>() += dxy[static_cast<std::size_t>(i)];
+  const Eigen::Vector2d mean = 0.5 * (dxy[0] + dxy[1]);
+  lip_c_ += mean;  // the LIP solution is translation-invariant: the CoM reference moves with the feet, no transient
+  com0_.head<2>() += mean;
+  return true;
+}
+
 bool GaitPlanner::requestRecoveryStep(int side, const pinocchio::SE3& foothold, double lift_delay, double t_swing) {
   if (stepping_ || !stance_[0] || !stance_[1] || recovery_.active || (side != 0 && side != 1) || !(t_swing > 0.0)) return false;
   // The planner's steps alternate (left on even step indices): align the index with the requested side.

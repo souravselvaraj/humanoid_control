@@ -115,7 +115,10 @@ target_link_libraries(test_mpc PRIVATE humanoid_mpc)
 if(HC_WITH_MUJOCO)
   humanoid_add_test(test_kinematic_kf humanoid_estimation/test_kinematic_kf.cpp)
   target_link_libraries(test_kinematic_kf PRIVATE humanoid_estimation humanoid_controllers humanoid_mujoco)
+  humanoid_add_test(test_error_state_ekf humanoid_estimation/test_error_state_ekf.cpp)
+  target_link_libraries(test_error_state_ekf PRIVATE humanoid_estimation humanoid_controllers humanoid_mujoco)
   target_compile_definitions(test_kinematic_kf PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
+  target_compile_definitions(test_error_state_ekf PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
 endif()
 
 # humanoid_safety: fault injection on the supervisor.

@@ -8,7 +8,10 @@ except where an axis says KF. Outcome per run:
   walk  - no fall, the gait still stepping at the end, x >= 0.5 x the nominal distance;
   stop  - no fall, but stopped (bounded recovery / supervisor hold);
   fall  - base height below 0.4 m.
-Usage: scripts/robustness_seeds.py OUT_DIR [--seeds 50] [--jobs 12] [--axes a,b,...]
+Usage: scripts/robustness_seeds.py OUT_DIR [--seeds 50] [--seed-offset 0] [--jobs 12] [--axes a,b,...] [--duration S]
+                                    [--estimator kf|ekf] [--bin PATH] [--extra "ARGS"]
+--estimator replaces the estimator of the axes that use one (noise, sensor, combined; D-048); --seed-offset runs seeds
+offset+1 .. offset+N (held-out seeds; the per-seed draws depend on the seed only); --bin runs a pinned binary.
 """
 import argparse, concurrent.futures as cf, csv, math, os, random, re, subprocess, sys, zlib
 
@@ -51,10 +54,12 @@ def axis_params(axis, rng):
         raise ValueError(axis)
     return s, extra
 
-def run(axis, seed, nominal_x, duration):
+def run(axis, seed, nominal_x, duration, estimator=None, binary=BIN, more=()):
     rng = random.Random(zlib.crc32(f'{axis}-{seed}'.encode()))  # deterministic (str hash() is salted per process)
     s, extra = axis_params(axis, rng)
-    args = [BIN, '--gait', 'walk', '--vx', '0.1', '--duration', str(duration), '--set', f'simulation.seed={seed}'] + extra
+    if estimator and '--estimator' in extra:
+        extra[extra.index('--estimator') + 1] = estimator
+    args = [binary, '--gait', 'walk', '--vx', '0.1', '--duration', str(duration), '--set', f'simulation.seed={seed}'] + extra + list(more)
     for k, v in s.items(): args += ['--set', f'simulation.{k}={v:.6g}']
     out = subprocess.run(args, cwd=ROOT, capture_output=True, text=True).stdout
     fell = re.search(r'FALL detected at t = ([0-9.]+)', out)
@@ -81,16 +86,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out'); ap.add_argument('--seeds', type=int, default=50); ap.add_argument('--jobs', type=int, default=12)
     ap.add_argument('--duration', type=float, default=12.0)
+    ap.add_argument('--seed-offset', type=int, default=0)
+    ap.add_argument('--estimator', default=None, choices=['kf', 'ekf'])
+    ap.add_argument('--bin', default=BIN)
+    ap.add_argument('--extra', default='')
     ap.add_argument('--axes', default='mass,com,friction,torque,noise,sensor,delay,contact,solver,combined')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    nominal = subprocess.run([BIN, '--gait', 'walk', '--vx', '0.1', '--duration', str(a.duration)], cwd=ROOT, capture_output=True, text=True).stdout
+    nominal = subprocess.run([a.bin, '--gait', 'walk', '--vx', '0.1', '--duration', str(a.duration)], cwd=ROOT, capture_output=True, text=True).stdout
     nominal_x = float(re.search(r'\| base \(([-0-9.]+),', nominal).group(1))
     axes = a.axes.split(',')
-    jobs = [(ax, sd) for ax in axes for sd in range(1, a.seeds + 1)]
+    jobs = [(ax, sd) for ax in axes for sd in range(a.seed_offset + 1, a.seed_offset + a.seeds + 1)]
+    more = a.extra.split()
     rows = []
     with cf.ThreadPoolExecutor(a.jobs) as ex:
-        for r in ex.map(lambda j: run(j[0], j[1], nominal_x, a.duration), jobs):
+        for r in ex.map(lambda j: run(j[0], j[1], nominal_x, a.duration, a.estimator, a.bin, more), jobs):
             rows.append(r)
             print(f"{r['axis']:9s} seed {r['seed']:3d}: {r['outcome']:4s} x {r['x']:>7s} {r['safety']:8s} tilt {r['max_tilt']:>5s} {r['params']}", flush=True)
     with open(os.path.join(a.out, 'runs.csv'), 'w', newline='') as f:

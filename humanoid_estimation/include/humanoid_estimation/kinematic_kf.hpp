@@ -21,6 +21,7 @@
 #pragma once
 
 #include "humanoid_common/types.hpp"
+#include "humanoid_estimation/state_estimator.hpp"
 #include "humanoid_model/robot_model.hpp"
 
 #include <pinocchio/multibody/data.hpp>
@@ -46,37 +47,26 @@ struct KfSettings {
   double max_velocity_std = 0.5;     // [m/s] estimate invalid when a base velocity standard deviation exceeds this
 };
 
-// Why the last update() did not use its observation (static strings; "" = used).
-struct KfStatus {
-  bool initialized = false;
-  bool valid = false;                // state().valid
-  const char* rejected = "";         // "not initialized" | "invalid observation" | "non-increasing time stamp" |
-                                     // "observation gap" | "non-finite update"
-  long accepted = 0, rejected_count = 0;
-  long decomposition_failures = 0;   // innovation covariance not positive definite: that update skipped
-  std::array<long, 2> gated{{0, 0}}; // per foot: measurement blocks rejected by the innovation gate
-  std::array<double, 2> nis{{0.0, 0.0}};  // last normalized innovation squared per foot (0: not measured)
-  double max_nis = 0.0;              // largest NIS of a measured foot since reset (diagnostics)
-};
+using KfStatus = EstimatorStatus;  // (D-048: shared by both estimators)
 
-class KinematicKf {
+class KinematicKf final : public StateEstimator {
  public:
   KinematicKf(const model::RobotModel& robot, KfSettings settings = {});
   // Initialize at base position p_b and velocity v_b (world) with the feet from this observation's kinematics.
-  void reset(const Eigen::Vector3d& p_b, const Eigen::Vector3d& v_b, const common::RobotObservation& obs);
+  void reset(const Eigen::Vector3d& p_b, const Eigen::Vector3d& v_b, const common::RobotObservation& obs) override;
   // Predict with the IMU over the time since the last accepted observation (from the observations' own time
   // stamps), then update with the feet in contact. confidence: per foot in [0, 1] from the controller's contact
   // set (the G1 has no foot force sensors); below min_confidence a foot is swinging, otherwise its measurement
   // noise is scaled by 1 / confidence. An observation that is invalid (sizes, NaN/Inf, IMU quaternion), not newer
   // than the last accepted one, or after a gap > max_dt is not used (status().rejected); the state keeps its
   // time stamp, so its age grows. Each stance foot's measurement block is gated on its normalized innovation.
-  void update(const common::RobotObservation& obs, const std::array<double, 2>& confidence);
+  void update(const common::RobotObservation& obs, const std::array<double, 2>& confidence) override;
   // Estimated state in Pinocchio conventions (q: base position, quaternion (x, y, z, w), joints; v: LOCAL
   // base linear and angular velocity, joint velocities), Source::Estimated, t_ns = the time stamp of the last
   // accepted observation (never the caller's clock). valid: initialized, finite, not after a gap, base
   // velocity standard deviation <= max_velocity_std.
-  const common::RobotState& state() const { return st_; }
-  const KfStatus& status() const { return status_; }
+  const common::RobotState& state() const override { return st_; }
+  const KfStatus& status() const override { return status_; }
   const Eigen::Vector3d& footPosition(int i) const { return foot_[static_cast<std::size_t>(i)]; }
   const Eigen::Matrix<double, 12, 12>& covariance() const { return P_; }
   // Fault injection (tests): overwrite the covariance (e.g. indefinite, to exercise the decomposition check).

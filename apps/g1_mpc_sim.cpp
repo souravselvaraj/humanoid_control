@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
     else if (a == "--abs-base-ref") abs_base_ref = true;
     else if (a == "--oracle-gyro") oracle_gyro = next();    // kf | ctl | both | none: the simulator's true gyro bias removed (diagnostics)
     else if (a == "--oracle-ori") oracle_ori = next();
-    else if (a == "--drift-pos") {  // VX VY: ground-truth state with base position + (VX, VY) t for every consumer (no KF)
+    else if (a == "--drift-pos") {  // VX VY: ground truth with base position + (VX, VY) t and velocity + (VX, VY), every consumer (no KF)
       drift_pos[0] = std::stod(next());
       drift_pos[1] = std::stod(next());
     }      // ... the true IMU orientation bias removed       // WBC pelvis orientation reference absolute (planner heading, initial tilt)
@@ -233,8 +233,13 @@ int main(int argc, char** argv) {
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
 
-  if (estimator != "none" && estimator != "kf") throw std::runtime_error("unknown estimator " + estimator + " (none | kf)");
-  estimation::KinematicKf kf(robot, kfSettings(ccfg));
+  if (estimator != "none" && estimator != "kf" && estimator != "ekf") throw std::runtime_error("unknown estimator " + estimator + " (none | kf | ekf)");
+  estimation::KinematicKf kf_impl(robot, kfSettings(ccfg));
+  estimation::ErrorStateEkf ekf_impl(robot, ekfSettings(ccfg));
+  // The estimator in the loop (D-048): the baseline KF or the bias-aware error-state EKF; nullptr = ground truth.
+  estimation::StateEstimator* est = estimator == "kf" ? static_cast<estimation::StateEstimator*>(&kf_impl)
+                                  : estimator == "ekf" ? static_cast<estimation::StateEstimator*>(&ekf_impl) : nullptr;
+  const bool estimated = est != nullptr;
   safety::SafetySupervisor supervisor(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max,
                                       safetySettings(ccfg));
   EstimationErrors est_err;
@@ -243,7 +248,7 @@ int main(int argc, char** argv) {
                  m_contact = m_all | parseChannels(mix_contact);
   for (const auto* o : {&oracle_gyro, &oracle_ori})
     if (*o != "none" && *o != "kf" && *o != "ctl" && *o != "both") throw std::runtime_error("--oracle-* expects kf, ctl, both or none");
-  const bool app_kf = estimator == "kf" && ((m_mpc | m_wbc | m_contact) != 0 || oracle_gyro != "none" || oracle_ori != "none");
+  const bool app_kf = estimated && ((m_mpc | m_wbc | m_contact) != 0 || oracle_gyro != "none" || oracle_ori != "none");
   // Oracle bias handling (diagnostics, D-047): "kf" removes the true bias from the KF's input only (the controller still
   // sees it: added back to the estimate); "ctl" removes it from the controller's state only; "both" from both.
   const bool og_kf = oracle_gyro == "kf" || oracle_gyro == "both", og_ctl_add = oracle_gyro == "kf", og_ctl_sub = oracle_gyro == "ctl";
@@ -253,7 +258,7 @@ int main(int argc, char** argv) {
   if (app_kf && realtime) throw std::runtime_error("--mix* is a lockstep diagnostic");
   if (!horizon_csv_path.empty() && realtime) throw std::runtime_error("--horizon-csv is a lockstep diagnostic");
   common::RobotState st_mpc, st_contact;
-  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, estimator == "kf" && !app_kf ? &kf : nullptr, use_safety ? &supervisor : nullptr,
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, estimated && !app_kf ? est : nullptr, use_safety ? &supervisor : nullptr,
                                                               robot.model().nq, robot.model().nv, robot.kNj);
   {
     const auto g0 = simulator.groundTruth();
@@ -262,13 +267,14 @@ int main(int argc, char** argv) {
     ctl.initialize(st);
     // Initialization from ground truth (allowed: PLAN §6.8): base position and world velocity.
     const Eigen::Quaterniond q0b(g0.q(6), g0.q(3), g0.q(4), g0.q(5));
-    kf.reset(g0.q.head<3>(), q0b.toRotationMatrix() * g0.v.head<3>(), simulator.observe());
+    if (estimated) est->reset(g0.q.head<3>(), q0b.toRotationMatrix() * g0.v.head<3>(), simulator.observe());
   }
   std::printf("# g1_mpc_sim: gait %s (vx %.2f vy %.2f wz %.2f)%s, duration %.1f s, WBC mode %s, MPC N %s dt %s, policy delay %s s, "
               "state: %s\n# plant: %s\n",
               gait.c_str(), vx, vy, wz, shadow ? ", SHADOW (MPC not applied)" : "", duration, ccfg.getString("wbc.mode").c_str(),
               ccfg.getString("mpc.horizon").c_str(), ccfg.getString("mpc.dt").c_str(), ccfg.getString("mpc.policy_delay").c_str(),
-              estimator == "kf" ? "ESTIMATED (contact-aided KF: encoders, IMU, kinematics)" : "GROUND TRUTH", simulator.describe().c_str());
+              estimator == "kf" ? "ESTIMATED (contact-aided KF: encoders, IMU, kinematics)"
+              : estimator == "ekf" ? "ESTIMATED (bias-aware error-state EKF: encoders, IMU, kinematics; D-048)" : "GROUND TRUTH", simulator.describe().c_str());
   std::FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
   // Per-stage defect profile of a plan as "d0;d1;...;dN-1" (CSV diagnostics; empty on ticks without an MPC solve).
   const int horizon = ccfg.getInt("mpc.horizon");
@@ -381,6 +387,8 @@ int main(int argc, char** argv) {
     if (estimator == "none" && (drift_pos[0] != 0.0 || drift_pos[1] != 0.0)) {  // a drifting position estimate (D-047)
       st.q(0) += drift_pos[0] * gt.t;
       st.q(1) += drift_pos[1] * gt.t;
+      // ... with the consistent velocity error (world (VX, VY, 0), stored LOCAL), as an estimator's velocity bias would give
+      st.v.head<3>() += baseRotation(gt.q).transpose() * Eigen::Vector3d(drift_pos[0], drift_pos[1], 0.0);
     }
     if (app_kf) {  // diagnostics: the loop's own order (observation check, then the KF), then the substitution
       obs_kf = obs;
@@ -393,8 +401,8 @@ int main(int argc, char** argv) {
       };
       if (og_kf) obs_kf.imu.gyro -= bg;
       if (oo_kf) rotateImu(obs_kf.imu.quat_wxyz, Qb.inverse());
-      if (!use_safety || supervisor.checkObservation(gt.t, obs_kf) == 0) kf.update(obs_kf, ctl.contactConfidence());
-      kf_view = kf.state();  // the G1 pelvis IMU frame is the base frame (no mounting rotation)
+      if (!use_safety || supervisor.checkObservation(gt.t, obs_kf) == 0) est->update(obs_kf, ctl.contactConfidence());
+      kf_view = est->state();  // the G1 pelvis IMU frame is the base frame (no mounting rotation)
       if (og_ctl_add) kf_view.v.segment<3>(3) += bg;
       if (og_ctl_sub) kf_view.v.segment<3>(3) -= bg;
       if (oo_ctl_add || oo_ctl_sub) {
@@ -411,7 +419,7 @@ int main(int argc, char** argv) {
     // The operational tick (review finding 3): observation check -> estimator -> state check -> controller ->
     // supervisor. The estimate keeps its own time stamp (never the simulator's clock).
     const auto& out = loop.tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
-    if (estimator == "kf") est_err.add(app_kf ? kf.state() : loop.state(), gt);
+    if (estimated) est_err.add(app_kf ? est->state() : loop.state(), gt);
     const auto& s = ctl.status();
     if (diag) {
       const common::RobotState& used = loop.state();
@@ -436,7 +444,7 @@ int main(int argc, char** argv) {
                    w1(3), w1(4), out.ok ? out.wrench[0](2) : 0.0, out.ok ? out.wrench[1](2) : 0.0, gt.foot_wrench[0](2), gt.foot_wrench[1](2));
       p3(ct); p3(ce);
       std::fprintf(diag, ",%d,%d,%d,%d,%.3g,%.3g,%d", s.policy_ok, s.stale, s.recovering, static_cast<int>(supervisor.status().mode),
-                   kf.status().nis[0], kf.status().nis[1], s.steps);
+                   estimated ? est->status().nis[0] : 0.0, estimated ? est->status().nis[1] : 0.0, s.steps);
       // Estimated soles (the state the WBC used; last touchdown detection), WBC contact anchors, planner footholds, true soles.
       p3(s.sole[0]); p3(s.sole[1]);
       p3(ctl.wbc().contactAnchor(0).translation()); p3(ctl.wbc().contactAnchor(1).translation());
@@ -584,8 +592,9 @@ int main(int argc, char** argv) {
               gate_us.pct(0.5), gate_us.pct(0.99), gate_us.max(), worst_gate[0], worst_gate[1], worst_gate[2], worst_gate[3], worst_gate[4],
               worst_gate[5], worst_gate[6]);
   std::printf("contacts (D-043): mismatch ticks adapted %ld, refused %ld, longest mismatch %.3f s | contact losses %ld, re-contacts %ld | "
-              "recoveries %ld | recovery steps (D-044) %ld, max DCM beyond the support polygon %.3f m\n", s.mismatch_ticks_adapted,
-              s.mismatch_refusals, s.max_mismatch_time, s.contact_losses, s.recontacts, s.recoveries, s.recovery_steps, s.max_xi_outside);
+              "recoveries %ld | recovery steps (D-044) %ld, max DCM beyond the support polygon %.3f m | standing re-anchor (D-049) net (%.4f, %.4f) m\n",
+              s.mismatch_ticks_adapted, s.mismatch_refusals, s.max_mismatch_time, s.contact_losses, s.recontacts, s.recoveries, s.recovery_steps,
+              s.max_xi_outside, s.standing_reanchor_shift.x(), s.standing_reanchor_shift.y());
   std::printf("policy: stale ticks %ld (waiting for the first %ld), contact-mode mismatch ticks %ld | MPC sum f_z vs m g max %.2f %% | MPC vs WBC left f_z (double "
               "support) max %.1f N | published stage-0 stance residual max %.2e m/s\n",
               s.stale_ticks, s.waiting_ticks, s.mismatch_ticks, 100.0 * worst_fz_sum, worst_split, worst_stance_res);
@@ -595,14 +604,19 @@ int main(int argc, char** argv) {
                 "inputs dropped %ld\n",
                 tick_us.pct(0.5), tick_us.pct(0.99), tick_us.max(), wake_late_us.pct(0.5), wake_late_us.pct(0.99), wake_late_us.max(),
                 overruns, n_ticks, arrival_ms.pct(0.5), arrival_ms.pct(0.99), arrival_ms.max(), s.deadline_misses, s.inputs_dropped);
-  if (estimator == "kf") est_err.print();
+  if (estimated) est_err.print();
+  if (estimator == "ekf")
+    std::printf("ekf biases: gyro estimate (%.5f, %.5f, %.5f) rad/s, true (%.5f, %.5f, %.5f) | accel estimate (%.4f, %.4f, %.4f) m/s^2, true (%.4f, "
+                "%.4f, %.4f)\n", ekf_impl.gyroBias()(0), ekf_impl.gyroBias()(1), ekf_impl.gyroBias()(2), simulator.biasGyro()(0),
+                simulator.biasGyro()(1), simulator.biasGyro()(2), ekf_impl.accelBias()(0), ekf_impl.accelBias()(1), ekf_impl.accelBias()(2),
+                simulator.biasAccel()(0), simulator.biasAccel()(1), simulator.biasAccel()(2));
   if (use_safety) {
     printSafety(supervisor);
     std::printf("checkpoints: %ld ticks without a controller (invalid observation or state)", loop.skippedTicks());
-    if (estimator == "kf")
+    if (estimated)
       std::printf(" | KF: accepted %ld, rejected %ld (last: %s), decomposition failures %ld, gated feet %ld + %ld, max NIS %.1f, valid %d",
-                  kf.status().accepted, kf.status().rejected_count, kf.status().rejected[0] ? kf.status().rejected : "-",
-                  kf.status().decomposition_failures, kf.status().gated[0], kf.status().gated[1], kf.status().max_nis, kf.status().valid);
+                  est->status().accepted, est->status().rejected_count, est->status().rejected[0] ? est->status().rejected : "-",
+                  est->status().decomposition_failures, est->status().gated[0], est->status().gated[1], est->status().max_nis, est->status().valid);
     std::printf("\n");
   }
   else std::printf("safety: DISABLED (--no-safety)\n");

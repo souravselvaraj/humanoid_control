@@ -171,6 +171,8 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   mismatch_bound_contact = c.getDouble("gait.max_late") + policy_delay_;
   contact_adaptation = c.getBool("mpc.contact_adaptation", true);
   late_touchdown_height = c.getDouble("mpc.late_touchdown_height", late_touchdown_height);
+  standing_reanchor_tau = c.getDouble("mpc.standing_reanchor_tau", standing_reanchor_tau);
+  standing_reanchor_max_rate = c.getDouble("mpc.standing_reanchor_max_rate", standing_reanchor_max_rate);
   recovery.enabled = c.getBool("recovery.enabled", recovery.enabled);
   recovery.margin = c.getDouble("recovery.margin", recovery.margin);
   recovery.max_step = c.getDouble("recovery.max_step", recovery.max_step);
@@ -627,6 +629,34 @@ void MpcWbcController::recoveryReferences(double t) {
   posture_->ddq_ref.setZero();
 }
 
+// Standing re-anchor (D-049). The estimate's horizontal position is unobservable and drifts (random walk; a biased
+// estimator drifts at its velocity bias). Walking re-anchors the stance feet at every touchdown; standing would keep the
+// anchors and footholds captured once, so the controller would move the true CoM against the drift until it leaves the
+// support. A drift of the estimate frame moves both estimated soles by the same translation; a foot creeping on the
+// ground (or a slip) moves one relative to the other. While standing, both anchors therefore follow only the COMMON
+// (mean) displacement of the estimated soles from their anchors, in x and y, through a first-order lag tau and
+// rate-limited: under a drift v the references lag by v tau instead of accumulating, and the contact position hold
+// keeps resisting differential creep. Height and the flat sole stay as for touchdown anchors (D-030).
+void MpcWbcController::standingReanchor(double t) {
+  if (!(standing_reanchor_tau > 0.0) || last_t_ < 0.0 || shadow) return;
+  if (planner_.mode() != planning::GaitMode::Stand || planner_.recoveryStepActive() || st_.contact_recovering) return;
+  if (!wbc_->contactActive(0) || !wbc_->contactActive(1)) return;
+  const double dt = t - last_t_;
+  if (!(dt > 0.0)) return;
+  const double alpha = std::min(1.0, dt / standing_reanchor_tau), max_step = standing_reanchor_max_rate * dt;
+  Eigen::Vector2d d = Eigen::Vector2d::Zero();
+  for (int i = 0; i < 2; ++i) d += 0.5 * (st_.sole[static_cast<std::size_t>(i)].head<2>() - wbc_->contactAnchor(i).translation().head<2>());
+  d *= alpha;
+  if (d.norm() > max_step) d *= max_step / d.norm();
+  if (!planner_.reanchorStanding({d, d})) return;
+  for (int i = 0; i < 2; ++i) {
+    pinocchio::SE3 A = wbc_->contactAnchor(i);
+    A.translation().head<2>() += d;
+    wbc_->setContactActive(i, true, A);
+  }
+  st_.standing_reanchor_shift += d;
+}
+
 void MpcWbcController::setPolicyReferences(double t) {
   st_.policy_ok = sampler_.sample(active_, t, st_.sample);
   adapt_feedforward_ = false;
@@ -816,6 +846,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     applyGaitEvents(planner_.update(t, touch, soles));
     contactLossAndRecontact(t, touch, soles);
     recoveryStep(t, state);
+    standingReanchor(t);
     if (scheduler_ == MpcScheduler::Realtime) collectWorkerOutput(t);
     if (t >= next_mpc_ - 1e-9) {
       if (scheduler_ == MpcScheduler::Realtime) {  // hand this tick's state and plan to the worker

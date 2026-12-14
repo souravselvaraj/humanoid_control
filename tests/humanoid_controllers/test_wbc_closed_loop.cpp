@@ -4,6 +4,7 @@
 #include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_controllers/wbc_demo_controller.hpp"
+#include "humanoid_estimation/error_state_ekf.hpp"
 #include "humanoid_estimation/kinematic_kf.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
@@ -13,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -733,4 +735,121 @@ TEST(ContactMismatch, LateTouchdownIsDetectedOnABiasedEstimate) {
   std::printf("  [biased KF] fell %d, steps %d, supervisor %s\n", fell, ctl.status().steps, safety::toString(sup.status().mode));
   EXPECT_FALSE(fell);
   EXPECT_GE(ctl.status().steps, 4);  // lift-offs from 2 s, one step per 1.1 s cycle
+}
+
+// ---- IMU-bias instability (D-047), bias-aware EKF (D-048), standing re-anchor (D-049) -------------------------------
+namespace {
+struct BiasRun {
+  bool fell = false;
+  double max_tilt = 0.0;
+  int steps = 0;
+};
+// MPC + weighted WBC with the supervisor. estimator: "gt" (ground truth, optionally with a consistent horizontal position
+// and velocity drift of the estimate), "kf" or "ekf". The pelvis tilt is ground truth (before any fall).
+BiasRun runBiased(const std::string& estimator, const sim::SimulatorOptions& so, planning::GaitMode mode, double vx, double duration,
+                  double reanchor_tau, const Eigen::Vector2d& drift = Eigen::Vector2d::Zero()) {
+  const std::string desc = HC_G1_DESCRIPTION_DIR;
+  static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
+  sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, so);
+  const common::Config sim_cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/simulation.conf");
+  Eigen::VectorXd q0 = robot.standingConfiguration(sim_cfg.getDouble("standing.hip_pitch"), sim_cfg.getDouble("standing.knee"),
+                                                   sim_cfg.getDouble("standing.shoulder_roll"));
+  const Eigen::VectorXd qn = q0;
+  q0(2) += sim_cfg.getDouble("standing.clearance");
+  sim.reset(q0, Eigen::VectorXd::Zero(29));
+  common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
+  cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
+  cfg.set("mpc.standing_reanchor_tau", std::to_string(reanchor_tau));
+  controllers::MpcWbcController ctl(robot, cfg, qn);
+  ctl.own_fallback = false;
+  ctl.setGait(mode, vx, 0.0, 0.0);
+  estimation::KinematicKf kf(robot);
+  estimation::ErrorStateEkf ekf(robot);
+  estimation::StateEstimator* est = estimator == "kf" ? static_cast<estimation::StateEstimator*>(&kf)
+                                  : estimator == "ekf" ? static_cast<estimation::StateEstimator*>(&ekf) : nullptr;
+  safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
+  controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, est, &sup, robot.model().nq, robot.model().nv, robot.kNj);
+  auto g = sim.groundTruth();
+  common::RobotState st;
+  st.source = common::RobotState::Source::GroundTruth;
+  st.valid = true;
+  st.q = g.q;
+  st.v = g.v;
+  if (est) est->reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
+  ctl.initialize(est ? est->state() : st);
+  common::MotorCommand cmd;
+  cmd.resize(23);
+  BiasRun r;
+  for (long tick = 0; tick < std::lround(duration / 0.002); ++tick) {
+    const double t = 0.002 * static_cast<double>(tick);
+    g = sim.groundTruth();
+    st.q = g.q;
+    st.v = g.v;
+    st.t_ns = static_cast<int64_t>(std::llround(g.t * 1e9));
+    const Eigen::Matrix3d R = Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix();
+    st.q.head<2>() += drift * g.t;                                  // a drifting position estimate ...
+    st.v.head<3>() += R.transpose() * Eigen::Vector3d(drift.x(), drift.y(), 0.0);  // ... with its velocity bias
+    loop.tick(t, g.t, sim.observe(), &st, cmd);
+    sim.setCommand(cmd);
+    sim.advance(0.002);
+    const auto gn = sim.groundTruth();
+    if (gn.q(2) < 0.5) {
+      r.fell = true;
+      break;
+    }
+    const Eigen::Quaterniond qt(gn.q(6), gn.q(3), gn.q(4), gn.q(5));
+    r.max_tilt = std::max(r.max_tilt, std::acos(std::clamp(qt.normalized().toRotationMatrix()(2, 2), -1.0, 1.0)));
+  }
+  r.steps = ctl.status().steps;
+  std::printf("  [%s, re-anchor %.1f s, drift (%.4f, %.4f)] fell %d, max tilt %.3f rad, steps %d, supervisor %s\n", estimator.c_str(), reanchor_tau,
+              drift.x(), drift.y(), r.fell, r.max_tilt, r.steps, safety::toString(sup.status().mode));
+  return r;
+}
+}  // namespace
+
+// D-049: a consistent 3.8 mm/s drift of the horizontal position estimate (what a 0.005 rad/s pitch-rate gyro bias gives
+// the baseline KF) tips the standing robot when the stance references stay where they were captured: the controller moves
+// the true CoM against the drift. Re-anchoring the common-mode sole displacement keeps it upright.
+TEST(StandingReanchor, ADriftingPositionEstimateNoLongerTipsTheStandingRobot) {
+  const Eigen::Vector2d drift(0.0038, 0.0);
+  const BiasRun off = runBiased("gt", sim::SimulatorOptions{}, planning::GaitMode::Stand, 0.0, 16.0, 0.0, drift);
+  const BiasRun on = runBiased("gt", sim::SimulatorOptions{}, planning::GaitMode::Stand, 0.0, 16.0, 1.0, drift);
+  EXPECT_TRUE(off.fell || off.max_tilt > 0.3);
+  EXPECT_FALSE(on.fell);
+  EXPECT_LT(on.max_tilt, 0.05);
+}
+
+// D-047/D-048: standing on a 0.005 rad/s pitch-rate gyro bias (no noise), re-anchoring off so that the estimator alone is
+// tested. The baseline KF's foot-at-rest row turns the bias into a 3.8 mm/s velocity bias and the robot falls; the EKF
+// estimates the bias and stands.
+TEST(ErrorStateEkfClosedLoop, StandsOnAGyroBiasThatTipsTheBaselineKf) {
+  sim::SimulatorOptions so;
+  so.bias_gyro_offset = Eigen::Vector3d(0.0, 0.005, 0.0);
+  const BiasRun kf = runBiased("kf", so, planning::GaitMode::Stand, 0.0, 16.0, 0.0);
+  const BiasRun ekf = runBiased("ekf", so, planning::GaitMode::Stand, 0.0, 16.0, 0.0);
+  EXPECT_TRUE(kf.fell || kf.max_tilt > 0.3);
+  EXPECT_FALSE(ekf.fell);
+  EXPECT_LT(ekf.max_tilt, 0.08);
+}
+
+// D-047/D-048: seed 4 of the D-046 sensor axis (twice the nominal noise, constant biases), walking at 0.1 m/s: the KF
+// falls at 6.7 s; the EKF walks on (same seed, noise, biases, references and controller parameters).
+TEST(ErrorStateEkfClosedLoop, WalksOnTheSensorBiasSeedThatTheBaselineKfFellOn) {
+  sim::SimulatorOptions so;
+  so.seed = 4;
+  so.noise_q = 0.002;
+  so.noise_dq = 0.04;
+  so.noise_gyro = 0.01;
+  so.noise_accel = 0.1;
+  so.noise_orientation = 0.004;
+  so.bias_q = 0.002;
+  so.bias_gyro = 0.005;
+  so.bias_accel = 0.05;
+  so.bias_orientation = 0.005;
+  const BiasRun kf = runBiased("kf", so, planning::GaitMode::Walk, 0.1, 10.0, 1.0);
+  const BiasRun ekf = runBiased("ekf", so, planning::GaitMode::Walk, 0.1, 10.0, 1.0);
+  EXPECT_TRUE(kf.fell);
+  EXPECT_FALSE(ekf.fell);
+  EXPECT_GE(ekf.steps, 6);
+  EXPECT_LT(ekf.max_tilt, 0.15);
 }

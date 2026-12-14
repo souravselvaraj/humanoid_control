@@ -5,6 +5,7 @@
 #include "humanoid_common/config.hpp"
 #include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
+#include "humanoid_estimation/error_state_ekf.hpp"
 #include "humanoid_estimation/kinematic_kf.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
@@ -38,6 +39,7 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
   controllers::MpcWbcController ctl(robot, cfg, q_nominal);
   ctl.setGait(planning::GaitMode::Walk, 0.1);
   estimation::KinematicKf kf(robot);
+  estimation::ErrorStateEkf ekf(robot);  // D-048
   safety::SafetySupervisor sup(robot.limits().effort, robot.limits().q_min, robot.limits().q_max, robot.limits().v_max);
   common::RobotState st;
   st.source = common::RobotState::Source::GroundTruth;
@@ -47,12 +49,13 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
   st.v = g.v;
   ctl.initialize(st);
   kf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
+  ekf.reset(g.q.head<3>(), Eigen::Quaterniond(g.q(6), g.q(3), g.q(4), g.q(5)).toRotationMatrix() * g.v.head<3>(), sim.observe());
   common::MotorCommand cmd;
   cmd.resize(23);
   mpc::PolicySampler sampler(robot);
   mpc::PolicySample sample;
   sampler.allocate(sample);
-  long a_wbc = 0, a_plan = 0, a_sample = 0, a_kf = 0, a_sup = 0, measured = 0, a_wbc_mode_change = 0, mode_changes = 0;
+  long a_ekf = 0, a_wbc = 0, a_plan = 0, a_sample = 0, a_kf = 0, a_sup = 0, measured = 0, a_wbc_mode_change = 0, mode_changes = 0;
   std::array<bool, 2> prev_contact{{true, true}};
   int diag_printed = 0;
   for (long tick = 0; tick < 3500; ++tick) {  // 7 s: settle, MPC start, a few steps
@@ -78,9 +81,13 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
       test::startCountingAllocations();
       kf.update(obs, ctl.contactConfidence());
       a_kf += test::stopCountingAllocations();
+      test::startCountingAllocations();
+      ekf.update(obs, ctl.contactConfidence());
+      a_ekf += test::stopCountingAllocations();
       ++measured;
     } else {
       kf.update(obs, ctl.contactConfidence());
+      ekf.update(obs, ctl.contactConfidence());
     }
     // The controller tick (lockstep MPC inside on MPC ticks): count only its WBC part on non-MPC ticks.
     const bool mode_change = contact != prev_contact;
@@ -122,6 +129,8 @@ TEST(RealTimePath, NoHeapAllocationPerTickAfterWarmUp) {
   EXPECT_EQ(a_plan, 0);
   EXPECT_EQ(a_sample, 0);
   EXPECT_EQ(a_kf, 0);
+  std::printf("  error-state EKF (D-048): allocations %ld (accepted %ld, valid %d)\n", a_ekf, ekf.status().accepted, ekf.status().valid);
+  EXPECT_EQ(a_ekf, 0);
   EXPECT_EQ(a_sup, 0);
   EXPECT_EQ(a_wbc, 0);
   // Contact-mode changes: per-contact-pattern workspaces, pre-warmed (D-045).
