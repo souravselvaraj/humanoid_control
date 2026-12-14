@@ -1325,3 +1325,15 @@ Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 
 |---|---|---|---|
 | stand | 19–19 (unobservable: horizontal translation) | 18–18 (+ yaw, 1e-8) | 18–18 (+ pitch/forward accel bias, 5e-5) |
 | walk 0.1 m/s | 16–19 (+ the swing foot while it swings) | 15–18 (+ yaw, 4.8e-2) | 15–19 (+ pitch/forward accel bias, 2.8e-2) |
+
+**Robustness, lockstep** (D-053 protocol: identical sensor realizations, plant parameters, commands and fault schedules per seed; frozen binaries `baseline_c5ec2b6` and `opt3_rt`, both checked bitwise against `c5ec2b6`; EKF; deterministic arms 12 jobs in parallel, so their MPC times are load-inflated and **not** latency evidence; `bench_results/robust_d053`). Walk / stop / fall; rejected plans (bursts ≥ 3); max CoM error.
+| set | original RTI-1 (`c5ec2b6`) | optimized RTI-1 | optimized RTI-2 |
+|---|---|---|---|
+| 5 stopped seeds, 60 s (lockstep and realtime) | 0 / 5 / 0 | 0 / 5 / 0 | **5 / 0 / 0** |
+| held-out 101–200, 60 s | 95 / 5 / 0; 1970 (42); 53 mm | identical, seed by seed | **100 / 0 / 0; 0 (0); 4 mm** |
+| independent 201–300, 30 s | 99 / 1 / 0; 900 (8); 46 mm | identical, seed by seed | **100 / 0 / 0; 0 (0); 4 mm** |
+| **untouched 301–400, 60 s** | 100 / 0 / 0; 2109 (48); 53 mm | identical, seed by seed | **100 / 0 / 0; 0 (0); 4 mm** |
+| ten axes, 301–320, 12 s (200 runs) | 200 / 0 / 0; 537 | identical | 200 / 0 / 0; 311 |
+- Optimized RTI-1 reproduces the original exactly (outcome, end position, rejections, bursts, tilt, WBC failures, supervisor mode) on every seed of every set, as the bitwise equivalence predicts.
+- RTI-2 removes every stop and every rejection burst of the sensor-axis sets and reduces the worst CoM tracking error 13×. On the ten axes all arms walk; the remaining rejections there are the solver axis's injected failures.
+- WBC failures, torque saturation (max |τ|/effort ≤ 0.74) and non-foot contacts (0) do not differ materially between arms.
