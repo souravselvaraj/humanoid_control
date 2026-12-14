@@ -749,7 +749,7 @@ struct BiasRun {
 // MPC + weighted WBC with the supervisor. estimator: "gt" (ground truth, optionally with a consistent horizontal position
 // and velocity drift of the estimate), "kf" or "ekf". The pelvis tilt is ground truth (before any fall).
 BiasRun runBiased(const std::string& estimator, const sim::SimulatorOptions& so, planning::GaitMode mode, double vx, double duration,
-                  double reanchor_tau, const Eigen::Vector2d& drift = Eigen::Vector2d::Zero()) {
+                  double reanchor_tau, const Eigen::Vector2d& drift = Eigen::Vector2d::Zero(), int mpc_iterations = 0) {
   const std::string desc = HC_G1_DESCRIPTION_DIR;
   static const model::RobotModel robot(desc + "/g1_23dof_rev_1_0.urdf", model::kAssumedG1Armature);
   sim::Simulator sim(desc + "/g1_23dof_rev_1_0.xml", HC_G1_MESH_DIR, robot.model(), robot.limits().effort, so);
@@ -762,6 +762,7 @@ BiasRun runBiased(const std::string& estimator, const sim::SimulatorOptions& so,
   common::Config cfg = common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf");
   cfg.merge(common::Config::fromFile(std::string(HC_G1_CONFIG_DIR) + "/mpc.conf"));
   cfg.set("mpc.standing_reanchor_tau", std::to_string(reanchor_tau));
+  if (mpc_iterations > 0) cfg.set("mpc.iterations", std::to_string(mpc_iterations));  // 0: the shipped configuration
   controllers::MpcWbcController ctl(robot, cfg, qn);
   ctl.own_fallback = false;
   ctl.setGait(mode, vx, 0.0, 0.0);
@@ -834,8 +835,10 @@ TEST(ErrorStateEkfClosedLoop, StandsOnAGyroBiasThatTipsTheBaselineKf) {
   EXPECT_LT(ekf.max_tilt, 0.08);
 }
 
-// D-047/D-048: seed 4 of the D-046 sensor axis (twice the nominal noise, constant biases), walking at 0.1 m/s: the KF
-// falls at 6.7 s; the EKF walks on (same seed, noise, biases, references and controller parameters).
+// D-047/D-048: seed 4 of the D-046 sensor axis (twice the nominal noise, constant biases), walking at 0.1 m/s: with RTI-1 the
+// KF falls at 6.7 s; the EKF walks on (same seed, noise, biases, references and controller parameters). The comparison is
+// pinned to RTI-1, where the KF counterexample was established: with RTI-2 (the default since D-053) the KF survives this
+// seed too (tilt 0.19 rad).
 TEST(ErrorStateEkfClosedLoop, WalksOnTheSensorBiasSeedThatTheBaselineKfFellOn) {
   sim::SimulatorOptions so;
   so.seed = 4;
@@ -848,8 +851,8 @@ TEST(ErrorStateEkfClosedLoop, WalksOnTheSensorBiasSeedThatTheBaselineKfFellOn) {
   so.bias_gyro = 0.005;
   so.bias_accel = 0.05;
   so.bias_orientation = 0.005;
-  const BiasRun kf = runBiased("kf", so, planning::GaitMode::Walk, 0.1, 10.0, 1.0);
-  const BiasRun ekf = runBiased("ekf", so, planning::GaitMode::Walk, 0.1, 10.0, 1.0);
+  const BiasRun kf = runBiased("kf", so, planning::GaitMode::Walk, 0.1, 10.0, 1.0, Eigen::Vector2d::Zero(), 1);
+  const BiasRun ekf = runBiased("ekf", so, planning::GaitMode::Walk, 0.1, 10.0, 1.0, Eigen::Vector2d::Zero(), 1);
   EXPECT_TRUE(kf.fell);
   EXPECT_FALSE(ekf.fell);
   EXPECT_GE(ekf.steps, 6);

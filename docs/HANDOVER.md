@@ -27,8 +27,8 @@ Details live in `docs/PROGRESS.md`, `docs/DECISIONS.md` (D-021 … D-046), `docs
 - **RTI-2 removes the stops.** Held-out, independent and untouched seed sets: 100/0/0 each, 0 rejected plans; RTI-1 95/5/0, 99/1/0, 100/0/0. Ten axes: 200/200 for every arm.
 - **Adaptive RTI** now counts its deadline from the request, keeps a certified plan if an extra iteration fails, and walks the five stopped seeds without a rejected plan.
 - **Late policies are explicit:** on time, late (activated on receipt while the policy can still be sampled, ≤ 80 ms late by default), expired (never activated), rejected. A first 10 ms bound was measured to turn a slow worker's safe stop into a fallback or a fall and was revised (D-053 addendum).
-- **Pinning is required for realtime RTI-2 on this laptop** (unpinned it falls); realtime with a pool refuses to start without helper CPUs. **RTI-1 stays the shipped default;** RTI-2 is a pinned profile:
-  `g1_mpc_sim ... --realtime --cpu-rt 3 --cpu-mpc 4 --set mpc.iterations=2 --set mpc.threads=3 --set mpc.thread_cpus=5,2` (P-cores 0–5 on the Core Ultra 7 255H).
+- **RTI-2 (serial) is now the shipped default** (D-053 decision): unpinned realtime P99 14.9 ms, 0.09 % late, every evaluated set walked. The pinned 3-thread profile gives P99 11.7–13.2 ms and no late policy:
+  `g1_mpc_sim ... --realtime --cpu-rt 3 --cpu-mpc 4 --set mpc.threads=3 --set mpc.thread_cpus=5,2` (P-cores 0–5 on the Core Ultra 7 255H). Realtime with a pool refuses to start without helper CPUs (unpinned helpers disturb the control thread). An earlier "unpinned falls" result was an artifact of the harness's own affinity and is withdrawn.
 - **Hierarchical WBC jitter** (item 10): investigated, options added (off), no fix; not taken under the MPC (D-054).
 - **EKF observability** computed (D-055). **Faster walking** (D-056): 0.4 m/s on ground truth with RTI-2; on the EKF it falls, located in the WBC's use of the estimated orientation; open.
 - **Not done:** HPIPM warm starting or state reuse (HPIPM is now about 70 % of an RTI-2 request); the Jetson; any hardware step.
@@ -177,7 +177,7 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 
 ## 5. Next milestones (recommended order)
 **Open items first:**
-- **Owner decisions needed:** adopting the pinned RTI-2 profile as the default (D-053: robustness and deadline met when the control thread, the MPC worker and two helpers each have a P-core; unpinned it fails on this hybrid CPU); the hierarchy redesign for WBC continuity (D-054).
+- **Owner decisions needed:** the default for the Jetson once measured (RTI-2 is the laptop default, D-053); the hierarchy redesign for WBC continuity (D-054).
 - ~~the RTI-2 / deadline trade-off (D-052)~~: resolved by D-053 on the laptop; the Jetson is unmeasured.
 - **Stated as not solved:** prolonged sensing loss while walking (D-052).
 - *Closed:* the IMU-bias divergence (D-047–D-049), the single-packet Damping latch (D-050), and the supervisor-induced joint-limit falls (D-051).

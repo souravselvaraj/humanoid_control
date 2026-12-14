@@ -85,13 +85,15 @@ def main():
         name, _, args = v.partition('=')
         toks = shlex.split(args)
         binary = next((t.split('=', 1)[1] for t in toks if t.startswith('--bin=')), a.bin)
-        variants.append((name, [t for t in toks if not t.startswith('--bin=')], binary))
+        nopin = '--nopin' in toks  # per-variant: this arm runs unpinned (interleaved with pinned arms)
+        variants.append((name, [t for t in toks if not t.startswith('--bin=') and t != '--nopin'], binary, nopin))
     cpus = [a.cpu_rt] + ([a.cpu_mpc] if a.realtime else [])
     cpus += [int(c) for c in a.record_cpus.split(',') if c and int(c) not in cpus]
     rows = []
     manifest = os.path.join(a.out, 'runs.csv')
     for seed in [int(s) for s in a.seeds.split(',')]:
-        for name, extra, binary in variants:
+        for name, extra, binary, v_nopin in variants:
+            no_pin = a.no_pin or v_nopin
             tag = f'{name}_{a.scenario}_{seed}' + ('_rt' if a.realtime else '')
             args = [binary]
             if a.config_dir:
@@ -99,19 +101,26 @@ def main():
                          '--mpc-config', f'{a.config_dir}/mpc.conf']
             args += ['--gait', 'stand' if a.scenario == 'stand' else 'walk', '--vx', '0.1', '--duration', str(a.duration),
                      '--set', f'simulation.seed={seed}', '--mpc-timing-csv', os.path.join(a.out, tag + '.csv')]
-            if not a.no_pin:
+            if not no_pin:
                 args += ['--cpu-rt', str(a.cpu_rt)]
             if a.scenario in ('sensor', 'stand'):
                 args += SENSOR
             if a.realtime:
-                args += ['--realtime'] + ([] if a.no_pin else ['--cpu-mpc', str(a.cpu_mpc)])
+                args += ['--realtime'] + ([] if no_pin else ['--cpu-mpc', str(a.cpu_mpc)])
             args += extra
             time.sleep(a.cooldown)
             before = thermal(cpus)
             fs = FreqSampler(cpus)
             fs.start()
             t0 = time.time()
-            out = subprocess.run(args, cwd=ROOT, capture_output=True, text=True).stdout
+            # The harness itself may run under taskset (e.g. on an E-core): its affinity mask is inherited. Unpinned runs reset
+            # the child to every online CPU; pinned runs set their threads' affinity themselves (D-053 review).
+            all_cpus = set(range(os.cpu_count() or 1))
+            pre = (lambda: os.sched_setaffinity(0, all_cpus)) if no_pin else None
+            proc = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=pre)
+            time.sleep(0.5)
+            allowed = rd(f'/proc/{proc.pid}/status').split('Cpus_allowed_list:')[-1].split()[0] if proc.poll() is None else '?'
+            out, _ = proc.communicate()
             wall = time.time() - t0
             fs.stop.set()
             fs.join()
@@ -123,7 +132,7 @@ def main():
             stepping = 'planner mode stepping' in out
             rej = re.search(r'published (\d+), rejected (\d+)', out)
             miss = re.search(r'deadline misses (\d+), inputs dropped (\d+)', out)
-            r = dict(variant=name, seed=seed, scenario=a.scenario, realtime=int(a.realtime), wall_s=f'{wall:.1f}',
+            r = dict(variant=name, seed=seed, scenario=a.scenario, realtime=int(a.realtime), wall_s=f'{wall:.1f}', cpus_allowed=allowed,
                      outcome='fall' if fell else ('walk' if stepping else 'stop'), x=x.group(1) if x else '',
                      published=rej.group(1) if rej else '', rejected=rej.group(2) if rej else '',
                      deadline_misses=miss.group(1) if miss else '', inputs_dropped=miss.group(2) if miss else '')

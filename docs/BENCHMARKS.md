@@ -1346,6 +1346,14 @@ Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 
 | optimized RTI-2, 3 threads | 10 / 0 / 0 | **0** | 9.71 / **12.93** / 14.33 / 25.83 | 2 (0.01 %) | 29 488 / 2 / 0 |
 | optimized adaptive, 3 threads | 10 / 0 / 0 | **0** | 5.20 / 8.02 / 11.87 / 17.93 | 0 | 29 489 / 0 / 0 |
 
-**Unpinned realtime** (no affinity at all; seeds 133, 184, 195): RTI-2 on 3 threads 0 / 0 / 3 (falls within 3 s; MPC median 176 ms, control tick P99 22 ms, wake-up lateness up to 1.4 s); on 2 threads 0 / 0 / 3; serial 0 / 2 / 1 (MPC 15–22 ms median on E-cores, control tick P99 3.2 ms). See D-053 addendum: pinning is required on this hybrid CPU; realtime with a pool now refuses to start without helper CPUs.
+~~**Unpinned realtime** (seeds 133, 184, 195): falls within 3 s~~ — **invalid**: those runs inherited the harness's single-CPU affinity (D-053 addendum). Corrected (`bench_results/lat_final/unpinned_v2`, binary `opt5_final`, 5 stopped seeds × 60 s, interleaved; unpinned arms allowed CPUs 0–15):
+| arm | walk / stop / fall | request → publication P50 / P99 / P99.9 / max [ms] | > 20 ms | control tick P99 per run, max; ticks > 1.5 ms |
+|---|---|---|---|---|
+| unpinned RTI-1 | 0 / 5 / 0 | 5.49 / 8.09 / 11.46 / 24.31 | 2 | 0.51–1.28 ms, 1.84 ms; 24 |
+| unpinned RTI-2, serial | 5 / 0 / 0 | 11.58 / 14.86 / 19.36 / 32.78 | 13 (0.09 %) | 0.45–0.78 ms, 2.62 ms; 8 |
+| unpinned RTI-2, 3 threads | 5 / 0 / 0 | 10.17 / 14.79 / 16.49 / 20.90 | 3 | 0.64–1.28 ms, 2.08 ms; 81 |
+| pinned RTI-2, 3 threads | 5 / 0 / 0 | 8.94 / 11.73 / 12.84 / 14.80 | 0 | 0.53–0.61 ms, 0.98 ms; 0 |
+
+**Walk matrix with RTI-2** (`scripts/mpc_walk_matrix.sh`, ground truth and EKF, lockstep): every scenario ends within 1 mm of the RTI-1 run, with 0 rejected plans (RTI-1: up to 9 on ground truth, 14 on the EKF), 0 WBC failures, supervisor nominal.
 
 **Sustained lateness** (MPC worker pinned to the 2.5 GHz LP-E core 14, RTI-1 ≈ 29 ms per request, seeds 133 and 184, 60 s): baseline (late policies always activated) stop / stop at x 0.17 / 0.16 m, supervisor nominal; lateness bound 10 ms: fall at 2.8 s / joint-hold fallback (1700 expired); **revised bound (policy validity, 80 ms): stop at 3.23 m / walks 60 s (5.79 m)**, supervisor nominal, 1 expired (the cold start) and ~2000 late policies per run.
