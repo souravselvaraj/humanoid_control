@@ -1686,3 +1686,27 @@ Not NMPC dynamics, optimization or WBC tracking alone. `sigma_ori`, `max_tilt` a
   - realtime: four cases Nominal, but overruns 0–27 per 15 000 ticks (the committed log had 0–1) and tick-work P99 1.1–1.4 ms (was 0.91–1.26). Not investigated further; this is stock-kernel laptop timing.
 - **Not done:** the observability of the EKF (MATHEMATICS §15) is argued, not computed. No rank or Gramian check along trajectories has been run.
 - **Process:** pinned binaries had read the live `mpc.conf` during the earlier sweeps, which was edited between some of them. Each D-052 table states its configuration; from now on the configuration is snapshotted with the binary (`bench_results/pinned_final`).
+
+## D-053 RTI-2 / adaptive RTI at 50 Hz: evaluation protocol, fixed before any optimization (2026-12-14)
+Owner request of 2026-12-14: make RTI-2 or adaptive RTI computationally viable at the 20 ms MPC period without changing the
+problem, the constraints, the gate or the period. This entry fixes the comparison **before** any code is changed, so that
+the evaluation cannot be tuned to it.
+
+**Arms** (identical sensor realizations, plant parameters, commands and fault schedules per seed):
+1. *Original RTI-1:* the Release binary of `c5ec2b6`, frozen in `bench_results/baseline_c5ec2b6/` (SHA-256 `5496abb2…`)
+   with its configuration files (`config/`, passed explicitly) and `env.txt` (`scripts/snapshot_env.sh`). Project libraries
+   are static, so later rebuilds cannot change it; it links only the pinned MuJoCo 3.17.0 and Pinocchio 4.1.0.
+2. *Optimized RTI-1*, 3. *optimized RTI-2*, 4. *optimized adaptive RTI*: the code at the end of this work, each binary and
+   configuration snapshotted the same way.
+
+**Seed sets** (EKF, sensor axis of `scripts/robustness_seeds.py`: biases and twice the nominal noise; walk 0.1 m/s):
+- the five stopped seeds 133, 163, 184, 195, 196 (60 s): first;
+- held-out seeds 101–200 (60 s) and independent seeds 201–300 (30 s): already used in D-052, so not untouched;
+- **untouched evaluation set: seeds 301–400, 60 s, sensor axis, EKF**; and, as a deterioration check, **all ten axes,
+  seeds 301–320, 12 s**. Neither is run before the optimized arms are frozen.
+
+**Latency protocol.** Latency is measured only in sequential runs, never in parallel sweeps: one run at a time, its threads
+pinned to identified P-cores (CPUs 0–5; CPUs 3–5 had the lowest thermal-throttle counts at the start), variants
+interleaved (A/B/A/B). Thermal-throttle counters, temperatures and frequencies are recorded before and after each run. The
+laptop throttles under single-core load (core 2: 11 % of a 10 s spin at 95 °C at the start of this work), so every
+latency number carries its throttle record. Robustness sweeps may run in parallel; their timings are not latency evidence.
