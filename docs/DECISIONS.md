@@ -1368,3 +1368,211 @@ The 1.5 mm criterion lies below P99.
 - actuator dynamics beyond the motor law.
 
 The ground-truth axes use ground truth for the state.
+
+## D-047 The D-046 IMU-bias instability: diagnosis (2026-12-13)
+**Owner decisions of 2026-12-13** (they close the open choices of D-040 and D-043/D-046):
+- a single invalid sensor packet must not latch Damping: bounded fault-tolerant handling (open, next);
+- a recoverable joint-limit violation in single support must not unconditionally Damp: contact-aware constrained recovery (open, next);
+- no GitHub release yet; the 16 videos are kept locally (HANDOVER §1).
+The IMU-bias instability was given the highest priority. It was not to be removed by tuning `sigma_ori`, `max_tilt` or the injected bias sizes.
+
+**Question.** On the D-046 sensor axis (KF, twice the nominal noise, constant biases with σ: gyro 5 mrad/s, accelerometer 0.05 m/s², IMU orientation 5 mrad, encoders 2 mrad), 10 of 50 30-s walks fell and 3 stopped. The pelvis pitch diverged; the mechanism was unidentified.
+
+**Tools** (`a938b4a`; simulation only). The per-tick CSV of six configurations, timing columns excluded, is identical to `a3c18a1`.
+- **Simulator:** fixed bias offsets (gyro, accelerometer, orientation) added to the drawn biases; a separate measurement-noise seed.
+- **`g1_mpc_sim` logs:**
+  - `--diag-csv` (500 Hz): true vs estimated orientation, rate, velocity and position; true and estimated centroidal angular momentum and the MPC's x₀; the WBC orientation reference, rate and error; momentum-task references; contact confidence; policy wrenches; estimated soles, WBC anchors, planner footholds, true soles; NIS;
+  - `--horizon-csv` (per MPC solve): orientation and momentum over the whole horizon, wrenches per stage, cost per group (`CentroidalOcp::stageDiagnostics`), active cone, joint and force-cap rows.
+- **Substitutions:**
+  - ground truth per channel (orientation, rate, velocity, position, joints) and per consumer (MPC x₀, WBC, touchdown detection): `--mix*`;
+  - oracle removal of the true bias per consumer (`--oracle-gyro/--oracle-ori kf|ctl|both`);
+  - a consistent position-and-velocity ramp on the ground truth (`--drift-pos`).
+
+**Reproduction.** All 10 falls and 3 stops reproduce exactly (times, latched faults). Two signatures:
+- 8 seeds latch BaseTilt with controller-failure and joint-position faults while walking;
+- seeds 23 and 48 latch BaseTilt + PolicyStale after the gait had stopped. A short stale episode at about 6 s stops the gait by design (D-041); the robot then stood for 7 s while the load moved onto one foot (152/158 N → 5/333 N).
+- Of the stops, 16 and 25 stay up for 90 s; 33 falls at 81 s.
+- `--no-safety`: all 10 still fall. The supervisor's joint-position Damping is a consequence, not the cause.
+
+**1. Single biases, no noise** (seed 1, 20 s; mean true tilt over 5–20 s minus the unbiased run).
+| bias | standing | walking 0.1 m/s |
+|---|---|---|
+| roll or pitch rate gyro, 5 mrad/s | **falls in 12–17 s (8 of 8: ±, x/y, 5 and 10 mrad/s)** | offset 5.3 s × b (roll), 4.6 s × b (pitch); max tilt 0.087–0.124 |
+| yaw rate gyro, 5 mrad/s | roll 0.014 | 0.0015 |
+| IMU orientation β, 5–10 mrad | offset 1.5 β (roll), 2.7 β (pitch) | 3 β (roll), 1.7 β (pitch) |
+| accelerometer, 0.05–0.1 m/s² | ≤ 0.0073 rad | ≤ 0.0006 rad |
+| encoders, 2 mrad (σ) | — | 0.081 max tilt (no change) |
+"Each single bias survives" (D-046) held for walking only. **Standing on the KF with a 5 mrad/s roll or pitch rate bias falls: a new [S] failure**, found here.
+
+**2. The gyro-bias path is the estimator, not the MPC.** Standing b_y = 5 mrad/s; walking b_x.
+- *Oracle "kf"* (the KF receives the unbiased gyro; the controller still sees the biased rate, so the MPC's x₀ and the WBC's momentum task carry a phantom angular momentum I·b ≈ 0.017 N·m·s):
+  - standing: no fall, tilt 0.001 rad;
+  - walking: offset 0.0005 rad (baseline 0.026).
+- *Oracle "ctl"* (the KF biased, the controller unbiased): standing falls; walking offset unchanged.
+- **Mechanism.**
+  - The KF's foot-at-rest row v_b = −R(ω_m × fk + J q̇) uses the raw rate, so the velocity estimate is biased by −R(b × fk). Measured +3.8 mm/s for b_y = 5 mrad/s and |fk_z| ≈ 0.75 m, constant from the first update.
+  - The stance feet are random-walk states, so base and feet drift together. The estimated sole minus the WBC anchor, minus the planner foothold and minus the true sole all grow at 3.6 mm/s.
+  - The innovations stay consistent: NIS ≈ 0. The gate and the validity flag cannot see it.
+- **Earliest systematic deviation:** the velocity-estimate error at the first KF update. The first true deviation comes under the WBC alone, before the MPC starts (t < 1 s): the true CoM moves at −3.9 mm/s to keep the estimated CoM still.
+- *Sensor-model consistency:* mean[Log(RₖᵀRₖ₊₁)/dt − ω_gyro] = −b exactly. The simulated quaternion and gyro are mutually inconsistent by the gyro bias. An estimator that calibrated the gyro against the quaternion's rate would pass this axis by construction. D-048 does not use the quaternion's tilt; its heading is used, and that is stated there. Whether the G1's vendor quaternion is consistent with its raw gyro is unknown.
+
+**3. Standing is drift-intolerant** (ground truth plus a consistent ramp on position and velocity, every consumer, no estimator, 30 s):
+| ramp | 0.5 mm/s | 1 mm/s | 2 mm/s | 3.8 mm/s | −3.8 mm/s (x) | 3.8 mm/s (y) |
+|---|---|---|---|---|---|---|
+| standing | tilt 0.10 | tilt 0.19 | fall 18.7 s | fall 11.3 s | tilt 0.27 | fall 24.2 s |
+| walking | ≤ 0.10, no fall | | | | | |
+- The standing references (WBC contact anchors, planner footholds, and the CoM between them) are fixed in the estimate frame. Walking re-anchors at every touchdown.
+- Horizontal position is unobservable for every estimator of this class. A bias-aware estimator removes the bias-driven drift, not the random walk: KF noise-only standing 300 s ends at tilt 0.113 with 20 % of plans rejected (stage-0 stance residual).
+
+**4. Orientation bias** (walking, roll 10 mrad):
+- oracle "ctl" (the controller sees the true orientation): offset 0;
+- oracle "kf": −0.030.
+The effect goes through the controller's measured orientation only. Standing, both paths contribute (pitch −0.026; kf −0.018, ctl −0.007).
+
+**5. Fifty seeds, 30 s, KF, noise + biases** (falls / supervisor stops without a fall).
+| variant | falls | stops |
+|---|---|---|
+| as D-046 | 10 | 3 |
+| other noise realization (`noise_seed`) | 7 | 0 |
+| no gyro bias | **2** | 1 |
+| no IMU-orientation bias | 6 | 1 |
+| no accelerometer bias | 10 | 3 |
+| no encoder bias | 10 | 2 |
+| oracle: gyro bias removed (KF and controller) | 1 | 2 |
+| oracle: gyro and orientation biases removed | **0** | **0** |
+| noise only / biases only (the 10 failing seeds) | 0 / 0 | 0 / 0 |
+- Per-consumer truth on the dynamic channels (orientation, rate, velocity), with the estimated position shared, gave: MPC 16 falls, WBC 0 (1 stop), touchdown detection 1 (1 stop).
+- These rows are confounded: truth in one consumer and estimates in the others create an MPC–WBC inconsistency of their own. They are hints only. The earlier all-channel version (position included) turned the shared drift into a differential offset and is discarded.
+
+**6. Not the MPC formulation or the optimizer.**
+- The phantom momentum is harmless (oracle "kf").
+- The plans saturate their cones only in the last second before a fall (seed 4: 100–350 active cone rows over the horizon, base-position cost dominating), a consequence of the lost balance.
+- An absolute WBC orientation reference (`--abs-base-ref`) reduced walking tilt to 0.01–0.03 but did not prevent the standing fall (17.5 s) or seed 48. It stays a diagnostic.
+
+**Origin.** Estimation in closed loop with references held in the estimate frame.
+- The gyro bias enters the KF's foot-at-rest velocity row, and the estimate frame slides.
+- Standing references are fixed in that frame: divergence.
+- Walking references are re-anchored at touchdowns, leaving steady offsets amplified 3–5×.
+- The IMU orientation offset reaches the controller's tilt directly, amplified 1.5–3×.
+- Noise widens the distribution around these offsets: the walking falls need both noise and bias.
+
+Not NMPC dynamics, optimization or WBC tracking alone. `sigma_ori`, `max_tilt` and the bias sizes were not changed.
+
+**Consequences.**
+- D-048: a bias-aware estimator.
+- D-049: drift-consistent standing references.
+- Both are needed: the drift test above fails without D-049 whatever the estimator.
+
+## D-048 Bias-aware error-state EKF (2026-12-13)
+**Decision.** `estimation::ErrorStateEkf` (MATHEMATICS §15) is the estimator recommended for the G1. `KinematicKf` stays as the experimental baseline, behind the new `StateEstimator` interface, which now has two real implementations. Selection: `g1_mpc_sim --estimator ekf|kf`.
+
+**Design** (each choice from a measurement).
+- **State:** R (body-frame SO(3) error), v, p, two stance soles, b_g, b_a: 21 error states. Analytic Jacobians, checked against central finite differences (transition 1e-5; foot rows 1e-8).
+- **Foot rows:** the KF's kinematic position, foot-at-rest velocity and flat-ground height, with the bias as a state in the velocity row.
+- **Flat-sole rows (2 per stance foot), added after a failure.** Without them:
+  - the tilt was separable from a horizontal accelerometer bias only through rotation;
+  - two flat feet side by side fixed the roll only;
+  - after 3 s standing a pitch-rate bias was 13 % estimated, with 0.018 rad tilt error.
+  With them: within 1 %, 0.6 mrad tilt error.
+  The tilt is then referenced to the leg kinematics, so encoder offsets of the leg chain limit it.
+- **IMU quaternion:** its tilt is used at reset only. Its heading is a 1-row measurement (default 0.01 rad), added after a failure:
+  - without it the yaw-rate bias was mis-estimated while walking (0.01 rad/s, heading error 0.08 rad);
+  - 27 of 50 noise-only walks and 29 of 50 sensor-axis walks fell;
+  - the heading row, or freezing b_g,z, fixed all 6 failing seeds tried.
+  The KF uses the IMU heading too. In this simulator the heading is consistent with the gyro by construction (D-047), so the yaw-rate bias is calibrated against it; the roll and pitch rate biases are not.
+- **Robustness parity with the KF (D-040):** time stamps, input checks, gap → invalid, checked Cholesky, rollback, per-foot χ²₉ gate, confidence scaling. 0 allocations per update (`RealTimePath`).
+
+**Observability** (stated, not assumed; MATHEMATICS §15).
+- Unobservable: the horizontal position and the yaw, as for every estimator of this class; a constant IMU-quaternion offset (not used); joint-encoder offsets; the heading reference.
+- Observable with the flat-sole rows: tilt, roll and pitch rate biases, and the horizontal accelerometer bias.
+- The yaw-rate bias is weakly observable from the kinematics alone.
+
+**What the sensor axis tests now.**
+- `bias_orientation` no longer reaches the controller's tilt: the quaternion's tilt is not used.
+- The equivalent tilt stresses the EKF cannot shortcut are still in the axis:
+  - the accelerometer bias (0.05 m/s² ≈ 5 mrad through gravity);
+  - the encoder bias (2 mrad per joint ≈ 3.5 mrad through the flat-sole rows).
+- The gyro-rate inconsistency of the simulated quaternion is not used for roll and pitch.
+
+**Results** (identical seeds, noise, biases, references and controller parameters; walking 0.1 m/s; supervisor on; code `fd961d3`).
+| | KF | EKF |
+|---|---|---|
+| sensor axis, 50 seeds, 30 s | walk 37 / stop 5 / fall 8 | **walk 50 / stop 0 / fall 0** (Wilson 95 % walk 92.9–100 %); max tilt median 0.094, max 0.105 rad |
+| noise axis, 50 seeds, 30 s | 49 / 1 / 0 | 50 / 0 / 0; max tilt median 0.092, max 0.107 |
+| standing, one 5 mrad/s roll or pitch rate bias (no noise, re-anchoring off) | falls (12–16 s) | stands, tilt ≤ 0.012 |
+| standing, one 10 mrad orientation or 0.1 m/s² accelerometer bias | tilt ≤ 0.038 | tilt ≤ 0.025 |
+| gait matrix (stand, step, forward 0.2, backward, lateral, turn, arc, stop) | all pass | all pass; tilts 0.009–0.103 |
+| standing 300 s, noise + sensor-axis biases (seed 4) | — | no fall; tilt 0.204 without D-049, 0.056 with it |
+- Bias estimates after 300 s standing (seed 4): gyro (8.78, 0.70, 5.96) mrad/s against the true (8.71, 0.72, 5.96).
+- The KF's 8 falls in this table include D-049 (re-anchoring), so the comparison isolates the estimator.
+- Zero falls in 50 bounds the fall rate below 7.1 % (95 %, one-sided).
+- **Held-out seeds, longer runs** (seeds 101–200, never used for any choice, 60 s, same parameters):
+  - EKF: **walk 95, stop 5, fall 0**. No fall in 100 bounds the fall rate below 3.0 % (95 %); Wilson 95 % for no fall is 96.3–100 %.
+  - All 5 stops have one signature: after 3 steps, at a touchdown, 7–9 consecutive plans failed the gate (RTI defects 1.1–1.9e-3 m²/s against 1e-3; planned stance rows 1.7–2.4 cm/s against 1 cm/s). The bounded recovery (D-041) then stopped the gait, which by design does not resume; the robot stood for the remaining 55 s, supervisor Nominal.
+  - This is a margin of the D-041 gate under estimator noise at touchdowns, not an estimator fault. It is not tuned away here (the gate and the iteration count stay). It is open: candidates are resuming the gait after a completed recovery, or a second SQP iteration after a rejection.
+- **Other axes on the final code** (12 s, 50 seeds, KF as in D-046): mass, CoM, friction, torque, delay, contact, solver and combined 50 / 0 / 0 each; noise 49 / 1 / 0; sensor (KF) 41 / 5 / 4. Combined on the EKF: 50 / 0 / 0. Logs: `benchmark_logs/r11_imu_bias.txt`.
+
+**Not validated:** any hardware property. The vendor quaternion's consistency with the raw gyro, the real sole's flatness and compliance, and the encoder offsets are unknown. Jetson timing of the EKF was not measured.
+
+## D-049 Drift-consistent standing references (2026-12-13)
+**Problem** (D-047 §3). The estimate's horizontal position is unobservable and drifts. Standing kept the stance anchors and footholds captured once, in the drifting frame: the controller moved the true CoM against the drift and fell at 2 mm/s within 19 s. Walking re-anchors at every touchdown and was unaffected.
+
+**Decision.** While standing, both anchors and both footholds follow the common-mode displacement of the estimated soles in x and y.
+- Lag τ = 1 s, at most 1 cm/s; the LIP anchor moves with them (MATHEMATICS §14, "Standing re-anchor").
+- Config: `mpc.standing_reanchor_tau`, `mpc.standing_reanchor_max_rate`; τ = 0 restores the previous behaviour.
+
+**Why the common mode only (measured).**
+- A first per-foot version accepted the feet's creep on MuJoCo's soft contact: the feet spread by 7 cm and yawed over 250 s.
+- The MPC's stance rows, still holding the feet's yaw, then failed the stage-0 stance-residual gate. From 160 s the rejections rose to 100 %, the policy went stale at 234 s, and the joint hold engaged.
+- The estimate frame drifts as a rigid body, while a creeping foot moves relative to the other. The common mode follows the drift and leaves the position hold acting on the creep.
+
+**Results** (ground truth, plus a consistent position and velocity ramp in the state, 60 s standing):
+| ramp | before | after |
+|---|---|---|
+| 3.8 mm/s (x) | fall 11.3 s | tilt 0.029 |
+| 3.8 mm/s (y) | fall 24.2 s | tilt 0.024 |
+| 10 mm/s (x) | — | tilt 0.077 |
+
+**Standing 300 s** (one run per case: not a multi-seed result):
+| case | before | after |
+|---|---|---|
+| KF, noise only | tilt 0.113, 2990 plans rejected (20 %) | tilt 0.022, 0 rejected |
+| EKF, noise only | tilt 0.100, 1904 rejected | tilt 0.016, 0 rejected |
+| EKF, noise + biases | tilt 0.204, 6 rejected | tilt 0.056, 2 rejected |
+| ground truth | — | unchanged (tilt 0.002, net shift 0) |
+
+**Other effects.**
+- The KF on a 5 mrad/s pitch-rate bias stands with D-049 (60 s, tilt 0.03), where it fell at 11.9 s before. D-049 is not a substitute for D-048: on the 50-seed sensor axis the KF still falls 8 times, the EKF none.
+- `contacts` summary line: net re-anchor shift.
+
+**Limits.**
+- Common-mode creep (the whole robot sliding) is indistinguishable from drift and is accepted at ≤ 1 cm/s.
+- Yaw drift is not re-anchored. The EKF's heading follows the IMU heading.
+
+## D-050 Fault-tolerant observation handling (2026-12-14)
+**Owner decision (2026-12-13).** A single invalid sensor packet must not latch Damping. Invalid observations must still never reach the estimator, Pinocchio, the MPC or the WBC, and NaN/Inf must never propagate. The following must be distinguished: isolated invalid, missing, repeated invalid, and persistent communication failure. Recovery must be bounded and degraded, and must escalate when the state becomes unreliable or the interval expires. Stale commands must not be reused indefinitely. Critical faults keep their immediate emergency handling. The 10 ms watchdog is an initial simulation candidate, not a hardware threshold.
+
+**Design** (MATHEMATICS §13, "Observation faults").
+- **Classification:** `SafetySupervisor::assessObservation` classifies each packet against the newest accepted one: fresh, late, corrupt, repeated (missing), out of order, future.
+- **Bridging:** a non-fresh packet within the bounds (gap since the newest accepted measurement ≤ 10 ms, ≤ 50 bad ticks in the last 250) is bridged. The tick is Degraded and the controller runs on `StateEstimator::extrapolate`: the last accepted IMU sample held, joints advanced by their last velocities, the covariance propagated, and the filter itself unchanged.
+- **Escalation:** beyond the bounds, kSensorLost, a hold-type fault: Fallback from double support, holding the newest valid joints; otherwise Damping.
+- **Timestamps:** states carry the time they refer to and their newest measurement time; checkpoint 2 bounds both.
+- **Selection:** `SafetySettings::bridge_observation_faults`. The struct default keeps the pre-D-050 emergency, so an unconfigured deployment keeps the validated behaviour. The simulation configuration turns it on.
+- **Two measured corrections during validation:**
+  - *While the link is lost,* the state's invalidity is not also an emergency: it is a consequence, and the link-loss response decides. Without this, a standing outage went to Damping and the robot fell; with it, the joint hold kept it up.
+  - *In Fallback,* a further hold-type fault, or a state invalidated by the outage, does not escalate. The joint hold does not use them, and the controller resuming after the outage reports its advanced planner's contact set, not the held robot's. Without this, 22 of 22 walking runs with 12 ms delays went from the hold to Damping when fresh packets returned, and fell. Tilt still escalates.
+- **Fault injection:** `sim::ObservationChannel` (simulation only) injects corrupt, dropped, delayed, reordered and intermittent packets in several windows. `g1_mpc_sim --packet-fault`; `scripts/packet_fault_sweep.py`.
+
+**Results** (EKF, bridging on; `benchmark_logs/r12_packet_faults.txt`). Each variant was started at 22 onsets across one walking cycle and at 5 while standing.
+| fault | outcome (walking 22 + standing 5) |
+|---|---|
+| 1 invalid packet; 4 consecutive invalid; 4 missing; every packet 6 ms late for 0.5 s; 20 ms of reordering; every 10th packet invalid for 1 s | **bridged in all 27**, no escalation, no fall; longest bridged gap 9 ms; max tilt unchanged (0.083 walking, 0.003 standing) |
+| 6 consecutive invalid (12 ms); 50 ms outage; every packet 12 ms late | escalated 8 ms after the onset in all 27. Walking: the joint hold at the 12 double-support onsets, Damping at the 10 single-support onsets |
+| every 3rd packet invalid for 1 s | escalated after 304 ms (window bound) in all 27 |
+- **No fall without an escalation in any of the 270 runs.**
+- Every Damping while walking ends in a fall. That is the existing response (PLAN §9: a joint hold from single support is not assumed safe), and it is reached only beyond the bound.
+- **One joint hold fell** (onset 4.20 s, all three gap variants, at 7.1–7.3 s). The escalation came in the unload just before a lift-off, so the hold froze a posture with the weight on one foot. A sensing loss there has no good response without sensing; it is stated, not tuned.
+- **Fault-free runs are unchanged:** the per-tick CSV of four configurations is identical to `fd961d3`.
+- **Tests:** classification, both bounds and the hold posture (unit); short faults bridged at every walking phase and standing; outage escalation by contact state with its latency; intermittent corruption; 0 allocations including bridged ticks and the link-loss transition.
+
+**Not validated:** the 10 ms bound, the window and the rate are simulation candidates. The G1's real packet rate, its loss statistics and its DDS latency are unmeasured (M11 measured only the simulated bridge), and so is the firmware's behaviour when commands stop. Do not enable on hardware before those are measured.

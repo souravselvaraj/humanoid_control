@@ -369,3 +369,21 @@ An independent source review raised ten findings. Each was reproduced or verifie
   - whether a single invalid sensor packet should latch Damping (D-040);
   - whether a joint driven beyond its limit by an external force should give Damping in single support (D-043);
   - the video release.
+
+## Owner decisions of 2026-12-13: IMU-bias failure, estimator, observation faults (2026-12-14)
+| item | state | commit | decision |
+|---|---|---|---|
+| IMU-bias failure (D-046 open [C]/[S]) | **diagnosed**. The gyro bias enters the KF's foot-at-rest velocity row (−R(b × fk), 3.8 mm/s for 5 mrad/s); base and feet drift together, unseen by the gate. Standing references were fixed in that frame: **standing on the KF falls under a 5 mrad/s roll or pitch rate bias alone** (new). Walking re-anchors and shows 3–5× amplified offsets. The IMU orientation offset reaches the controller's tilt (1.5–3×). Not the MPC formulation: the phantom momentum is harmless (oracle) | a938b4a (tools) | D-047 |
+| Bias-aware estimator | **ErrorStateEkf** (21 states, flat-sole and heading rows, analytic Jacobians, observability stated), behind the new `StateEstimator` interface; KF kept as the baseline | fd961d3 | D-048 |
+| Standing drift | **common-mode standing re-anchor** (τ 1 s): a 3.8 mm/s estimate drift no longer tips the standing robot; 300 s stands stay upright | fd961d3 | D-049 |
+| Invalid sensor packets | **bridged within 10 ms and 20 % bad packets, escalated beyond.** All short fault kinds bridged at every gait phase; outages escalate in 8 ms (joint hold in double support) | 6b64c4a | D-050 |
+
+- **Sensor axis** (2× noise + constant biases), identical seeds and parameters:
+  - KF: 37 / 5 / 8 (walk / stop / fall) at 30 s;
+  - **EKF: 50 / 0 / 0 at 30 s, and 95 / 5 / 0 on 100 held-out seeds at 60 s.**
+  - The 5 held-out stops come from a gate-margin burst at a touchdown that stops the gait without a fall. Open; reported, not tuned.
+- **Every other robustness axis** is unchanged on the final code (50 / 0 / 0; noise 49 / 1 / 0).
+- **Still open from the owner's list:**
+  - (2) contact-aware joint-limit recovery in single support;
+  - (5) hierarchical-WBC torque continuity;
+  - (6) faster walking, recovery stepping, footholds and timing, hierarchical WBC under the MPC, longer robustness experiments, CPU profiling.

@@ -1,0 +1,39 @@
+# D-050: sensor-stream faults over a whole gait cycle and standing (2026-12-14). Laptop, Release, lockstep; MuJoCo 3.17.0.
+# Binary: 6b64c4a (pinned copy g1_mpc_sim_obs4). MPC + weighted WBC on the EKF (D-048), supervisor with bridging on
+# (mpc.conf [safety]: gap bound 10 ms, window 250 ticks, 50 bad). scripts/packet_fault_sweep.py: each variant started at
+# 22 onsets 4.2-6.3 s (one walking cycle at 0.1 m/s: left swing 4.18-4.67, double support 4.67-5.27, right swing
+# 5.27-5.76, double support 5.76-6.36) and 5 onsets 2.0-3.0 s standing; 8 s runs.
+# Columns: bridged runs | escalated (joint hold / Damping; falls after the escalation) | falls WITHOUT an escalation |
+# escalation latency after the onset | longest bridged gap | max true tilt of the bridged runs (nominal walk 0.079-0.083).
+
+variant          fault                                    gait  | bridged | escalated (hold/damp; falls) | unescalated falls | latency ms | max gap ms | max tilt
+corrupt_1        1 invalid packet                         walk  | 22/22 |  0 (0/0; 0) |  0 |         - |   3.0 | 0.083
+corrupt_1        1 invalid packet                         stand |  5/ 5 |  0 (0/0; 0) |  0 |         - |   3.0 | 0.003
+corrupt_4        4 consecutive invalid (8 ms)             walk  | 22/22 |  0 (0/0; 0) |  0 |         - |   9.0 | 0.083
+corrupt_4        4 consecutive invalid (8 ms)             stand |  5/ 5 |  0 (0/0; 0) |  0 |         - |   9.0 | 0.003
+corrupt_6        6 consecutive invalid (12 ms)            walk  |  0/22 | 22 (12/10; 11) |  0 |       8-8 |   9.0 | -
+corrupt_6        6 consecutive invalid (12 ms)            stand |  0/ 5 |  5 (5/0; 0) |  0 |       8-8 |   9.0 | -
+drop_4           4 missing (8 ms)                         walk  | 22/22 |  0 (0/0; 0) |  0 |         - |   9.0 | 0.083
+drop_4           4 missing (8 ms)                         stand |  5/ 5 |  0 (0/0; 0) |  0 |         - |   9.0 | 0.003
+outage_50ms      outage 50 ms                             walk  |  0/22 | 22 (12/10; 11) |  0 |       8-8 |   9.0 | -
+outage_50ms      outage 50 ms                             stand |  0/ 5 |  5 (5/0; 0) |  0 |       8-8 |   9.0 | -
+delay_6ms        all packets 6 ms late for 0.5 s          walk  | 22/22 |  0 (0/0; 0) |  0 |         - |   7.0 | 0.083
+delay_6ms        all packets 6 ms late for 0.5 s          stand |  5/ 5 |  0 (0/0; 0) |  0 |         - |   7.0 | 0.003
+delay_12ms       all packets 12 ms late for 0.5 s         walk  |  0/22 | 22 (12/10; 11) |  0 |       8-8 |   9.0 | -
+delay_12ms       all packets 12 ms late for 0.5 s         stand |  0/ 5 |  5 (5/0; 0) |  0 |       8-8 |   9.0 | -
+reorder_20ms     every other packet 2 ticks old, 20 ms    walk  | 22/22 |  0 (0/0; 0) |  0 |         - |   3.0 | 0.083
+reorder_20ms     every other packet 2 ticks old, 20 ms    stand |  5/ 5 |  0 (0/0; 0) |  0 |         - |   3.0 | 0.003
+intermittent_10  every 10th invalid for 1 s               walk  | 22/22 |  0 (0/0; 0) |  0 |         - |   3.0 | 0.083
+intermittent_10  every 10th invalid for 1 s               stand |  5/ 5 |  0 (0/0; 0) |  0 |         - |   3.0 | 0.003
+intermittent_3   every 3rd invalid for 1 s                walk  |  0/22 | 22 (12/10; 10) |  0 |   304-304 |   3.0 | -
+intermittent_3   every 3rd invalid for 1 s                stand |  0/ 5 |  5 (5/0; 0) |  0 |   304-304 |   3.0 | -
+
+Walking escalations by onset (h = joint hold, d = Damping, F = fall at t):
+  corrupt_6       4.20:hF7.342 4.30:dF4.926 4.40:dF5.064 4.50:dF5.206 4.60:dF5.330 4.70:dF5.522 4.80:h 4.90:h 5.00:h 5.10:h 5.20:h 5.30:h 5.40:dF6.026 5.50:dF6.166 5.60:dF6.306 5.70:dF6.430 5.80:dF6.598 5.90:h 6.00:h 6.10:h 6.20:h 6.30:h
+  outage_50ms     4.20:hF7.132 4.30:dF4.926 4.40:dF5.064 4.50:dF5.206 4.60:dF5.330 4.70:dF5.522 4.80:h 4.90:h 5.00:h 5.10:h 5.20:h 5.30:h 5.40:dF6.026 5.50:dF6.166 5.60:dF6.306 5.70:dF6.430 5.80:dF6.598 5.90:h 6.00:h 6.10:h 6.20:h 6.30:h
+  delay_12ms      4.20:hF7.074 4.30:dF4.926 4.40:dF5.064 4.50:dF5.206 4.60:dF5.330 4.70:dF5.522 4.80:h 4.90:h 5.00:h 5.10:h 5.20:h 5.30:h 5.40:dF6.026 5.50:dF6.166 5.60:dF6.306 5.70:dF6.430 5.80:dF6.598 5.90:h 6.00:h 6.10:h 6.20:h 6.30:h
+  intermittent_3  4.20:dF5.198 4.30:dF5.324 4.40:dF5.510 4.50:h 4.60:h 4.70:h 4.80:h 4.90:h 5.00:h 5.10:dF6.022 5.20:dF6.158 5.30:dF6.300 5.40:dF6.426 5.50:dF6.590 5.60:h 5.70:h 5.80:h 5.90:h 6.00:h 6.10:h 6.20:dF7.120 6.30:dF7.256
+
+An intermediate build (before the last supervisor change in 6b64c4a): with 12 ms delays the joint hold escalated to Damping when
+fresh packets resumed (the controller, its planner advanced, reported single support) and those robots fell (22 of 22). Fixed
+in 6b64c4a: in Fallback a further hold-type fault does not escalate (D-050).

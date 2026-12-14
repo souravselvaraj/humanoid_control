@@ -1201,3 +1201,24 @@ Bisected survived impulse while standing, N·s; full data in `benchmark_logs/r10
 - **Open failure:** with gyro and orientation biases together, the pelvis pitch diverges over seconds until the supervisor's 0.6 rad tilt limit latches Damping. Once the tilt has grown, the MPC plan extends it (one seed); the mechanism is not identified.
 - **Torque axis non-binding** at this task (peak 0.48 of the URDF effort). The all-pass axes locate no failure boundary.
 - **Determinism:** identical code, identical rows (100 of 100 compared).
+
+## Owner decisions of 2026-12-13: IMU bias, estimator, observation faults (2026-12-14; laptop, Release, MuJoCo 3.17.0, lockstep)
+Logs: `benchmark_logs/r11_imu_bias.txt` (D-047–D-049) and `benchmark_logs/r12_packet_faults.txt` (D-050). Walking at 0.1 m/s, supervisor on.
+
+**Sensor axis** (2× noise; biases σ: encoders 2 mrad, gyro 5 mrad/s, accelerometer 0.05 m/s², IMU orientation 5 mrad).
+| estimator | seeds | duration | walk / stop / fall | max tilt (no fall), median / max |
+|---|---|---|---|---|
+| KF | 1–50 | 30 s | 37 / 5 / 8 | 0.134 / 0.399 rad |
+| EKF | 1–50 | 30 s | **50 / 0 / 0** | 0.094 / 0.105 |
+| EKF | 101–200 (held out) | 60 s | **95 / 5 / 0** | 0.095 / 0.116 |
+| KF, noise only | 1–50 | 30 s | 49 / 1 / 0 | 0.115 / 0.163 |
+| EKF, noise only | 1–50 | 30 s | 50 / 0 / 0 | 0.092 / 0.107 |
+
+**Standing** (D-049, standing re-anchor):
+- a drifting position estimate at 3.8 mm/s (ground truth plus a ramp): fell at 11.3 s before, tilt 0.029 after;
+- 300 s on the EKF with noise and biases: tilt 0.204 before, 0.056 after.
+
+**Observation faults** (D-050; EKF; 22 walking onsets over one cycle + 5 standing per variant):
+- **Bridged in 27 of 27:** 1, 4 or 10 % invalid packets, 4 missing, 6 ms late, 20 ms reordering. Gap ≤ 9 ms, tilt unchanged.
+- **Escalated in 27 of 27:** gaps of 12 ms or more, 8 ms after the onset (joint hold in double support, Damping in single support); 33 % invalid packets after 304 ms.
+- **No fall without an escalation.**

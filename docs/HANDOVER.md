@@ -90,13 +90,13 @@ The other `g1_wbc_{weighted,hier}_*.mp4` files and `old/` are earlier renders of
 |---|---|---|
 | M2 model agreement, M3 runtime | done | (before this session's summary) |
 | M4 hierarchical / weighted WBC | done | Weighted is the operational baseline. Hierarchical stepping has pelvis excursions (D-031), and a joint slightly passes its URDF limit (D-035). |
-| M5 estimation | done (baseline KF) | No force sensors. IMU frame and offset verified only indirectly (D-034). |
+| M5 estimation | done: bias-aware EKF (D-048); the KF is the baseline | No force sensors. IMU frame and offset verified only indirectly (D-034). EKF observability stated (MATHEMATICS §15). |
 | M6 per-stage footholds and swing in the OCP; planner | done | |
 | M7 MPC + WBC | done except the push criterion | Bisected standing thresholds, WBC-only / MPC / MPC + recovery step: backward 10.3 / 10.0 / 11.9 N·s, forward 14.1 / 13.1 / 13.1, lateral 23.1 / 22.7 / 22.5. Not ≥ 1.5× (D-037, D-044). |
 | M8 asynchronous execution | done in simulation | Realtime scheduler, TSan, elapsed-time warm start (D-042). **0 allocations in the complete operational tick**, including contact transitions, handoffs, failures and safety transitions (D-045). Jetson unmeasured. |
 | M9 walking | done at low speed | The stride limit (0.15 m per 1.1 s cycle) caps it at about 0.136 m/s. PLAN's provisional 0.4 m/s is not reached. |
 | M10 GPU | not started | Deferred by the brief. |
-| M11 robustness | multi-seed (D-046); **sensor-bias axis fails** | 10 axes × 50 seeds; section 3a. |
+| M11 robustness | multi-seed (D-046, D-048) | 10 axes × 50 seeds; the sensor-bias axis passes on the EKF (0 falls in 150 runs; 5 held-out stops); section 3a. |
 | Safety supervisor | done for simulation | No fallback is validated on hardware. Joint hold saves standing, not walking. |
 
 ## 3. Unmet acceptance criteria and known failures (stated, not hidden)
@@ -114,24 +114,26 @@ The other `g1_wbc_{weighted,hier}_*.mp4` files and `old/` are earlier renders of
 - **Late-touchdown timeout:** now exercised (a 400 ms detection delay; D-043).
 - **Never exercised closed loop:** the contact-consistency demotion retry (MATHEMATICS §11); per-level QP timing; the one-tick plant test.
 - **Hierarchical-WBC refinement** (exact lexicographic optimum, D-039): available but off. It raises torque jitter 8–30 %, and refined to convergence the hierarchical stepping demo fell.
-- **Owner decisions left open:**
-  - a single invalid sensor packet latches Damping (D-040);
-  - a joint pushed beyond its limit by an external force gives Damping in single support. This caused falls in foot-lift tests that the controller alone survived (D-043).
+- **Owner decisions (2026-12-13), state:**
+  - a single invalid packet no longer latches Damping (D-050, simulation; bridging is off by default in `SafetySettings`, on in `mpc.conf`);
+  - **open:** a joint pushed beyond its limit by an external force still gives Damping in single support. This caused falls in foot-lift tests that the controller alone survived (D-043). Contact-aware recovery is the next item.
+- **Held-out sensor-axis stops (D-048):** 5 of 100 60-s EKF runs stop after a burst of gate rejections at a touchdown (RTI defects, stance rows). The bounded recovery stops the gait and it does not resume. No fall.
 - **Simulation idealizations:**
   - IMU biases are constant if enabled (D-046) and off by default; there is no bias drift;
   - flat ground;
   - plant friction 1.0 by default (0.4 tested once);
   - no actuator dynamics beyond the motor law and armature.
 
-## 3a. Robustness (D-046; `benchmark_logs/r9_robustness.txt`)
+## 3a. Robustness (D-046, D-048; `benchmark_logs/r9_robustness.txt`, `r11_imu_bias.txt`)
 Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 - **Pass, at 12 s and at 30 s on 10 seeds:** mass ±10 % (and per link), torso CoM ±2 cm, μ 0.4–1.0, torque limits −20 %, command delay 2–10 ms plus observation delay 0–4 ms, touchdown detection up to 60 ms late, and 1 % solver failures (MPC and WBC). 50 of 50 each.
 - **KF with twice the noise:** 49 / 1 / 0 (walk / stop / fall) at 30 s.
 - **Combined:** 50 / 0 / 0.
-- **KF with 2× noise plus constant biases fails: 37 / 3 / 10 at 30 s** (42 / 4 / 4 at 12 s). The biases are encoders 2 mrad, gyro 5 mrad/s, accelerometer 0.05 m/s² and orientation 5 mrad; they are assumptions, not G1 data.
-  - **Fixed:** two of the 12 s falls came from late touchdowns that were not detected on the biased estimate (5 mm criterion during a held swing).
-  - **Open [C]/[S]:** with the gyro and orientation biases together, the MPC plan's pelvis pitch diverges over seconds, until the supervisor's 0.6 rad tilt limit gives Damping. Once the tilt has grown, the MPC plan itself extends it (one seed). Cause and consequence are not separated, and the mechanism is not identified.
-  - **Before hardware walking:** a real IMU bias specification, a bias-estimating estimator (E2) and this diagnosis.
+- **Sensor axis (2× noise plus constant biases; σ: encoders 2 mrad, gyro 5 mrad/s, accelerometer 0.05 m/s², orientation 5 mrad; assumptions, not G1 data):**
+  - KF 37 / 5 / 8 at 30 s;
+  - **EKF 50 / 0 / 0 at 30 s and 95 / 5 / 0 on 100 held-out seeds at 60 s** (D-048).
+  - The D-046 divergence is diagnosed (D-047): the gyro bias enters the KF's foot-at-rest velocity row, and the estimate frame drifts. Standing references were fixed in that frame (fixed by D-049); walking offsets were amplified 3–5×. It is not the MPC.
+  - **Before hardware walking:** the IMU's real bias specification; whether the vendor quaternion is consistent with the raw gyro; the sole's flatness and compliance (the EKF's tilt reference).
 - **Re-checked with the final code:** the D-043 and D-044 results, the walk matrix, and the regenerated "Final state" logs.
 - **Correction to D-043:** a 180 N foot lift while walking survives at t = 4 s. At t = 5 s, another gait phase, it falls through the supervisor's joint-limit Damping (it survives without the supervisor). This is the same owner decision as in section 3.
 
@@ -143,8 +145,8 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 
 ## 5. Next milestones (recommended order)
 **Open [C]/[S] items first** (project rule: do not advance past them):
-- **Pelvis-pitch divergence under constant gyro + IMU-orientation biases** (D-046): 10 of 50 falls in 30 s. Find the mechanism, then add bias estimation (E2) and get the IMU's real bias specification.
-- **The supervisor's single-support joint-limit Damping.** It turns survivable foot lifts into falls: 220–250 N standing, and 180 N walking at t = 5 s, where the pre-review controller only stops (D-043, D-046). This is an owner decision.
+- **The supervisor's single-support joint-limit Damping** (owner decision 2026-12-13: contact-aware constrained recovery). It turns survivable foot lifts into falls: 220–250 N standing, and 180 N walking at t = 5 s, where the pre-review controller only stops (D-043, D-046).
+- *Closed:* the IMU-bias divergence (D-047–D-049) and the single-packet Damping latch (D-050).
 
 1. **Jetson measurement**, with the owner's authorization, and the policy delay T chosen from it.
 2. **Push recovery beyond the ankle strategy:**
