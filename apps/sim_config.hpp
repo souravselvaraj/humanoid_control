@@ -36,6 +36,8 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   o.bias_gyro = c.getDouble("simulation.bias_gyro", 0.0);
   o.bias_accel = c.getDouble("simulation.bias_accel", 0.0);
   o.bias_orientation = c.getDouble("simulation.bias_orientation", 0.0);
+  o.bias_gyro_walk = c.getDouble("simulation.bias_gyro_walk", 0.0);    // D-057 [rad/s/sqrt(s)]
+  o.bias_accel_walk = c.getDouble("simulation.bias_accel_walk", 0.0);  // D-057 [m/s^2/sqrt(s)]
   auto vec3 = [&](const char* key) {
     if (!c.has(key)) return Eigen::Vector3d::Zero().eval();
     const Eigen::VectorXd v = c.getVector(key);

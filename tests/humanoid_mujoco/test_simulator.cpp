@@ -414,3 +414,51 @@ TEST(Simulator, FixedBiasOffsetsAreAppliedExactly) {
   d0.bias_gyro = 0.01;
   EXPECT_LT((makeSim(d)->biasGyro() - makeSim(d0)->biasGyro() - b.bias_gyro_offset).norm(), 1e-15);
 }
+
+// D-057: time-varying IMU biases. With walk densities set, the gyro and accelerometer biases random-walk from their drawn
+// values (per-axis spread ~ density sqrt(t) over many seeds), reproducibly per seed; a reset restores the drawn values; with
+// the densities at zero the biases stay constant (and every other noise sequence is unchanged, checked elsewhere bitwise).
+TEST(Simulator, BiasRandomWalkFollowsItsDensityAndTheSeed) {
+  const double walk_g = 1e-3, walk_a = 1e-2, T = 1.0;
+  double sg = 0.0, sa = 0.0;
+  int n = 0;
+  for (std::uint64_t seed = 1; seed <= 12; ++seed) {
+    sim::SimulatorOptions o;
+    o.seed = seed;
+    o.bias_gyro = 0.002;
+    o.bias_gyro_walk = walk_g;
+    o.bias_accel_walk = walk_a;
+    auto s = makeSim(o);
+    s->reset(standing(), Eigen::VectorXd::Zero(29));
+    const Eigen::Vector3d g0 = s->biasGyro(), a0 = s->biasAccel();
+    s->setCommand(pdHold(standing()));
+    s->advance(T);
+    const Eigen::Vector3d dg = s->biasGyro() - g0, da = s->biasAccel() - a0;
+    sg += dg.squaredNorm();
+    sa += da.squaredNorm();
+    n += 3;
+    // Reproducible per seed, and reset restores the drawn biases.
+    auto s2 = makeSim(o);
+    s2->reset(standing(), Eigen::VectorXd::Zero(29));
+    s2->setCommand(pdHold(standing()));
+    s2->advance(T);
+    EXPECT_EQ(s2->biasGyro(), s->biasGyro());
+    s->reset(standing(), Eigen::VectorXd::Zero(29));
+    EXPECT_EQ(s->biasGyro(), g0);
+    EXPECT_EQ(s->biasAccel(), a0);
+  }
+  const double std_g = std::sqrt(sg / n), std_a = std::sqrt(sa / n);
+  std::printf("  [bias walk] after %.1f s: gyro spread %.2e (expected %.2e), accel %.2e (expected %.2e)\n", T, std_g, walk_g * std::sqrt(T), std_a,
+              walk_a * std::sqrt(T));
+  EXPECT_NEAR(std_g, walk_g * std::sqrt(T), 0.35 * walk_g * std::sqrt(T));  // 36 samples: ~12 % sampling error
+  EXPECT_NEAR(std_a, walk_a * std::sqrt(T), 0.35 * walk_a * std::sqrt(T));
+  sim::SimulatorOptions c;
+  c.seed = 3;
+  c.bias_gyro = 0.002;
+  auto s = makeSim(c);
+  s->reset(standing(), Eigen::VectorXd::Zero(29));
+  const Eigen::Vector3d g0 = s->biasGyro();
+  s->setCommand(pdHold(standing()));
+  s->advance(0.5);
+  EXPECT_EQ(s->biasGyro(), g0);  // no walk: constant
+}

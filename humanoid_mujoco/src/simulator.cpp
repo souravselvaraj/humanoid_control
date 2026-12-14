@@ -77,6 +77,8 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
     bias_accel_ += opt_.bias_accel_offset;
     bias_ori_ += opt_.bias_orientation_offset;
   }
+  bias_gyro0_ = bias_gyro_;
+  bias_accel0_ = bias_accel_;
   if (!(opt_.torque_scale > 0.0)) throw std::invalid_argument("Simulator: torque_scale must be > 0");
   effort_ *= opt_.torque_scale;  // the plant's actuators (the controllers keep the URDF limits)
   if (opt_.mass_scale != 1.0 || opt_.torso_com_dx != 0.0 || opt_.torso_com_dy != 0.0 || opt_.link_mass_noise > 0.0)
@@ -105,6 +107,9 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   active_.resize(kNj);  // zero torque, zero gains until the first command arrives
   seq_ = 0;
   rng_.seed(opt_.noise_seed != 0 ? opt_.noise_seed : opt_.seed);  // a reset run reproduces the noise sequence too
+  walk_rng_.seed((opt_.noise_seed != 0 ? opt_.noise_seed : opt_.seed) * 0x2545F4914F6CDD1Dull + 101);  // D-057 bias walks
+  bias_gyro_ = bias_gyro0_;
+  bias_accel_ = bias_accel0_;
   obs_next_ = obs_count_ = 0;
   // Fill the observation delay line with the initial state (a controller starting at t = 0 sees it).
   mj_step1(m_.get(), d_.get());
@@ -169,6 +174,12 @@ void Simulator::step() {
     const Eigen::Quaterniond qe(Eigen::AngleAxisd(e.norm(), e.norm() > 0 ? Eigen::Vector3d(e.normalized()) : Eigen::Vector3d::UnitX()));
     const Eigen::Quaterniond r = qn * qe;  // body-frame perturbation
     o.imu.quat_wxyz << r.w(), r.x(), r.y(), r.z();
+  }
+  if (opt_.bias_gyro_walk > 0.0 || opt_.bias_accel_walk > 0.0) {  // D-057: random-walk biases (their own generator)
+    std::normal_distribution<double> nw(0.0, 1.0);
+    const double sq = std::sqrt(opt_.timestep);
+    for (int i = 0; i < 3; ++i) bias_gyro_(i) += opt_.bias_gyro_walk * sq * nw(walk_rng_);
+    for (int i = 0; i < 3; ++i) bias_accel_(i) += opt_.bias_accel_walk * sq * nw(walk_rng_);
   }
   applyBiases(o);
   obs_next_ = (obs_next_ + 1) % obs_ring_.size();

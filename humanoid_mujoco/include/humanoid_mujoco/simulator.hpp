@@ -58,6 +58,10 @@ struct SimulatorOptions {
   // orientation [rad] (rotation vector of the body-frame rotation), all in the IMU frame.
   Eigen::Vector3d bias_gyro_offset = Eigen::Vector3d::Zero(), bias_accel_offset = Eigen::Vector3d::Zero(),
                   bias_orientation_offset = Eigen::Vector3d::Zero();
+  // Time-varying IMU biases (D-057): random walks of the gyro and accelerometer biases from their drawn values, densities
+  // [rad/s/sqrt(s)] and [m/s^2/sqrt(s)], per physics step, from their own seeded generator (0: constant biases; the other
+  // noise sequences are unchanged either way).
+  double bias_gyro_walk = 0.0, bias_accel_walk = 0.0;
   // Plant joint-range limits (D-051 experiments): MuJoCo enforces the MJCF ranges with a SOFT constraint (solref,
   // solimp), not a rigid stop. false disables them (does the controller's recovery rely on the plant's limit reaction?).
   bool joint_limits = true;
@@ -132,6 +136,8 @@ class Simulator {
   int obs_delay_steps_ = 0;
   uint64_t seq_ = 0;
   std::mt19937_64 rng_;
+  std::mt19937_64 walk_rng_;  // bias random walks (D-057)
+  Eigen::Vector3d bias_gyro0_ = Eigen::Vector3d::Zero(), bias_accel0_ = Eigen::Vector3d::Zero();  // biases at reset
   Eigen::VectorXd bias_q_;
   Eigen::Vector3d bias_gyro_ = Eigen::Vector3d::Zero(), bias_accel_ = Eigen::Vector3d::Zero(), bias_ori_ = Eigen::Vector3d::Zero();
   void applyBiases(common::RobotObservation& o) const;
