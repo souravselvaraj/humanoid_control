@@ -58,12 +58,15 @@ import queue
 CPU_POOL = None  # queue of CPUs: each concurrent job runs pinned to one of them (--pin-cpus)
 
 
+VX = '0.1'  # --vx (walking speed command)
+
+
 def run(axis, seed, nominal_x, duration, estimator=None, binary=BIN, more=()):
     rng = random.Random(zlib.crc32(f'{axis}-{seed}'.encode()))  # deterministic (str hash() is salted per process)
     s, extra = axis_params(axis, rng)
     if estimator and '--estimator' in extra:
         extra[extra.index('--estimator') + 1] = estimator
-    args = [binary, '--gait', 'walk', '--vx', '0.1', '--duration', str(duration), '--set', f'simulation.seed={seed}'] + extra + list(more)
+    args = [binary, '--gait', 'walk', '--vx', VX, '--duration', str(duration), '--set', f'simulation.seed={seed}'] + extra + list(more)
     for k, v in s.items(): args += ['--set', f'simulation.{k}={v:.6g}']
     cpu = CPU_POOL.get() if CPU_POOL is not None else None
     try:
@@ -115,7 +118,10 @@ def main():
     ap.add_argument('--extra', default='')
     ap.add_argument('--axes', default='mass,com,friction,torque,noise,sensor,delay,contact,solver,combined')
     ap.add_argument('--pin-cpus', default='', help='CPUs for the concurrent jobs, one job per CPU at a time (e.g. 0,1,2,3,4,5)')
+    ap.add_argument('--vx', default='0.1', help='walking speed command [m/s] (the nominal run uses the same command and --extra)')
     a = ap.parse_args()
+    global VX
+    VX = a.vx
     global CPU_POOL
     if a.pin_cpus:
         CPU_POOL = queue.Queue()
@@ -123,7 +129,8 @@ def main():
             CPU_POOL.put(int(c))
         a.jobs = min(a.jobs, CPU_POOL.qsize())
     os.makedirs(a.out, exist_ok=True)
-    nominal = subprocess.run([a.bin, '--gait', 'walk', '--vx', '0.1', '--duration', str(a.duration)], cwd=ROOT, capture_output=True, text=True).stdout
+    nominal = subprocess.run([a.bin, '--gait', 'walk', '--vx', a.vx, '--duration', str(a.duration)] + a.extra.split(), cwd=ROOT, capture_output=True,
+                             text=True).stdout
     nominal_x = float(re.search(r'\| base \(([-0-9.]+),', nominal).group(1))
     axes = a.axes.split(',')
     jobs = [(ax, sd) for ax in axes for sd in range(a.seed_offset + 1, a.seed_offset + a.seeds + 1)]
@@ -135,7 +142,7 @@ def main():
             print(f"{r['axis']:9s} seed {r['seed']:3d}: {r['outcome']:4s} x {r['x']:>7s} {r['safety']:8s} tilt {r['max_tilt']:>5s} {r['params']}", flush=True)
     with open(os.path.join(a.out, 'runs.csv'), 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
-    print(f'\nnominal distance {nominal_x:.3f} m ({a.duration:g} s at 0.1 m/s); outcome per axis ({a.seeds} seeds; Wilson 95 % interval of the walk rate):')
+    print(f'\nnominal distance {nominal_x:.3f} m ({a.duration:g} s at {a.vx} m/s); outcome per axis ({a.seeds} seeds; Wilson 95 % interval of the walk rate):')
     for ax in axes:
         r = [x for x in rows if x['axis'] == ax]
         k = {o: sum(x['outcome'] == o for x in r) for o in ('walk', 'stop', 'fall')}

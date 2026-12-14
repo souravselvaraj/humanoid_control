@@ -336,6 +336,9 @@ int main(int argc, char** argv) {
   std::FILE* diag = diag_csv_path.empty() ? nullptr : std::fopen(diag_csv_path.c_str(), "w");
   std::FILE* hcsv = horizon_csv_path.empty() ? nullptr : std::fopen(horizon_csv_path.c_str(), "w");
   pinocchio::Data diag_data(robot.model());
+  pinocchio::Data sole_data(robot.model());  // D-056: true stance-sole motion (the estimators' foot-at-rest assumption)
+  Stats sole_speed, sole_rate;
+  std::array<double, 2> stance_since{{-1.0, -1.0}};
   if (diag)
     std::fprintf(diag, "t,true_roll,true_pitch,true_yaw,est_roll,est_pitch,est_yaw,true_wx,true_wy,true_wz,est_wx,est_wy,est_wz,"
                        "true_vx,true_vy,true_vz,est_vx,est_vy,est_vz,true_px,true_py,true_pz,est_px,est_py,est_pz,"
@@ -741,6 +744,20 @@ int main(int argc, char** argv) {
       if (worst > supervisor.settings().position_margin) ++jl_ticks_margin;
       if (!out.ok) ++wbc_reasons[out.reason];
     }
+    {  // D-056: ground-truth motion of the soles the controller holds in contact (> 20 ms after the contact started)
+      pinocchio::forwardKinematics(robot.model(), sole_data, g.q, g.v);
+      for (int i = 0; i < 2; ++i) {
+        const bool c = ctl.status().contact[static_cast<std::size_t>(i)];
+        if (!c) stance_since[static_cast<std::size_t>(i)] = -1.0;
+        else if (stance_since[static_cast<std::size_t>(i)] < 0.0) stance_since[static_cast<std::size_t>(i)] = g.t;
+        if (c && g.t - stance_since[static_cast<std::size_t>(i)] > 0.02 && g.t > 1.0) {
+          const auto vs = pinocchio::getFrameVelocity(robot.model(), sole_data, robot.soleFrame(static_cast<model::Side>(i)),
+                                                      pinocchio::LOCAL_WORLD_ALIGNED);
+          sole_speed.add(vs.linear().norm());
+          sole_rate.add(vs.angular().norm());
+        }
+      }
+    }
     if (g.other_contacts > 0) {
       ++non_foot;
       for (const auto& pair : simulator.otherContactPairs()) ++other_pairs[pair];
@@ -924,6 +941,9 @@ int main(int argc, char** argv) {
               episodes, ep_longest, lim_max, lim_impulse, motor_in_impulse,
               lim_impulse + motor_in_impulse > 0.0 ? 100.0 * lim_impulse / (lim_impulse + motor_in_impulse) : 0.0, cmd_at_deepest,
               ctl.status().joint_recovery_rows);
+  std::printf("stance soles (ground truth, D-056; > 20 ms after contact, t > 1 s): speed median %.4f, P99 %.4f, max %.4f m/s | angular rate median "
+              "%.3f, P99 %.3f, max %.3f rad/s\n", sole_speed.pct(0.5), sole_speed.pct(0.99), sole_speed.max(), sole_rate.pct(0.5),
+              sole_rate.pct(0.99), sole_rate.max());
   std::printf("tracking (after settle): max CoM error %.4f m, max pelvis orientation error %.3f rad | steps %d%s | non-foot contact ticks %ld",
               worst_com, worst_ori, s.steps, s.late_touchdown_timeout ? " (late touchdown timeout)" : "", non_foot);
   std::printf(" | pelvis tilt (ground truth, before any fall): max %.3f rad, final %.3f rad", max_tilt, final_tilt);

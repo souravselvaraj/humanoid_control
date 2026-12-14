@@ -1749,3 +1749,18 @@ Owner item 11 ("numerical EKF observability analysis along standing and walking 
 - **Result:** standing, the default filter observes 19 of 21 error directions; the two others are the horizontal translation of base and feet together (absolute position). Without the flat-sole rows the pitch tilt and the forward accelerometer bias become inseparable (scaled eigenvalue 1e-3); without the IMU heading row the yaw is unobservable (2e-6). Walking adds the swinging foot's position while it swings. This confirms D-048's argument and the two design choices (flat-sole rows, heading row) numerically.
 - **Regression test:** `ErrorStateEkf.StandingObservabilityLeavesOnlyHorizontalTranslation`. Tool: `g1_mpc_sim --estimator ekf --ekf-observability WINDOW [--ekf-observability-csv F]`.
 - **Not covered:** encoder offsets and the IMU quaternion offset are not in the filter's model, so the Gramian cannot speak about them; process noise is ignored (deterministic observability).
+
+## D-056 Faster walking: 0.4 m/s on ground truth with RTI-2; the estimator is the limit (2026-12-14)
+Owner item 11 (0.2, 0.3, 0.4 m/s). The shipped gait (t_swing 0.5, t_double 0.6, max_step 0.15 m) caps the speed at about max_step / (t_swing + t_double) ≈ 0.14 m/s whatever the command. Gait timings tried (lockstep, ground truth, 20 s; `bench_results/speed`):
+| target | max_step / t_swing / t_double | RTI-1 | RTI-2 |
+|---|---|---|---|
+| 0.2 m/s | 0.20 / 0.5 / 0.5 | walks (7 rejected) | walks (0) |
+| 0.2 m/s | 0.15 / 0.45 / 0.3 | walks (36) | walks (0) |
+| 0.3 m/s | 0.20 / 0.4 / 0.25 | walks (24) | walks (0) |
+| 0.3 m/s | 0.25 / 0.5 / 0.3 | walks (59) | walks (0) |
+| 0.4 m/s | 0.25 / 0.4 / 0.2 | **stops after 4 steps** | **walks: 30 steps, 7.16 m in 18 s (0.40 m/s), 3 rejected, max \|τ\|/effort 0.81** |
+| 0.4 m/s | 0.30 / 0.45 / 0.3 | stops after 8 steps | walks (25 rejected) |
+- **On the estimated state it does not walk yet.** EKF, sensor axis (twice the nominal noise, biases), RTI-2, 10 seeds × 30 s: 0.2 m/s 7 / 1 / 2 (walk / stop / fall), 0.3 m/s 0 / 2 / 8, 0.4 m/s 0 / 0 / 10. At 0.4 m/s the EKF falls even with **clean sensors** (8.6 s; KF and nominal-noise variants too). With clean sensors it shows a 0.53 m/s velocity error before the fall, NIS up to 1042, and gyro biases "estimated" at up to 3.6 mrad/s where there are none.
+- **Why (measured, ground truth):** the stance soles are not at rest at that gait. Under the ground-truth controller at 0.4 m/s their angular rate has median 0.26 rad/s and P99 2.2 rad/s, against 0.035 and 0.8 at 0.1 m/s (the feet roll), and their speed median 12 mm/s, P99 59 mm/s (1.6 and 30 mm/s at 0.1). The EKF's flat-sole rows (σ 0.01 rad) and foot-at-rest rows (σ 0.05 m/s) are then wrong, and the filter absorbs the mismatch into the velocity and the biases. Loosening those noises (0.15 m/s, 0.05 rad, both) lowered the velocity RMS to 0.033 m/s but still fell (11.3 s): a model change is needed, not a tuning.
+- **Next (not done):** detect the rolling foot (the WBC's commanded CoP at the sole edge, the foot's kinematic rotation rate) and drop or inflate the flat-sole and rest rows of that foot only while it rolls; check whether the controller should keep the CoP off the edge at speed (the MPC's sole margin 0.85). The 0.2–0.4 m/s gaits are not in the shipped configuration.
+- **Tooling:** `g1_mpc_sim` reports the ground-truth stance-sole speed and angular rate; `robustness_seeds.py --vx`.
