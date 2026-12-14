@@ -77,6 +77,7 @@ def main():
     ap.add_argument('--config-dir', default='')
     ap.add_argument('--cooldown', type=float, default=5.0)
     ap.add_argument('--record-cpus', default='', help='further CPUs to record (pool helpers), e.g. 4,5,2')
+    ap.add_argument('--no-pin', action='store_true', help='no thread pinning at all (the OS places every thread)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     variants = []
@@ -97,11 +98,13 @@ def main():
                 args += ['--config', f'{a.config_dir}/simulation.conf', '--wbc-config', f'{a.config_dir}/wbc_weighted.conf',
                          '--mpc-config', f'{a.config_dir}/mpc.conf']
             args += ['--gait', 'stand' if a.scenario == 'stand' else 'walk', '--vx', '0.1', '--duration', str(a.duration),
-                     '--set', f'simulation.seed={seed}', '--cpu-rt', str(a.cpu_rt), '--mpc-timing-csv', os.path.join(a.out, tag + '.csv')]
+                     '--set', f'simulation.seed={seed}', '--mpc-timing-csv', os.path.join(a.out, tag + '.csv')]
+            if not a.no_pin:
+                args += ['--cpu-rt', str(a.cpu_rt)]
             if a.scenario in ('sensor', 'stand'):
                 args += SENSOR
             if a.realtime:
-                args += ['--realtime', '--cpu-mpc', str(a.cpu_mpc)]
+                args += ['--realtime'] + ([] if a.no_pin else ['--cpu-mpc', str(a.cpu_mpc)])
             args += extra
             time.sleep(a.cooldown)
             before = thermal(cpus)

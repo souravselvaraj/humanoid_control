@@ -21,6 +21,16 @@ Details live in `docs/PROGRESS.md`, `docs/DECISIONS.md` (D-021 … D-046), `docs
 - **Recovery stepping** exists, but **M7 ≥ 1.5× is still not met.**
 - **Robustness:** 10 axes × 50 seeds. PLAN M10's axes pass. An added sensor-bias axis fails (section 3a).
 
+**Update of 2026-12-14 (owner request: RTI-2 / adaptive RTI at 50 Hz; D-053 to D-056).**
+- **CPU optimization, numerically neutral.** Full-step RTI without redundant work, a persistent stage-parallel worker pool, allocation-free MPC requests. The closed loop is bitwise identical to `c5ec2b6` for RTI-1, RTI-2 and adaptive RTI, serial or on 3/4 threads.
+- **RTI-2 fits the 20 ms period on this laptop.** Realtime with the WBC running, 3 threads, pinned P-cores: request → publication P99 13.2 ms (baseline 17.6 ms), max 15.5 ms, 0 of 14 745 requests over 20 ms; control tick P99 ≤ 0.70 ms.
+- **RTI-2 removes the stops.** Held-out, independent and untouched seed sets: 100/0/0 each, 0 rejected plans; RTI-1 95/5/0, 99/1/0, 100/0/0. Ten axes: 200/200 for every arm.
+- **Adaptive RTI** now counts its deadline from the request, keeps a certified plan if an extra iteration fails, and walks the five stopped seeds without a rejected plan.
+- **Late policies are explicit:** on time, late (activated, ≤ 10 ms), expired (never activated), rejected. This is a behaviour change for overloaded runs (an expired policy is no longer activated); the cold-start policy is typically late or expired in realtime.
+- **Hierarchical WBC jitter** (item 10): investigated, options added (off), no fix; not taken under the MPC (D-054).
+- **EKF observability** computed (D-055). **Faster walking** (D-056): 0.4 m/s on ground truth with RTI-2; on the EKF it falls, located in the WBC's use of the estimated orientation; open.
+- **Not done:** HPIPM warm starting or state reuse (HPIPM is now about 70 % of an RTI-2 request); the Jetson; any hardware step.
+
 ## 1. What runs
 The G1 EDU 23-DoF (rev_1_0 model) does the following in MuJoCo:
 
@@ -85,6 +95,24 @@ The 16 demonstration videos sent to the owner, under either directory:
 
 The other `g1_wbc_{weighted,hier}_*.mp4` files and `old/` are earlier renders of the same demos. The WBC demos predate the supervisor and the allocation refactor; both left the WBC demo numbers identical.
 
+### D-053 measurements (exact commands; laptop; see BENCHMARKS for the machine state)
+```bash
+scripts/snapshot_env.sh > env.txt                                     # software and machine state (read-only)
+# One run with per-request timing (realtime, RTI-2 on 3 threads, pinned P-cores):
+build/release/apps/g1_mpc_sim --gait walk --vx 0.1 --duration 60 --estimator ekf --realtime --cpu-rt 3 --cpu-mpc 4 \
+  --set mpc.iterations=2 --set mpc.threads=3 --set mpc.thread_cpus=5,2 --mpc-timing-csv timing.csv
+scripts/mpc_timing_report.py timing.csv --phases --by-tag
+# Controlled, interleaved latency protocol (one process at a time; thermal records):
+taskset -c 10 python3 scripts/mpc_latency_protocol.py OUT --realtime --variant "r2=--set mpc.iterations=2 --set mpc.threads=3 --set mpc.thread_cpus=5,2" \
+  --seeds 133,163,184,195,196 --duration 60 --cpu-rt 3 --cpu-mpc 4
+scripts/mpc_latency_summary.py OUT
+# Robustness sweep (lockstep; timings from parallel sweeps are not latency evidence):
+scripts/robustness_seeds.py OUT --axes sensor --estimator ekf --seeds 100 --seed-offset 300 --duration 60 --extra "--set mpc.iterations=2"
+# Isolated stage evaluation and EKF observability:
+build/release/bench/bench_stage_parallel 2000 3,4,5,2 1
+build/release/apps/g1_mpc_sim --gait walk --vx 0.1 --duration 20 --estimator ekf --ekf-observability 1.0
+```
+
 ## 2. Milestones
 | milestone | state | notes |
 |---|---|---|
@@ -146,7 +174,8 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 
 ## 5. Next milestones (recommended order)
 **Open items first:**
-- **Owner decisions needed:** the RTI-2 / deadline trade-off (D-052).
+- **Owner decisions needed:** whether to ship RTI-2 on 3 threads as the simulation default (D-053: deadline and robustness met on this laptop; see section 5 note); the hierarchy redesign for WBC continuity (D-054).
+- ~~the RTI-2 / deadline trade-off (D-052)~~: resolved by D-053 on the laptop; the Jetson is unmeasured.
 - **Stated as not solved:** prolonged sensing loss while walking (D-052).
 - *Closed:* the IMU-bias divergence (D-047–D-049), the single-packet Damping latch (D-050), and the supervisor-induced joint-limit falls (D-051).
 
