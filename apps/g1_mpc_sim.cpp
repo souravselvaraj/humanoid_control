@@ -449,7 +449,7 @@ int main(int argc, char** argv) {
                        // D-058, per foot in sole axes [m]: centre of pressure commanded by the WBC, planned by the policy, of the plant;
                        // DCM errors in heading axes [m]: true and estimated divergent component of motion minus the planner's.
                        "wbc_copx_l,wbc_copy_l,wbc_copx_r,wbc_copy_r,pol_copx_l,pol_copy_l,pol_copx_r,pol_copy_r,gt_copx_l,gt_copy_l,gt_copx_r,gt_copy_r,"
-                       "true_xi_ex,true_xi_ey,est_xi_ex,est_xi_ey,cref_x,cref_y,dcref_x,dcref_y,tau_ratio,wbc_failed\n");
+                       "true_xi_ex,true_xi_ey,est_xi_ex,est_xi_ey,cref_x,cref_y,dcref_x,dcref_y,tau_ratio,wbc_failed,tau_rate,policy_activated,ddcref_x,ddcref_y,ddcref_z\n");
   if (hcsv)
     std::fprintf(hcsv, "t,published,reason,x0_pitch,x0_Ly,pitch,roll,Ly,Lx,fz_l,fz_r,ty_l,ty_r,cost_hlin,cost_hang,cost_pos,cost_ori,"
                        "cost_joint,cost_force,cost_torque,cost_jvel,cost_swing,active_cone,active_qpos,active_qvel,active_fzcap,"
@@ -460,7 +460,7 @@ int main(int argc, char** argv) {
   std::uniform_real_distribution<double> fault_u(0.0, 1.0);
   const double mg = robot.mass() * 9.81;
   bool fell = false;
-  Stats mpc_us, wbc_us, mpc_cold, gate_us, qp_its;
+  Stats mpc_us, wbc_us, mpc_cold, gate_us, qp_its, tau_rate;
   long qp_cold_retries = 0;
   long adaptive_gate = 0, adaptive_transition = 0, adaptive_refused = 0, adaptive_extra = 0, rej_run = 0, rej_longest = 0, rej_bursts = 0;
   long adaptive_restored = 0;
@@ -759,10 +759,13 @@ int main(int argc, char** argv) {
         const Eigen::Vector3d xr = ps.com + ps.com_vel / om;
         const Eigen::Matrix3d Rh = Eigen::AngleAxisd(-ps.yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
         const Eigen::Vector3d et = Rh * (ct + cvt / om - xr), ee = Rh * (ce + cve / om - xr);
-        std::fprintf(diag, ",%.5g,%.5g,%.5g,%.5g,%.6g,%.6g,%.5g,%.5g,%.3f,%d\n", et(0), et(1), ee(0), ee(1), ctl.wbc().taskAs<wbc::ComTask>("com").c_ref(0),
+        std::fprintf(diag, ",%.5g,%.5g,%.5g,%.5g,%.6g,%.6g,%.5g,%.5g,%.3f,%d,%.1f,%d,%.5g,%.5g,%.5g\n", et(0), et(1), ee(0), ee(1), ctl.wbc().taskAs<wbc::ComTask>("com").c_ref(0),
                      ctl.wbc().taskAs<wbc::ComTask>("com").c_ref(1), ctl.wbc().taskAs<wbc::ComTask>("com").dc_ref(0),
                      ctl.wbc().taskAs<wbc::ComTask>("com").dc_ref(1),
-                     out.ok ? (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff() : 0.0, !out.ok);
+                     out.ok ? (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff() : 0.0, !out.ok,
+                     tick > 0 ? (cmd.tau_ff - prev_tau_ff).cwiseAbs().maxCoeff() / dt : 0.0, s.policy_activated,
+                     ctl.wbc().taskAs<wbc::ComTask>("com").ddc_ref(0), ctl.wbc().taskAs<wbc::ComTask>("com").ddc_ref(1),
+                     ctl.wbc().taskAs<wbc::ComTask>("com").ddc_ref(2));
       }
     }
     if (hcsv && s.mpc_ticked) {
@@ -848,7 +851,11 @@ int main(int argc, char** argv) {
       worst_ori = std::max(worst_ori, s.orientation_error);
     }
     const double tr = out.ok ? (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff() : 0.0;
-    if (tick > 0 && std::string(s.phase) != "settle") max_tau_rate = std::max(max_tau_rate, (cmd.tau_ff - prev_tau_ff).cwiseAbs().maxCoeff() / dt);
+    if (tick > 0 && std::string(s.phase) != "settle") {
+      const double r = (cmd.tau_ff - prev_tau_ff).cwiseAbs().maxCoeff() / dt;
+      max_tau_rate = std::max(max_tau_rate, r);
+      tau_rate.add(r);
+    }
     prev_tau_ff = cmd.tau_ff;
     worst_tau = std::max(worst_tau, tr);
     if (print_footholds && s.steps > steps_prev) {  // diagnostics: landed foothold yaw vs the plan (other foot + wz cycle)
@@ -1073,6 +1080,8 @@ int main(int argc, char** argv) {
   for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);
   std::printf(" | cold start %.1f ms | per tick median %.2f ms, P99 %.2f, max %.2f (lockstep: not fed back to time)\n",
               mpc_cold.max() * 1e-3, mpc_us.pct(0.5) * 1e-3, mpc_us.pct(0.99) * 1e-3, mpc_us.max() * 1e-3);
+  std::printf("torque rate per tick (largest joint, feed-forward): P50 %.0f, P95 %.0f, P99 %.0f, max %.0f N m/s\n", tau_rate.pct(0.5), tau_rate.pct(0.95),
+              tau_rate.pct(0.99), max_tau_rate);
   std::printf("qp: interior-point iterations per request mean %.2f, P50 %.0f, P99 %.0f, max %.0f | warm starts solved again cold %ld (D-059)\n",
               qp_its.mean(), qp_its.pct(0.5), qp_its.pct(0.99), qp_its.max(), qp_cold_retries);
   std::printf("adaptive RTI (D-052/D-053, max %d extra, deadline %.0f us from the request, margin %.0f us): extra iterations %ld (ticks triggered by "

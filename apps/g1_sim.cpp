@@ -9,6 +9,7 @@
 #include "humanoid_common/config.hpp"
 #include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/wbc_demo_controller.hpp"
+#include "wbc_shadow.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "estimation_eval.hpp"
@@ -50,6 +51,9 @@ int main(int argc, char** argv) {
   bool use_safety = true;
   double inject_fail = -1.0;  // fault injection: the controller reports failure from this time [s]
   std::vector<std::string> overrides;  // --set section.key=value (WBC configuration), printed in the header
+  std::vector<std::string> shadow_specs;
+  std::string shadow_csv;
+  int shadow_gains = 0;
   double duration = 5.0;
   int log_every = 10;
   double push[5] = {-1, 0, 0, 0, 0};
@@ -71,6 +75,9 @@ int main(int argc, char** argv) {
     else if (a == "--backend") backend_override = next();
     else if (a == "--csv") csv_path = next();
     else if (a == "--set") overrides.push_back(next());
+    else if (a == "--shadow") shadow_specs.push_back(next());  // D-061: NAME=CONFIG[,key=value...] on the same states (repeatable)
+    else if (a == "--shadow-csv") shadow_csv = next();         // prefix of one CSV per shadow
+    else if (a == "--shadow-gains") shadow_gains = std::stoi(next());  // every N ticks: d tau / d (CoM acceleration reference)
     else if (a == "--estimator") estimator = next();
     else if (a == "--no-safety") use_safety = false;
     else if (a == "--inject-controller-failure") inject_fail = std::stod(next());
@@ -113,6 +120,7 @@ int main(int argc, char** argv) {
   cmd.kd.setConstant(cfg.getDouble("pd.kd"));
   for (const auto& k : cfg.unusedKeys()) std::fprintf(stderr, "warning: unused config key %s\n", k.c_str());
   std::unique_ptr<controllers::WbcDemoController> wbc;
+  std::vector<std::unique_ptr<apps::WbcShadow>> shadows;
   common::Config wcfg;
   if (controller == "wbc") {
     wcfg = common::Config::fromFile(wbc_config);
@@ -134,6 +142,7 @@ int main(int argc, char** argv) {
     s0.valid = true;
     wbc->initialize(s0);
     wbc->own_fallback = !use_safety;  // with the supervisor, it decides the fallback (D-035)
+    for (const auto& s : shadow_specs) shadows.push_back(std::make_unique<apps::WbcShadow>(robot, s, controllers::demoFromString(demo), s0, shadow_csv));
   }
   if (estimator != "none" && estimator != "kf") throw std::runtime_error("unknown estimator " + estimator + " (none | kf)");
   estimation::KinematicKf kf(robot, kfSettings(wcfg));
@@ -192,6 +201,8 @@ int main(int argc, char** argv) {
       // supervisor (checkpoint 3 inside). The estimate keeps its own time stamp.
       const auto& out = loop->tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
       if (estimator == "kf") est_err.add(loop->state(), gt);
+      for (auto& s : shadows)
+        s->tick(t, loop->state(), control_dt, robot.jointNames(), shadow_gains > 0 && std::lround(t / control_dt) % shadow_gains == 0);
       const auto& ds = wbc->status();
       lat.push_back(out.total_us);
       reg_stats.add(wbc->wbc(), out);
@@ -261,6 +272,7 @@ int main(int argc, char** argv) {
     std::printf("torque rate per tick (largest joint, D-054): P50 %.0f, P95 %.0f, P99 %.0f N m/s | WBC not ok %ld ticks, degraded %ld ticks\n",
                 tp(0.5), tp(0.95), tp(0.99), solver_failures, degraded_ticks);
   }
+  for (auto& s : shadows) s->print();
   if (!other_pairs.empty()) {
     std::printf("non-foot contacts (contact-ticks per body pair):");
     for (const auto& [pair, n] : other_pairs) std::printf(" [%s: %d]", pair.c_str(), n);
