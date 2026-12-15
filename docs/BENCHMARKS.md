@@ -1357,3 +1357,6 @@ Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 
 **Walk matrix with RTI-2** (`scripts/mpc_walk_matrix.sh`, ground truth and EKF, lockstep): every scenario ends within 1 mm of the RTI-1 run, with 0 rejected plans (RTI-1: up to 9 on ground truth, 14 on the EKF), 0 WBC failures, supervisor nominal.
 
 **Sustained lateness** (MPC worker pinned to the 2.5 GHz LP-E core 14, RTI-1 ≈ 29 ms per request, seeds 133 and 184, 60 s): baseline (late policies always activated) stop / stop at x 0.17 / 0.16 m, supervisor nominal; lateness bound 10 ms: fall at 2.8 s / joint-hold fallback (1700 expired); **revised bound (policy validity, 80 ms): stop at 3.23 m / walks 60 s (5.79 m)**, supervisor nominal, 1 expired (the cold start) and ~2000 late policies per run.
+
+## Longer runs, combined disturbances, time-varying biases (2026-12-14; D-057; laptop, lockstep, RTI-2 default, EKF)
+Sensor axis 300 s (seeds 401–420): 20 / 0 / 0, 0 rejected plans. Combined axis 60 s (seeds 401–450): 50 / 0 / 0. Bias random walk at 1× and 10× the EKF's assumed densities, 300 s: 20 / 0 / 0 each, 0 rejected plans, max tilt 0.113 / 0.122 rad. Parallel sweeps (12 jobs): their MPC times are not latency evidence.
