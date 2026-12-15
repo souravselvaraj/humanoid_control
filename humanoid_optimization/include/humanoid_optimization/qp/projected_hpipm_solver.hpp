@@ -3,8 +3,9 @@
 //
 // - The reduced dimensions change with the contact mode; HPIPM is re-created in place in memory sized
 //   at construction for the largest reduced QP (no heap allocation in solve()).
-// - Warm start: None or Primal (the primal guess of the full QP is mapped on every solve). PrimalDual
-//   is rejected (InvalidInput), see D-015.
+// - Warm start: None, Primal or CentralPath (the guess of the full QP is mapped on every solve; the multipliers of
+//   eliminated equalities are not part of the reduced problem and need no guess). PrimalDual is rejected
+//   (InvalidInput), see D-015.
 // - Inconsistent equalities detected by the projection: status InconsistentEquality, HPIPM not called.
 // - Acceptance of the returned solution is the caller's job (independent KKT check on the FULL QP).
 #pragma once

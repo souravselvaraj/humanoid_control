@@ -500,6 +500,35 @@ void EqualityProjection::setWarmStart(const OcpQp& qp, const OcpQpSolution& full
   }
 }
 
+// Inverse of the multiplier part of recoverStage(): the kept rows' multipliers and the dynamics multipliers.
+void EqualityProjection::setDualWarmStart(const OcpQpSolution& full) {
+  const std::size_t n = st_.size();
+  for (std::size_t k = 0; k < n; ++k) {
+    Stage& s = st_[k];
+    if (k + 1 < n) s.spi = full.pi[k];
+    for (int t = 0; t < s.rd.nbu; ++t) {
+      const int i = s.rbu_src[static_cast<std::size_t>(t)];
+      s.slbu(t) = full.lam_lbu[k](i);
+      s.subu(t) = full.lam_ubu[k](i);
+    }
+    for (int t = 0; t < s.rd.nbx; ++t) {
+      const int i = s.rbx_src[static_cast<std::size_t>(t)];
+      s.slbx(t) = full.lam_lbx[k](i);
+      s.subx(t) = full.lam_ubx[k](i);
+    }
+    for (int t = 0; t < s.rd.ng; ++t) {
+      const int src = s.rg_src[static_cast<std::size_t>(t)];
+      s.slg(t) = src >= 0 ? full.lam_lg[k](src) : full.lam_lbu[k](-1 - src);
+      s.sug(t) = src >= 0 ? full.lam_ug[k](src) : full.lam_ubu[k](-1 - src);
+    }
+    for (int t = 0; t < s.rd.ns; ++t) {
+      const int j = s.rs_src[static_cast<std::size_t>(t)];
+      s.slls(t) = full.lam_ls[k](j);
+      s.slus(t) = full.lam_us[k](j);
+    }
+  }
+}
+
 void EqualityProjection::recover(const OcpQp& qp, OcpQpSolution& full) {
   auto body = [&](int kk) { recoverStage(static_cast<std::size_t>(kk), qp, full); };
   if (pool_ != nullptr) pool_->run(static_cast<int>(st_.size()), body);

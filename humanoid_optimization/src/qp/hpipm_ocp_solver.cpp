@@ -383,7 +383,13 @@ QpSolveInfo HpipmOcpSolver::solve(const std::vector<ocp::StageView>& stages, con
          tol_comp = settings.tol_comp;
   double mu0 = settings.mu0 > 0.0 ? settings.mu0 : m.default_mu0;
   double reg_prim = settings.reg_prim >= 0.0 ? settings.reg_prim : m.default_reg_prim;
-  int warm = settings.warm_start == WarmStart::None ? 0 : (settings.warm_start == WarmStart::Primal ? 1 : 2);
+  const bool central = settings.warm_start == WarmStart::CentralPath;
+  int warm = settings.warm_start == WarmStart::None ? 0 : (settings.warm_start == WarmStart::Primal ? 1 : (central ? 3 : 2));
+  if (central) {  // the pairs below are strictly positive: the floors only guard against underflow
+    double floor = 1e-12;
+    d_ocp_qp_ipm_arg_set_lam0_min(&floor, &m.arg);
+    d_ocp_qp_ipm_arg_set_t0_min(&floor, &m.arg);
+  }
   d_ocp_qp_ipm_arg_set_iter_max(&iter_max, &m.arg);
   d_ocp_qp_ipm_arg_set_tol_stat(&tol_stat, &m.arg);
   d_ocp_qp_ipm_arg_set_tol_eq(&tol_eq, &m.arg);
@@ -406,7 +412,7 @@ QpSolveInfo HpipmOcpSolver::solve(const std::vector<ocp::StageView>& stages, con
       }
     }
   }
-  if (warm == 2) {
+  if (warm >= 2) {
     for (int k = 0; k <= m.N; ++k) {
       const ocp::SolutionView& o = out[static_cast<std::size_t>(k)];
       const ocp::StageView& s = stages[static_cast<std::size_t>(k)];
@@ -444,6 +450,24 @@ QpSolveInfo HpipmOcpSolver::solve(const std::vector<ocp::StageView>& stages, con
       for (int j = 0; j < d.ns; ++j) {
         blasfeo_dvecin1(o.sl[j], t, 2 * nb + 2 * d.ng + j);
         blasfeo_dvecin1(o.su[j], t, 2 * nb + 2 * d.ng + d.ns + j);
+      }
+      if (central) {
+        blasfeo_dvec* lam = m.sol.lam + k;
+        const int nc = 2 * nb + 2 * d.ng + 2 * d.ns;
+        const blasfeo_dvec* mask = m.qp.d_mask + k;
+        for (int i = 0; i < nc; ++i) {
+          if (blasfeo_dvecex1(const_cast<blasfeo_dvec*>(mask), i) == 0.0) {  // disregarded side: HPIPM masks it out
+            blasfeo_dvecin1(1.0, t, i);
+            blasfeo_dvecin1(settings.warm_mu, lam, i);
+            continue;
+          }
+          const double diff = blasfeo_dvecex1(t, i) - std::max(0.0, blasfeo_dvecex1(lam, i));
+          const double root = std::sqrt(diff * diff + 4.0 * settings.warm_mu);
+          // The larger of the two from the formula, the other from t lambda = mu (no cancellation).
+          const double big = 0.5 * (std::abs(diff) + root), small = settings.warm_mu / big;
+          blasfeo_dvecin1(diff >= 0.0 ? big : small, t, i);
+          blasfeo_dvecin1(diff >= 0.0 ? small : big, lam, i);
+        }
       }
     }
   }

@@ -77,6 +77,8 @@ class EqualityProjection {
 
   // Maps a primal guess of the full QP (x, u, soft slacks) into the reduced solution storage.
   void setWarmStart(const OcpQp& qp, const OcpQpSolution& full);
+  // Multiplier guess of the full QP mapped to the reduced one (after project() and setWarmStart(); D-059).
+  void setDualWarmStart(const OcpQpSolution& full);
   // Maps the reduced solution back to the full QP: primal, dynamics multipliers, row multipliers, soft
   // slacks, and the multipliers of eliminated (fixed and projected) equality rows.
   void recover(const OcpQp& qp, OcpQpSolution& full);

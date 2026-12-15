@@ -297,6 +297,48 @@ TEST(EqualityProjection, ModeChangesRecreateHpipmAndWarmStartsMap) {
   EXPECT_FALSE(proj.solve(work, again, settings()).recreated);
 }
 
+// D-059: the central-path warm start (multipliers mapped into the reduced QP, pairs projected on t lambda = mu) reaches
+// the cold start's solution, also from another contact phase's multipliers and from useless ones; from the problem's own
+// multipliers it needs fewer interior-point iterations.
+TEST(EqualityProjection, CentralPathWarmStartReachesTheSameSolution) {
+  auto o = humanoidShaped(24, 16, 13);
+  ocp::OcpQp work = test::makeRandomOcpQp(o);
+  qp::ProjectedHpipmSolver proj(work.allDims());
+  ocp::OcpQpSolution prev(work.allDims());
+  ASSERT_EQ(proj.solve(work, prev, settings()).status, qp::QpStatus::Success);
+  for (int phase = 0; phase <= 4; ++phase) {
+    SCOPED_TRACE("phase " + std::to_string(phase));
+    auto o2 = o;
+    o2.schedule_phase = phase;
+    const ocp::OcpQp next = test::makeRandomOcpQp(o2);
+    for (int k = 0; k <= o.N; ++k) work.stage(k) = next.stage(k);
+    work.x0() = next.x0();
+    ocp::OcpQpSolution ref(work.allDims());
+    const auto cold = proj.solve(work, ref, settings());
+    ASSERT_EQ(cold.status, qp::QpStatus::Success);
+    for (double mu : {1e-1, 1e-3}) {
+      qp::HpipmSettings s = settings();
+      s.warm_start = qp::WarmStart::CentralPath;
+      s.warm_mu = mu;
+      ocp::OcpQpSolution own = ref, other = prev, junk = ref;
+      for (auto& v : junk.pi) v.setConstant(37.0);
+      for (auto& v : junk.lam_lg) v.setConstant(1e3);
+      for (auto& v : junk.lam_ubu) v.setConstant(-5.0);  // a negative multiplier guess is read as 0
+      for (auto& v : junk.x) v.setZero();
+      const auto i_own = proj.solve(work, own, s), i_other = proj.solve(work, other, s), i_junk = proj.solve(work, junk, s);
+      for (const auto* i : {&i_own, &i_other, &i_junk}) ASSERT_EQ(i->status, qp::QpStatus::Success);
+      for (const auto* z : {&own, &other, &junk}) {
+        EXPECT_TRUE(ocp::satisfies(ocp::computeKktResiduals(work, *z), kTol));
+        expectSameSolution(work, *z, ref, 1e-5);
+      }
+      EXPECT_LT(i_own.iterations, cold.iterations) << "mu " << mu;
+      std::printf("  [central path] phase %d mu %.0e: iterations cold %d, own multipliers %d, previous phase's %d, junk %d\n", phase, mu,
+                  cold.iterations, i_own.iterations, i_other.iterations, i_junk.iterations);
+    }
+    prev = ref;
+  }
+}
+
 TEST(EqualityProjection, PrimalDualWarmStartIsRejected) {
   const ocp::OcpQp qp = test::makeRandomOcpQp(humanoidShaped(24, 6, 1));
   qp::ProjectedHpipmSolver proj(qp.allDims());

@@ -27,7 +27,8 @@ QpSolveInfo ProjectedHpipmSolver::solve(const ocp::OcpQp& qp, ocp::OcpQpSolution
                                                                       : QpStatus::DimensionMismatch;
     return info;
   }
-  if (settings.warm_start == WarmStart::Primal) projection_.setWarmStart(qp, sol);
+  if (settings.warm_start == WarmStart::Primal || settings.warm_start == WarmStart::CentralPath) projection_.setWarmStart(qp, sol);
+  if (settings.warm_start == WarmStart::CentralPath) projection_.setDualWarmStart(sol);
   const double project_us = usSince(t);
   info = hpipm_.solve(projection_.stages(), qp.x0(), projection_.solution(), settings);
   info.project_us = project_us;

@@ -141,6 +141,21 @@ void SqpSolver::setWorkerPool(common::WorkerPool* pool) {
   qp_solver_->setWorkerPool(pool);
 }
 
+void SqpSolver::shiftQpGuess(int n) {
+  if (n <= 0 || !have_guess_) return;
+  auto shift = [&](std::vector<VectorXd>& v) {
+    const int last = static_cast<int>(v.size()) - 1;
+    for (int k = 0; k <= last; ++k) {
+      const auto to = static_cast<std::size_t>(k), from = static_cast<std::size_t>(std::min(k + n, last));
+      if (from != to && v[from].size() == v[to].size()) v[to] = v[from];  // other size (terminal stage): the stage keeps its own
+    }
+  };
+  for (auto* v : {&qp_sol_.pi, &qp_sol_.lam_lbu, &qp_sol_.lam_ubu, &qp_sol_.lam_lbx, &qp_sol_.lam_ubx, &qp_sol_.lam_lg, &qp_sol_.lam_ug,
+                  &qp_sol_.sl, &qp_sol_.su, &qp_sol_.lam_ls, &qp_sol_.lam_us})
+    shift(*v);
+  guess_shifted_ = true;
+}
+
 bool SqpSolver::evaluateAll(const std::vector<VectorXd>& xs, const std::vector<VectorXd>& us, bool derivatives,
                             std::vector<StageEvaluation>& evals) {
   // Every stage is evaluated (also after a non-finite one: on failure the evaluations are not used).
@@ -375,19 +390,40 @@ SqpResult SqpSolver::solve(const VectorXd& x_init, std::vector<VectorXd>& xs, st
     SqpIterationInfo info;
 
     // ---- QP subproblem: HPIPM status AND independent KKT check ----------------------------------
-    info.qp = qp_solver_->solve(qp_, qp_sol_, settings.qp);
-    tm.qp_pack += info.qp.pack_us;
-    tm.qp_solve += info.qp.solve_us;
-    tm.qp_unpack += info.qp.unpack_us;
-    tm.qp_project += info.qp.project_us;
-    tm.qp_recreate += info.qp.recreate_us;
-    tm.qp_recover += info.qp.recover_us;
-    tm.qp_scale += info.qp.scale_us;
-    t = Clock::now();
-    info.qp_kkt = checker_.compute(qp_, qp_sol_, kEqualityTol);
-    tm.qp_check += usSince(t);
-    result.qp_iterations += info.qp.iterations;
-    if (info.qp.status != qp::QpStatus::Success || !satisfies(info.qp_kkt, settings.qp_acceptance)) {
+    auto solveQp = [&](const qp::HpipmSettings& qs) {
+      info.qp = qp_solver_->solve(qp_, qp_sol_, qs);
+      tm.qp_pack += info.qp.pack_us;
+      tm.qp_solve += info.qp.solve_us;
+      tm.qp_unpack += info.qp.unpack_us;
+      tm.qp_project += info.qp.project_us;
+      tm.qp_recreate += info.qp.recreate_us;
+      tm.qp_recover += info.qp.recover_us;
+      tm.qp_scale += info.qp.scale_us;
+      if (on_qp) on_qp(qp_, qp_sol_, info.qp, it);
+      t = Clock::now();
+      info.qp_kkt = checker_.compute(qp_, qp_sol_, kEqualityTol);
+      tm.qp_check += usSince(t);
+      result.qp_iterations += info.qp.iterations;
+      return info.qp.status == qp::QpStatus::Success && satisfies(info.qp_kkt, settings.qp_acceptance);
+    };
+    info.warm = settings.qp_warm_start && have_guess_;
+    bool qp_ok = false;
+    if (info.warm) {
+      qp::HpipmSettings ws = settings.qp;
+      ws.warm_start = qp::WarmStart::CentralPath;
+      ws.warm_mu = guess_shifted_ ? settings.warm_mu_shifted : settings.warm_mu_next;
+      for (VectorXd& x : qp_sol_.x) x.setZero();  // the QP's variables are steps from the current iterate
+      for (VectorXd& u : qp_sol_.u) u.setZero();
+      qp_ok = solveQp(ws);
+      if (!qp_ok) {
+        info.cold_retry = true;
+        ++result.cold_retries;
+      }
+    }
+    if (!qp_ok) qp_ok = solveQp(settings.qp);
+    have_guess_ = qp_ok;
+    guess_shifted_ = false;
+    if (!qp_ok) {
       log_.push_back(info);
       result.status = SqpStatus::QpFailure;
       result.iterations = it;

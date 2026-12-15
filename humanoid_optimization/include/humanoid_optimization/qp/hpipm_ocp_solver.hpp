@@ -28,7 +28,11 @@ enum class HpipmMode { SpeedAbs, Speed, Balance, Robust };
 // pi, lambda and the constraint slacks t, which this wrapper recomputes from the primal guess).
 // PrimalDual is NOT used by the SQP: measured harmful in receding-horizon sequences with equality rows
 // (0.2 % accepted; docs/DECISIONS.md D-015). Kept for experiments only.
-enum class WarmStart { None, Primal, PrimalDual };
+// CentralPath (D-059): a primal-dual guess with every (slack s, multiplier l) pair projected onto the central path at
+// warm_mu: t = (s - l + sqrt((s - l)^2 + 4 mu)) / 2, lambda = t - s + l (so t lambda = mu and t - lambda = s - l), started
+// with HPIPM's hot start (warm_start = 3), which keeps the iterate instead of clipping it to 0.1. A pair with s >> l stays
+// inactive (t ~ s, lambda ~ mu / s), one with l >> s stays active; mu sets how far from the boundary the iteration starts.
+enum class WarmStart { None, Primal, PrimalDual, CentralPath };
 
 // Per-solve options. The mode and the iteration cap are construction-time parameters because they
 // change HPIPM's workspace layout (Riccati variant, LQ factorization, statistics storage).
@@ -39,6 +43,7 @@ struct HpipmSettings {
   double tol_ineq = 1e-8;
   double tol_comp = 1e-8;
   WarmStart warm_start = WarmStart::None;
+  double warm_mu = 1e-2;   // CentralPath: the barrier value of the start (objective units)
   double mu0 = 0.0;        // <= 0: HPIPM mode default
   double reg_prim = -1.0;  // < 0: HPIPM mode default
 };

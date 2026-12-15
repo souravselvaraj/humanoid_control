@@ -14,6 +14,7 @@
 #include "humanoid_optimization/ocp/qp_scaling.hpp"
 #include "humanoid_optimization/qp/projected_hpipm_solver.hpp"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -80,6 +81,12 @@ struct SqpSettings {
   double penalty_factor = 1.1;  // kappa in Powell's update mu_k = max(kappa |lambda|, (mu_{k-1} + kappa |lambda|) / 2)
   KktTolerances qp_acceptance{1e-6, 1e-7, 1e-8, 1e-6};  // independent check of each QP solution
   qp::HpipmSettings qp;
+  // Central-path warm start of the QPs (D-059; overrides qp.warm_start): the previous QP's multipliers and soft slacks
+  // (shifted by shiftQpGuess() between requests), a zero primal step, projected onto the central path at mu. A solve that
+  // HPIPM or the independent KKT check does not accept is repeated cold in the same iteration (SqpIterationInfo::cold_retry).
+  bool qp_warm_start = false;
+  double warm_mu_shifted = 1e-1;  // the first QP after a shift (another measured state, another horizon)
+  double warm_mu_next = 1e-3;     // a QP at the next iterate of the same request
   // Evaluate derivatives, linearize and compute the NLP residuals at the iterate returned after the LAST iteration (D-053).
   // Needed for the convergence test of the last iteration, the residual-based RTI stop, residuals and lastQp() at the
   // returned iterate. A fixed-iteration RTI whose caller certifies the plan independently (the MPC's gate) does not
@@ -114,6 +121,8 @@ struct SqpIterationInfo {
   double directional_derivative = 0.0;  // D used in the Armijo test (must be < 0 for descent)
   double penalty = 0.0;
   NlpResiduals nlp;      // at the new iterate
+  bool warm = false;        // the QP was started from the previous multipliers (D-059)
+  bool cold_retry = false;  // ... was not accepted and was solved again cold
   double time_us = 0.0;  // wall time of the iteration: QP, step, evaluation and linearization at the new iterate, residuals
 };
 
@@ -143,7 +152,8 @@ struct SqpResult {
   int iterations = 0;
   NlpResiduals residuals;  // at the returned iterate (valid when residuals_valid)
   bool residuals_valid = false;  // false: no linearization at the returned iterate (final_linearization off, or failure)
-  int qp_iterations = 0;   // total interior-point iterations
+  int qp_iterations = 0;   // total interior-point iterations (cold re-solves included)
+  int cold_retries = 0;    // warm-started QPs repeated cold (D-059)
   SqpTimings timings;
   double time_total_us = 0.0;
 };
@@ -158,12 +168,18 @@ class SqpSolver {
   // LineSearchFailure or EvaluationFailure the trajectory is the last accepted iterate.
   SqpResult solve(const VectorXd& x_init, std::vector<VectorXd>& xs, std::vector<VectorXd>& us, const SqpSettings& settings);
 
+  // Receding horizon (D-059): the stored QP multipliers move n stages forward in time with the trajectory guess (stage k
+  // takes stage k + n; the last ones are repeated). dropQpGuess(): the next QP is solved cold. Allocation-free.
+  void shiftQpGuess(int n);
+  void dropQpGuess() { have_guess_ = false; }
   const std::vector<SqpIterationInfo>& iterationLog() const { return log_; }
   // Stage-local work on a persistent worker pool (D-053; non-owning; nullptr: serial). Evaluation and linearization use
   // it only if problem.parallelStages(); the QP backend (projection, recovery) and the KKT checker always may. Each is a
   // separate fork-join region, so no stage's scratch is used by two regions at once (linearize(k) uses the problem's
   // stage k+1 scratch through differenceJacobian). Results are identical to the serial loops.
   void setWorkerPool(common::WorkerPool* pool);
+  // Diagnostics (D-059): called after every QP solve with the problem, the solution, HPIPM's report and the iteration.
+  std::function<void(const OcpQp&, const OcpQpSolution&, const qp::QpSolveInfo&, int)> on_qp;
   const OcpQpSolution& lastQpSolution() const { return qp_sol_; }  // multipliers of the last QP
   const OcpQp& lastQp() const { return qp_; }                      // linearization at the returned iterate
 
@@ -185,6 +201,7 @@ class SqpSolver {
   std::vector<StageDims> dims_;
   OcpQp qp_;
   OcpQpSolution qp_sol_, zero_step_;
+  bool have_guess_ = false, guess_shifted_ = false;  // qp_sol_ holds the multipliers of an accepted QP (D-059)
   std::unique_ptr<qp::OcpQpBackend> qp_solver_;
   KktChecker checker_;
   std::vector<StageEvaluation> evals_, evals_trial_;
