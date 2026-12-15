@@ -34,6 +34,21 @@ struct ContactSpec {
 
 enum class WbcMode { Weighted, Hierarchical };
 
+// Where the base POSE enters the WBC problem (D-058; MATHEMATICS §11 "Orientation sensitivity"). With the base
+// acceleration and velocity LOCAL, M, the Coriolis terms and every Jacobian in body axes are independent of the base
+// pose, and the cones are expressed in the contact's own axes; the pose therefore enters only through these terms.
+enum PoseTerm : unsigned {
+  kPoseGravity = 1u,      // direction of gravity in the dynamics
+  kPoseContactPos = 2u,   // contact anchor position feedback (hard)
+  kPoseContactOri = 4u,   // contact anchor orientation feedback (hard)
+  kPoseCom = 8u,          // CoM task (position and velocity error, feed-forward direction)
+  kPoseBase = 16u,        // pelvis orientation task
+  kPoseMomentum = 32u,    // centroidal angular momentum task (world-axes references)
+  kPoseWrench = 64u,      // contact wrench references (world axes)
+  kPoseSwing = 128u,      // swing-foot position and orientation tasks
+  kPoseAll = 255u
+};
+
 struct WbcSettings {
   WbcMode mode = WbcMode::Hierarchical;
   std::string backend = "hpipm";   // dense QP backend: hpipm | proxqp (M4 benchmark)
@@ -125,6 +140,22 @@ class WholeBodyController {
   // Fault injection (tests): the next n level-QP solves (of the current contact pattern) report failure.
   void injectSolverFailures(int n);
 
+  // Diagnostics (D-058; simulation studies only, not the control path; nullptr/0 = off, the arithmetic is then unchanged):
+  // the terms in diag_terms are evaluated at the configuration *diag_q (same joints, another base pose; LOCAL velocity
+  // shared) instead of at q. Rows stay consistent: world-axes quantities are rotated between the two base frames.
+  const Eigen::VectorXd* diag_q = nullptr;
+  unsigned diag_terms = 0;
+  // The scaled problem of the last solve (diagnostics and tests; valid until the next solve): min sum_k |B_k z - r_k|^2
+  // s.t. Es z = e, l <= Cs z <= u, physical z = D zs.
+  struct ProblemView {
+    const Eigen::MatrixXd *Es, *Cs;
+    const Eigen::VectorXd *e, *l, *u, *D, *zs;
+    const std::vector<WeightedRows>* levels;
+  };
+  ProblemView lastProblem() const {
+    return {&last_->Es, &last_->Cs, &last_->e, &last_->l, &last_->u, &last_->D, &last_->zs, &last_->levels};
+  }
+
   const WbcState& state() const { return state_; }
   WbcSettings& settings() { return s_; }
   const model::RobotModel& robot() const { return robot_; }
@@ -148,7 +179,8 @@ class WholeBodyController {
     int viability_row = 0;
   };
   PatternWork& patternWork(unsigned mask);
-  void computeTerms(const Eigen::VectorXd& q, const Eigen::VectorXd& v);
+  void computeTerms(pinocchio::Data& data, const Eigen::VectorXd& q, const Eigen::VectorXd& v);
+  unsigned poseTerm(const std::string& task) const;
   void verify(WbcOutput& out, const PatternWork& W);
 
   const model::RobotModel& robot_;
@@ -162,6 +194,9 @@ class WholeBodyController {
   PatternWork* last_ = nullptr;                     // the pattern of the last solve
   WbcState state_;
   WbcOutput out_;
+  std::unique_ptr<pinocchio::Data> diag_data_;  // D-058: model terms at *diag_q (created on first use)
+  WbcState diag_state_;
+  const Eigen::VectorXd* nle_ = nullptr;        // the bias force of this tick's dynamics rows
   // Pattern-independent workspaces.
   Eigen::MatrixXd M_, Jc_;
   Eigen::VectorXd drift_;

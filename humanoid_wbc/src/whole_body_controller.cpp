@@ -120,20 +120,33 @@ Task& WholeBodyController::task(const std::string& name) {
 }
 
 // All model terms for this tick (Pinocchio; spatial quantities [lin; ang], frames LOCAL_WORLD_ALIGNED).
-void WholeBodyController::computeTerms(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
+void WholeBodyController::computeTerms(pinocchio::Data& data, const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   const auto& m = robot_.model();
   if (zero_nv_.size() != m.nv) zero_nv_.setZero(m.nv);  // drift accelerations (a = 0); member: no per-tick allocation
   const Eigen::VectorXd& zero = zero_nv_;
-  pinocchio::crba(m, data_, q);  // includes model.armature (D-025)
-  M_ = data_.M;
+  pinocchio::crba(m, data, q);  // includes model.armature (D-025)
+  M_ = data.M;
   M_.triangularView<Eigen::StrictlyLower>() = M_.transpose().triangularView<Eigen::StrictlyLower>();
-  pinocchio::nonLinearEffects(m, data_, q, v);
-  pinocchio::computeCentroidalMapTimeVariation(m, data_, q, v);
-  pinocchio::jacobianCenterOfMass(m, data_, q, false);
-  pinocchio::computeJointJacobians(m, data_, q);
-  pinocchio::forwardKinematics(m, data_, q, v, zero);  // data.a = drift accelerations (a = 0)
-  pinocchio::updateFramePlacements(m, data_);
-  pinocchio::centerOfMass(m, data_, q, v, zero, false);  // com, vcom, acom (drift)
+  pinocchio::nonLinearEffects(m, data, q, v);
+  // computeCentroidalMapTimeVariation reads data.vcom[0] without computing it (Pinocchio 4.1.0): without this call dAg used
+  // the CoM velocity of the previous solve (D-058).
+  pinocchio::centerOfMass(m, data, q, v, false);
+  pinocchio::computeCentroidalMapTimeVariation(m, data, q, v);
+  pinocchio::jacobianCenterOfMass(m, data, q, false);
+  pinocchio::computeJointJacobians(m, data, q);
+  pinocchio::forwardKinematics(m, data, q, v, zero);  // data.a = drift accelerations (a = 0)
+  pinocchio::updateFramePlacements(m, data);
+  pinocchio::centerOfMass(m, data, q, v, zero, false);  // com, vcom, acom (drift)
+}
+
+unsigned WholeBodyController::poseTerm(const std::string& n) const {
+  auto ends = [&n](const char* s) { const std::string t(s); return n.size() >= t.size() && n.compare(n.size() - t.size(), t.size(), t) == 0; };
+  if (n == "com") return kPoseCom;
+  if (n == "base_orientation") return kPoseBase;
+  if (n == "angular_momentum") return kPoseMomentum;
+  if (ends("_sole_position") || ends("_sole_orientation")) return kPoseSwing;
+  if (ends("_wrench")) return kPoseWrench;
+  return 0u;  // joint-space and torque tasks: no base pose
 }
 
 const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eigen::VectorXd& v, double t) {
@@ -153,7 +166,16 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   out.infeasible_group = nullptr;
   out.infeasible_index = -1;
   out.level_residual.clear();
-  computeTerms(q, v);
+  // D-058 diagnostics: the model terms at the alternate base pose first (M_ is the same for both: it does not depend on it).
+  const unsigned alt = diag_q != nullptr ? diag_terms : 0u;
+  Eigen::Matrix3d Qab = Eigen::Matrix3d::Identity();  // alternate world axes -> this solve's world axes
+  if (alt != 0u) {
+    if (!diag_data_) diag_data_ = std::make_unique<pinocchio::Data>(m);
+    computeTerms(*diag_data_, *diag_q, v);
+  }
+  computeTerms(data_, q, v);
+  nle_ = (alt & kPoseGravity) ? &diag_data_->nle : &data_.nle;
+  if (alt != 0u) Qab = data_.oMi[1].rotation() * diag_data_->oMi[1].rotation().transpose();  // joint 1: the free flyer
 
   // ---- layout ------------------------------------------------------------------------------------------
   WbcState& st = state_;
@@ -204,7 +226,7 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   W.e.resize(nv + ncrow);
   W.E.topLeftCorner(nv, nv) = M_;
   W.E.block(6, st.tau_offset, nj, nj) = -Eigen::MatrixXd::Identity(nj, nj);  // - S^T tau
-  W.e.head(nv) = -data_.nle;
+  W.e.head(nv) = -*nle_;
   int row = nv;
   for (std::size_t i = 0; i < contacts_.size(); ++i) {
     const int o = st.contact_offset[i];
@@ -219,6 +241,14 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
     target.head<3>() = -drift.linear() - s_.contact_kd * (J_[i].topRows<3>() * v) + s_.contact_kp * (c.anchor.translation() - X.translation());
     target.tail<3>() = -drift.angular() - s_.contact_kd * (J_[i].bottomRows<3>() * v) +
                        s_.contact_kp * pinocchio::log3(Eigen::Matrix3d(c.anchor.rotation() * X.rotation().transpose()));
+    if (alt & (kPoseContactPos | kPoseContactOri)) {  // D-058: the anchor feedback as seen from the alternate base pose
+      const pinocchio::SE3& Xa = diag_data_->oMf[c.frame];
+      if (alt & kPoseContactPos)
+        target.head<3>() += s_.contact_kp * (Qab * (c.anchor.translation() - Xa.translation()) - (c.anchor.translation() - X.translation()));
+      if (alt & kPoseContactOri)
+        target.tail<3>() += s_.contact_kp * (Qab * pinocchio::log3(Eigen::Matrix3d(c.anchor.rotation() * Xa.rotation().transpose())) -
+                                             pinocchio::log3(Eigen::Matrix3d(c.anchor.rotation() * X.rotation().transpose())));
+    }
     rhs_[i] = target;
     W.E.block(0, o, nv, dim) = -J_[i].topRows(dim).transpose();  // - J_i^T lambda_i
     W.E.block(row, 0, dim, nv) = J_[i].topRows(dim);
@@ -292,8 +322,18 @@ const WbcOutput& WholeBodyController::solve(const Eigen::VectorXd& q, const Eige
   // Every task keeps its rows; an inactive one contributes zero rows (D-045: the level sizes, and with them every
   // workspace of this contact pattern, do not change when tasks are switched on or off).
   level_ids_.clear();
+  if (alt != 0u) {  // D-058: the same layout, the alternate model data
+    diag_state_ = st;
+    diag_state_.data = diag_data_.get();
+    diag_state_.q = *diag_q;
+  }
   for (auto& tk : tasks_) {
-    if (tk->active) tk->update(st);
+    const unsigned pt = alt != 0u ? poseTerm(tk->name()) : 0u;
+    if (tk->active) tk->update((alt & pt & ~static_cast<unsigned>(kPoseWrench)) ? diag_state_ : st);
+    if (tk->active && (alt & pt & kPoseWrench)) {  // the reference (alternate world axes) rotated into this world
+      tk->b.head<3>() = (Qab * tk->b.head<3>()).eval();
+      tk->b.segment<3>(3) = (Qab * tk->b.segment<3>(3)).eval();
+    }
     const int lvl = s_.mode == WbcMode::Weighted ? 1 : tk->level;
     if (std::find(level_ids_.begin(), level_ids_.end(), lvl) == level_ids_.end()) level_ids_.push_back(lvl);
   }
@@ -425,7 +465,7 @@ void WholeBodyController::verify(WbcOutput& out, const PatternWork& W) {
   const WbcState& st = state_;
   Eigen::VectorXd& dyn = dyn_;
   dyn.noalias() = M_ * out.a;
-  dyn += data_.nle;
+  dyn += *nle_;
   dyn.tail(nj) -= out.tau;
   double contact = 0.0, cone = 0.0;
   for (std::size_t i = 0; i < contacts_.size(); ++i) {
@@ -447,7 +487,7 @@ void WholeBodyController::verify(WbcOutput& out, const PatternWork& W) {
     const double vi = cone_buf_.allFinite() ? cone_buf_.maxCoeff() / mg : std::numeric_limits<double>::quiet_NaN();
     cone = std::isnan(vi) || std::isnan(cone) ? std::numeric_limits<double>::quiet_NaN() : std::max(cone, vi);
   }
-  out.dynamics_residual = dyn.allFinite() ? dyn.lpNorm<Eigen::Infinity>() / std::max(1.0, data_.nle.lpNorm<Eigen::Infinity>())
+  out.dynamics_residual = dyn.allFinite() ? dyn.lpNorm<Eigen::Infinity>() / std::max(1.0, nle_->lpNorm<Eigen::Infinity>())
                                           : std::numeric_limits<double>::quiet_NaN();
   out.contact_residual = contact;
   out.cone_violation = cone;  // may be negative (strictly inside); NaN propagates (no std::max(0, NaN) = 0)

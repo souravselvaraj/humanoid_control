@@ -3,13 +3,16 @@
 // compliance), strict-hierarchy preservation vs weighted compromise, task activation and level changes,
 // contact activation, backend agreement. Every tick is verified independently by the controller.
 #include "humanoid_model/robot_model.hpp"
+#include "humanoid_wbc/sensitivity.hpp"
 #include "humanoid_wbc/tasks.hpp"
 #include "humanoid_wbc/whole_body_controller.hpp"
 
 #include <gtest/gtest.h>
 #include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
 #include <pinocchio/algorithm/frames.hpp>
 #include <pinocchio/algorithm/joint-configuration.hpp>
+#include <pinocchio/spatial/explog.hpp>
 
 #include <cmath>
 #include <cstdio>
@@ -356,4 +359,150 @@ TEST(JointLimitRecoveryTask, RowsFollowTheStoppingDistanceAndThePositionError) {
   task.update(s);
   EXPECT_EQ(task.active_rows, 1);
   EXPECT_EQ(task.weight(1), 0.0);
+}
+
+// ---- D-058: where the base pose enters the WBC -----------------------------------------------------------
+namespace {
+// The walking task set in single support (left stance, right swing) with every world-axes reference non-trivial.
+std::unique_ptr<wbc::WholeBodyController> makeSingleSupport(const VectorXd& q) {
+  auto w = makeStanding(wbc::WbcMode::Weighted);
+  const auto& m = robot().model();
+  w->settings().contact_kp = 100.0;
+  w->settings().contact_kd = 20.0;
+  auto am = std::make_unique<wbc::MomentumTask>("angular_momentum");
+  am->weight.head<3>().setZero();
+  am->gain.tail<3>().setConstant(10.0);
+  am->h_ref.tail<3>() << 0.5, -0.8, 0.2;
+  am->hdot_ref.tail<3>() << 3.0, -2.0, 1.0;
+  w->addTask(std::move(am));
+  auto wr = std::make_unique<wbc::WrenchTask>("left_wrench", 0, 6);
+  wr->weight.setConstant(0.01);
+  wr->lambda_ref << 12.0, -8.0, 310.0, 2.0, -3.0, 0.5;
+  w->addTask(std::move(wr));
+  auto sp = std::make_unique<wbc::FramePositionTask>("right_sole_position", m, "right_sole", 400.0, 40.0);
+  auto so = std::make_unique<wbc::FrameOrientationTask>("right_sole_orientation", m, "right_sole", 400.0, 40.0);
+  pinocchio::Data d(m);
+  pinocchio::framesForwardKinematics(m, d, q);
+  sp->weight.setConstant(2000.0);
+  so->weight.setConstant(2000.0);
+  sp->p_ref = d.oMf[m.getFrameId("right_sole")].translation() + Eigen::Vector3d(0.01, 0.0, 0.004);
+  sp->v_ref << 0.1, 0.0, 0.05;
+  sp->a_ref << 0.5, 0.1, -0.3;
+  so->R_ref = d.oMf[m.getFrameId("right_sole")].rotation();
+  w->addTask(std::move(sp));
+  w->addTask(std::move(so));
+  setReferencesToCurrent(*w, q);
+  auto& com = w->taskAs<wbc::ComTask>("com");
+  com.c_ref += Eigen::Vector3d(0.004, 0.006, -0.002);
+  com.dc_ref << 0.05, 0.02, 0.0;
+  com.ddc_ref << 0.4, -0.2, 0.1;
+  w->task("com").weight.setConstant(1000.0);
+  w->task("base_orientation").weight.setConstant(100.0);
+  w->setContactActive(0, true, d.oMf[m.getFrameId("left_sole")]);
+  w->setContactActive(1, false);
+  return w;
+}
+// The same joints with the base rotated by the world rotation vector `th` about a pivot point and moved by dp.
+VectorXd otherBasePose(const VectorXd& q, const Eigen::Vector3d& th, const Eigen::Vector3d& pivot, const Eigen::Vector3d& dp) {
+  VectorXd o = q;
+  const Eigen::Matrix3d E = pinocchio::exp3(th);
+  o.head<3>() = pivot + E * (q.head<3>() - pivot) + dp;
+  const Eigen::Quaterniond r(Eigen::Matrix3d(E * Eigen::Quaterniond(q(6), q(3), q(4), q(5)).toRotationMatrix()));
+  o.segment<4>(3) << r.x(), r.y(), r.z(), r.w();
+  return o;
+}
+VectorXd smallVelocity() {
+  VectorXd v = VectorXd::Zero(29);
+  for (int i = 0; i < 29; ++i) v(i) = 0.05 * std::sin(1.7 * i + 0.3);
+  return v;
+}
+}  // namespace
+
+// The base pose enters only through the listed terms: taking ALL of them from another pose q2 (rows rotated between the
+// two world frames) reproduces the solution at q2 exactly, whatever the pose at which M, the Coriolis terms, the
+// Jacobians and the cones are evaluated. Each term alone matters (leaving it out changes the torque).
+TEST(WbcOrientation, TheBasePoseEntersOnlyThroughGravityReferencesAndAnchors) {
+  const VectorXd q1 = standingQ(), v = smallVelocity();
+  auto w = makeSingleSupport(q1);
+  const VectorXd q2 = otherBasePose(q1, Eigen::Vector3d(0.03, -0.02, 0.05), q1.head<3>() - Eigen::Vector3d(0, 0, 0.7), Eigen::Vector3d(0.01, -0.02, 0.003));
+  const wbc::WbcOutput direct = w->solve(q2, v, 0.0);
+  ASSERT_TRUE(direct.ok) << direct.reason;
+  w->diag_q = &q2;
+  w->diag_terms = wbc::kPoseAll;
+  const wbc::WbcOutput all = w->solve(q1, v, 0.0);
+  ASSERT_TRUE(all.ok) << all.reason;
+  auto rot = [](const VectorXd& q) { return Eigen::Quaterniond(q(6), q(3), q(4), q(5)).toRotationMatrix(); };
+  const Eigen::Matrix3d Q = rot(q1) * rot(q2).transpose();
+  EXPECT_LT((all.tau - direct.tau).lpNorm<Eigen::Infinity>(), 1e-5);
+  EXPECT_LT((all.a - direct.a).lpNorm<Eigen::Infinity>(), 1e-4);
+  EXPECT_LT((all.wrench[0].head<3>() - Q * direct.wrench[0].head<3>()).norm(), 1e-3);
+  EXPECT_LT((all.wrench[0].tail<3>() - Q * direct.wrench[0].tail<3>()).norm(), 1e-4);
+  for (unsigned term = 1u; term < 256u; term <<= 1) {
+    w->diag_terms = wbc::kPoseAll & ~term;
+    const wbc::WbcOutput& o = w->solve(q1, v, 0.0);
+    ASSERT_TRUE(o.ok) << term << " " << o.reason;
+    EXPECT_GT((o.tau - direct.tau).lpNorm<Eigen::Infinity>(), 1e-3) << "pose term " << term << " has no effect";
+  }
+  // Off: bit for bit the solve of a controller that never used the hook (same sequence of problems; HPIPM's dense backend
+  // and the lexicographic workspaces are compared after identical histories, so any leakage of the hook would show).
+  w->diag_q = nullptr;
+  auto used = makeSingleSupport(q1), never = makeSingleSupport(q1);
+  used->diag_q = &q2;
+  used->diag_terms = wbc::kPoseAll;
+  used->solve(q1, v, 0.0);
+  used->diag_q = nullptr;
+  const VectorXd a = used->solve(q1, v, 0.0).tau, b = used->solve(q1, v, 0.0).tau;
+  const VectorXd c = never->solve(q1, v, 0.0).tau;
+  std::printf("  [off] |used - never|_inf %.3e, repeated solve %.3e\n", (a - c).lpNorm<Eigen::Infinity>(), (a - b).lpNorm<Eigen::Infinity>());
+  EXPECT_EQ((a - c).lpNorm<Eigen::Infinity>(), 0.0);
+}
+
+// d(tau)/d(tilt) from the fixed-active-set KKT system agrees with re-solving the WBC at +-eps.
+TEST(WbcOrientation, FixedActiveSetSensitivityMatchesFiniteDifferences) {
+  const VectorXd q = standingQ(), v = smallVelocity();
+  auto w = makeSingleSupport(q);
+  const Eigen::Vector3d pivot = q.head<3>() - Eigen::Vector3d(0, 0, 0.7);
+  for (int axis = 0; axis < 2; ++axis) {
+    ASSERT_TRUE(w->solve(q, v, 0.0).ok);
+    const wbc::WbcProblemData p0 = wbc::WbcProblemData::capture(w->lastProblem());
+    const double eps = 1e-5;
+    wbc::WbcProblemData pp[2];
+    VectorXd tau[2], qe[2];
+    w->diag_terms = wbc::kPoseAll;
+    for (int s = 0; s < 2; ++s) {
+      qe[s] = otherBasePose(q, (s ? -eps : eps) * Eigen::Vector3d::Unit(axis), pivot, Eigen::Vector3d::Zero());
+      w->diag_q = &qe[s];
+      const auto& o = w->solve(q, v, 0.0);
+      ASSERT_TRUE(o.ok);
+      tau[s] = o.tau;
+      pp[s] = wbc::WbcProblemData::capture(w->lastProblem());
+      EXPECT_LT((pp[s].H - p0.H).lpNorm<Eigen::Infinity>(), 1e-6 * p0.H.lpNorm<Eigen::Infinity>());  // only g and e move
+      EXPECT_EQ((pp[s].E - p0.E).lpNorm<Eigen::Infinity>(), 0.0);
+      EXPECT_EQ((pp[s].C - p0.C).lpNorm<Eigen::Infinity>(), 0.0);
+    }
+    w->diag_q = nullptr;
+    const auto act = wbc::activeRows(p0);
+    const VectorXd dz = wbc::fixedActiveSetSensitivity(p0, (pp[0].g - pp[1].g) / (2 * eps), (pp[0].e - pp[1].e) / (2 * eps), act);
+    const VectorXd dtau_kkt = p0.D.tail(23).cwiseProduct(dz.tail(23)), dtau_fd = (tau[0] - tau[1]) / (2 * eps);
+    EXPECT_GT(dtau_fd.norm(), 10.0);  // [N m / rad]
+    EXPECT_LT((dtau_kkt - dtau_fd).norm(), 2e-2 * dtau_fd.norm()) << "axis " << axis;
+  }
+}
+
+// The solution is a function of the current state only: a solve at another state before it changes nothing. (D-058: the
+// momentum map's time variation used the previous solve's CoM velocity, which Pinocchio reads but does not compute.)
+TEST(Wbc, TheSolutionDoesNotDependOnThePreviousSolve) {
+  const VectorXd q1 = standingQ(), v1 = smallVelocity(), v2 = -2.0 * v1;
+  const VectorXd q2 = otherBasePose(q1, Eigen::Vector3d(0.03, -0.02, 0.05), q1.head<3>(), Eigen::Vector3d(0.01, -0.02, 0.003));
+  auto fresh = makeSingleSupport(q1), used = makeSingleSupport(q1);
+  used->solve(q2, v2, 0.0);
+  const VectorXd a = fresh->solve(q1, v1, 0.0).tau, b = used->solve(q1, v1, 0.0).tau;
+  EXPECT_EQ((a - b).lpNorm<Eigen::Infinity>(), 0.0);
+  // dAg v is the drift of the centroidal momentum: h(q + dt v, v) - h(q - dt v, v) over 2 dt at zero acceleration.
+  const auto& m = robot().model();
+  const VectorXd drift = used->state().data->dAg * v1;
+  pinocchio::Data d(m);
+  const double dt = 1e-5;
+  auto h = [&](double s) { return Eigen::VectorXd(pinocchio::computeCentroidalMomentum(m, d, pinocchio::integrate(m, q1, VectorXd(s * dt * v1)), v1).toVector()); };
+  EXPECT_LT((drift - (h(1.0) - h(-1.0)) / (2 * dt)).norm(), 1e-5 * std::max(1.0, drift.norm()));
 }
