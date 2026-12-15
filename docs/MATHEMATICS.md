@@ -566,6 +566,30 @@ Write y = (u, w) with w = Zᵀy; f depends on u only. With the value function φ
 - **Hypothesis, not established.** The internal force distribution is decided by the lowest level; its choice changes the motion, and on the next ticks a hard row (a cone row of that foot, presumably) makes the top level infeasible, a cycle across ticks. Not excluded: a numerical non-optimum of the level QPs (ε = 1e-5 instead of 1e-7 lowered P99 by about 20 %), and the identity of the limiting hard row was not logged. A cross-check with ProxQP level QPs was not possible: in this configuration they fail (337 failures, 4053 degraded ticks in 30 s).
 - Continuity at the lowest level did not reduce the rates, and adding it made stepping fall (wrench continuity at every weight tried; torque continuity at 1e-3). If the hypothesis holds, a remedy is a design change of the hierarchy (a load-distribution objective above posture), which changes the priorities and is left to the owner (D-054).
 
+### Orientation sensitivity: where a base-pose error enters (D-058)
+**Coordinates.** a = v̇ with the base part LOCAL (body axes). Let the base pose be X = (R, p) and let the estimate be X̂ = (E R, c + E (p − c)): a world rotation E = exp(θ) about a pivot c. A foot-anchored estimator keeps the estimated stance sole on its anchor, so c is the stance sole (measured for the EKF: base-position error / tilt error = 0.65–0.85 m/rad). Joint measurements and the LOCAL velocity do not change (leg odometry is a body-frame measurement).
+
+**Proposition (equivariance).** M(q_j), the Coriolis forces C(q_j, v)v and every Jacobian in body or contact axes are functions of the joints and the LOCAL velocity alone. Writing the wrenches in contact axes, the cones, the dynamics rows' coefficients, torque limits and viability are too. Therefore X enters the WBC problem only through
+1. the gravity force, M-row right-hand side g(q) = −[m Rᵀg_W; …];
+2. the anchor feedback of the (hard) contact rows, k_p (X_anchor ⊖ X_foot);
+3. the references and feedback of tasks stated in world axes: CoM, pelvis orientation, angular momentum, swing foot;
+4. the world-axes wrench references.
+
+All of these are in the right-hand side (e, r): after a rotation of rows the QP matrices (H, E, C) do not depend on X. Test `WbcOrientation.TheBasePoseEntersOnlyThroughGravityReferencesAndAnchors` takes exactly these eight terms from another pose and recovers that pose's solution; each term alone changes the torque.
+
+**Parametric QP.** With only (g = Bᵀr, e) varying, the solution is continuous and piecewise affine in θ: while the active set 𝒜 stays the same,
+
+  [H Eᵀ C_𝒜ᵀ; E 0 0; C_𝒜 0 0] [dz; dν; dμ] = [dg; de; 0]   (`fixedActiveSetSensitivity`),
+
+and the slope changes where 𝒜 changes. Test `WbcOrientation.FixedActiveSetSensitivityMatchesFiniteDifferences`.
+
+**Leading term.** A tilt error about the stance sole displaces the estimated CoM by θ × (c_com − c), horizontally h θ for a CoM at height h above the sole. The CoM task turns it into an acceleration error k_p h θ (k_p = 100 s⁻², h ≈ 0.6 m: ≈ 60 θ m/s² per rad when it is not compromised by other tasks). A LOCAL velocity error δv gives k_d δv (k_d = 20 s⁻¹). With the LIP relation between horizontal CoM acceleration and centre of pressure, the requested shift of the centre of pressure is
+
+  Δp_cop = −(h/g) Δc̈ = (h/g) (k_p h θ + k_d δv).
+
+Constant errors are cancelled by a reference c_ref taken from the same estimate; what remains is the change of the error between the state a plan was computed from and the state the WBC uses.
+
+
 ## 12. State estimation: contact-aided linear Kalman filter (`humanoid_estimation`, M5)
 **Sensors** (G1: no foot force sensors, D-030):
 - joint encoders q_j, q̇_j;
