@@ -19,6 +19,8 @@ Sensor noise: the robustness 'sensor' axis (twice the nominal noise, biases draw
 """
 import argparse, concurrent.futures as cf, csv, os, re, shlex, subprocess
 
+import sweep_jobs
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GAITS = {0.1: {}, 0.2: dict(max_step=0.20, t_swing=0.5, t_double=0.5), 0.3: dict(max_step=0.20, t_swing=0.4, t_double=0.25),
          0.4: dict(max_step=0.25, t_swing=0.4, t_double=0.2)}  # D-056
@@ -166,6 +168,8 @@ def main():
     p.add_argument('--channels', default='none;tilt;vel;tilt,vel;yaw;omega;joints', help='substitute: semicolon-separated channel lists')
     p.add_argument('--variant', action='append', default=[], help='seeds: NAME=ARGS (repeatable)')
     a = p.parse_args()
+    sweep_jobs.yield_to_desktop()
+    a.jobs = sweep_jobs.limit(a.jobs)
     a.speeds = [float(x) for x in a.speeds.split(',')]
     a.seeds = seeds_of(a.seeds)
     getattr(Study(a), a.subcommand)()

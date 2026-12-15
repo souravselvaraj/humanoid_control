@@ -9,6 +9,8 @@ Usage: scripts/wbc_hierarchy_matrix.py [--bin PATH] [--demos step,single_leg,shi
 """
 import argparse, concurrent.futures as cf, os, re, subprocess
 
+import sweep_jobs
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG = f'{ROOT}/humanoid_examples/humanoid_g1/config'
 DURATION = dict(stand=5, squat=10, shift_x=10, shift_y=10, arms=10, single_leg=14, step=30)
@@ -50,6 +52,8 @@ def main():
     p.add_argument('--bin', default=f'{ROOT}/build/release/apps/g1_sim'); p.add_argument('--demos', default='step,single_leg,shift_y,squat')
     p.add_argument('--only', default=''); p.add_argument('--shadow', action='store_true'); p.add_argument('--jobs', type=int, default=6)
     a = p.parse_args()
+    sweep_jobs.yield_to_desktop()
+    a.jobs = sweep_jobs.limit(a.jobs)
     v = {k: x for k, x in variants().items() if not a.only or k in a.only.split(',')}
     if a.shadow:
         specs = sum((['--shadow', f'{n}={CFG}/{c}' + ''.join(f',{s}' for s in sets)] for n, (c, sets) in v.items()), [])

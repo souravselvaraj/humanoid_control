@@ -9,6 +9,8 @@ Usage: scripts/wbc_continuity_matrix.py OUT [--jobs 6] [--demos single_leg,step,
 """
 import argparse, concurrent.futures as cf, os, re, subprocess
 
+import sweep_jobs
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, 'build/release/apps/g1_sim')
 CFG = os.path.join(ROOT, 'humanoid_examples/humanoid_g1/config')
@@ -58,6 +60,8 @@ def main():
     ap.add_argument('--bin', default=BIN)
     ap.add_argument('--only', default='', help='comma-separated variant names to run (default: all)')
     a = ap.parse_args()
+    sweep_jobs.yield_to_desktop()
+    a.jobs = sweep_jobs.limit(a.jobs)
     os.makedirs(a.out, exist_ok=True)
     only = set(a.only.split(',')) if a.only else None
     jobs = [(v, d) for d in a.demos.split(',') for v in variants(a.rate_weight, a.rate_weight_weighted) if only is None or v[0] in only]

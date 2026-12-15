@@ -9,6 +9,8 @@ Usage: scripts/foot_lift_sweep.py OUT_DIR [--bin PATH] [--prev-bin PATH] [--forc
 """
 import argparse, concurrent.futures as cf, csv, os, re, subprocess
 
+import sweep_jobs
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CFGS = {  # configuration -> extra arguments (the WBC recovery task is off by default)
@@ -45,6 +47,8 @@ def main():
     ap.add_argument('--prev-bin', default=''); ap.add_argument('--forces', default='150,180,220,250'); ap.add_argument('--jobs', type=int, default=12)
     ap.add_argument('--cfgs', default='recovery,recovery_task,recovery_task50,previous,none,recovery_nolimits,none_nolimits')
     a = ap.parse_args()
+    sweep_jobs.yield_to_desktop()
+    a.jobs = sweep_jobs.limit(a.jobs)
     os.makedirs(a.out, exist_ok=True)
     forces = [int(f) for f in a.forces.split(',')]
     onsets = [('stand', t) for t in (2.0, 2.5, 3.0)] + [('walk', 4.0 + 0.2 * k) for k in range(12)]

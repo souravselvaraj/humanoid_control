@@ -7,6 +7,8 @@ Usage: scripts/packet_fault_sweep.py OUT_DIR [--bin PATH] [--jobs 12]
 """
 import argparse, concurrent.futures as cf, csv, os, re, subprocess
 
+import sweep_jobs
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VARIANTS = [  # name, kind, duration [s], extra args, expectation
     ('corrupt_1', 'corrupt', 0.002, [], 'bridge'),
@@ -43,6 +45,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out'); ap.add_argument('--bin', default=os.path.join(ROOT, 'build/release/apps/g1_mpc_sim')); ap.add_argument('--jobs', type=int, default=12)
     a = ap.parse_args()
+    sweep_jobs.yield_to_desktop()
+    a.jobs = sweep_jobs.limit(a.jobs)
     os.makedirs(a.out, exist_ok=True)
     jobs = [(g, o, v) for v in VARIANTS for (g, o) in [('walk', 4.2 + 0.1 * k) for k in range(22)] + [('stand', 2.0 + 0.25 * k) for k in range(5)]]
     with cf.ThreadPoolExecutor(a.jobs) as ex:

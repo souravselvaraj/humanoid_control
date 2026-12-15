@@ -15,6 +15,8 @@ offset+1 .. offset+N (held-out seeds; the per-seed draws depend on the seed only
 """
 import argparse, concurrent.futures as cf, csv, math, os, random, re, subprocess, sys, zlib
 
+import sweep_jobs
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, 'build/release/apps/g1_mpc_sim')
 NOISE1 = dict(noise_q=0.001, noise_dq=0.02, noise_gyro=0.005, noise_accel=0.05, noise_orientation=0.002)
@@ -120,6 +122,8 @@ def main():
     ap.add_argument('--pin-cpus', default='', help='CPUs for the concurrent jobs, one job per CPU at a time (e.g. 0,1,2,3,4,5)')
     ap.add_argument('--vx', default='0.1', help='walking speed command [m/s] (the nominal run uses the same command and --extra)')
     a = ap.parse_args()
+    sweep_jobs.yield_to_desktop()
+    a.jobs = sweep_jobs.limit(a.jobs)
     global VX
     VX = a.vx
     global CPU_POOL
