@@ -1870,7 +1870,19 @@ Owner item 3 of 2026-12-15. Same task definitions, gains, references and demonst
 Under the MPC even the weighted WBC has a torque-rate P99 of 8 kN·m/s (204 N·m/s standalone). At policy activations the median rate is 1 347 N·m/s against 60 elsewhere: wrenches, CoM acceleration, momentum rate and reference velocities were held over each 20 ms stage. `mpc.interpolate_inputs` reads them as stage-midpoint values and interpolates linearly between stages of the same contact mode. Away from activations and contact changes the P99 falls from 4 934 to 1 744 (0.1 m/s) and from 10 898 to 3 794 N·m/s (0.4 m/s). The steps at activations (replanning) and at contact changes remain. No filter is applied.
 
 ## D-063 Responsive footholds (2026-12-15; off by default, validation pending)
-`gait.responsive_footholds`: during a swing the foothold moves by the part of the measured DCM error that the stance ankle cannot remove before touchdown (LIP capturability with the sole's CoP range, per heading axis). Limits: total shift, lateral distance to the stance foot (no crossing), rate, frozen after 80 % of the swing. Motivation: D-058/D-060, the ankle absorbs about 20 mm of lateral DCM error and nothing more. Unit test: with LIP-consistent errors the new plan's DCM matches the measured one to 0–3 mm at touchdown. The push experiment was interrupted and has to be repeated.
+`gait.responsive_footholds`: during a swing the foothold moves by the part of the measured DCM error that the stance ankle cannot remove before touchdown (LIP capturability with the sole's CoP range, per heading axis). Limits: total shift, lateral distance to the stance foot (no crossing), rate, frozen after 80 % of the swing. Motivation: D-058/D-060, the ankle absorbs about 20 mm of lateral DCM error and nothing more. Unit test: with LIP-consistent errors the new plan's DCM matches the measured one to 0–3 mm at touchdown. 
+
+**Pushes while walking** (0.1 s at the pelvis, 12 s runs, candidate C references, RTI-2, ground truth, four onsets over the gait cycle in each of four directions, binary `a15c91f`; runs without a fall or an escalation):
+| speed | impulse | fixed footholds | responsive footholds |
+|---|---|---|---|
+| 0.3 m/s | 10 N s | 4 / 16 (forward only) | **14 / 16** |
+| 0.3 m/s | 18 N s | 0 / 16 | 1 / 16 |
+| 0.1 m/s | 10 N s | 12 / 16 | 10 / 16 |
+| 0.1 m/s | 18 N s | 2 / 16 | 2 / 16 |
+| both | 26 and 34 N s | 0 / 32 | 0 / 32 |
+- A clear gain at 0.3 m/s; none at 0.1 m/s, where it lost forward (4 to 2) and lateral cases (6 to 4) and gained backward ones (2 to 4). Sixteen runs per cell: the 0.1 m/s difference is within chance, the 0.3 m/s one is not.
+- Possible reason at 0.1 m/s, not tested: with 0.6 s of double support the plan's ZMP reaches the new foot late, so the same error needs a shift 2.6 times as large (1.4 times with 0.2 s), and most pushes there fall into the double support, when no foot can move. That points to contact timing rather than to a larger shift.
+- **Off by default.** Not a recovery strategy for pushes of 18 N s and more.
 
 ## D-064 Joint torques implied by a plan (2026-12-15; diagnostics)
 `PlanDynamics` evaluates the rigid-body inverse dynamics along a plan (about 200 µs per plan). At 0.1 m/s the predicted peak torque ratio correlates 0.87–0.89 with the WBC's 20–200 ms later (rms error 4 % of the limit); at 0.4 m/s 0.1–0.2. Not used for any decision.
