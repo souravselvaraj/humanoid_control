@@ -1,6 +1,7 @@
 #include "humanoid_mpc/plan_dynamics.hpp"
 
 #include <pinocchio/algorithm/centroidal.hpp>
+#include <pinocchio/algorithm/crba.hpp>
 #include <pinocchio/algorithm/frames.hpp>
 #include <pinocchio/algorithm/jacobian.hpp>
 #include <pinocchio/algorithm/joint-configuration.hpp>
@@ -17,6 +18,7 @@ PlanDynamics::PlanDynamics(const model::RobotModel& robot, int horizon) : robot_
   const auto n = static_cast<std::size_t>(horizon);
   v_.assign(n, Eigen::VectorXd::Zero(m.nv));
   tau_.assign(n, Eigen::VectorXd::Zero(model::RobotModel::kNj));
+  acc_.assign(n, Eigen::VectorXd::Zero(m.nv));
   q_ = qk_ = Eigen::VectorXd::Zero(m.nq);
   a_ = dv_ = f_ = Eigen::VectorXd::Zero(m.nv);
   J_ = Eigen::MatrixXd::Zero(6, m.nv);
@@ -60,6 +62,9 @@ const PlanTorques& PlanDynamics::evaluate(const std::vector<Eigen::VectorXd>& xs
       a_ -= v_[ks];
       a_ /= dt;
     }
+    if (!joint_acceleration) a_.tail(nj).setZero();
+    const bool balanced = base_acceleration == BaseAcceleration::Balanced;
+    if (balanced) a_.head<6>().setZero();
     f_ = pinocchio::rnea(m, data_, q_, v_[ks], a_);  // includes model.armature
     pinocchio::computeJointJacobians(m, data_, q_);
     pinocchio::updateFramePlacements(m, data_);
@@ -68,6 +73,15 @@ const PlanTorques& PlanDynamics::evaluate(const std::vector<Eigen::VectorXd>& xs
       pinocchio::getFrameJacobian(m, data_, robot_.soleFrame(static_cast<model::Side>(i)), pinocchio::LOCAL_WORLD_ALIGNED, J_);
       f_.noalias() -= J_.transpose() * us[ks].segment<6>(6 * i);
     }
+    if (balanced) {  // f is affine in a: choose a_b so that its unactuated rows vanish
+      pinocchio::crba(m, data_, q_);  // upper triangle: rows 0..5 hold M_bb and M_bj
+      const Eigen::Matrix<double, 6, 6> Mbb = data_.M.topLeftCorner<6, 6>().selfadjointView<Eigen::Upper>();
+      const Eigen::Matrix<double, 6, 1> ab = Mbb.llt().solve(-f_.head<6>());
+      f_.head<6>().noalias() += Mbb * ab;
+      f_.tail(nj).noalias() += data_.M.topRightCorner(6, nj).transpose() * ab;
+      a_.head<6>() = ab;
+    }
+    acc_[ks] = a_;
     tau_[ks] = f_.tail(nj);
     out_.base_residual[ks] = f_.head<3>().norm() / (mass * 9.81);
     int jm = 0;

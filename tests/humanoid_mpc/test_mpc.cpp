@@ -1,7 +1,6 @@
 // humanoid_mpc: the MPC <-> WBC wrench and momentum conventions against Pinocchio's dynamics, policy
 // sampling and validity, and the runner on the standing problem.
 #include "humanoid_mpc/centroidal_mpc.hpp"
-#include "humanoid_mpc/plan_dynamics.hpp"
 #include "humanoid_mpc/policy.hpp"
 #include "humanoid_planning/gait_planner.hpp"
 
@@ -637,39 +636,4 @@ TEST(CentroidalMpc, AdaptiveKeepsTheCertifiedCandidateWhenAnExtraIterationFails)
   }
   std::printf("  [adaptive candidate] restored %d\n", restored);
   EXPECT_GE(restored, 1);
-}
-
-// D-064: joint torques implied by a plan. Standing at rest with the gravity-compensating wrenches they are the static torques
-// g(q) - J^T w, and the unactuated rows balance. A plan that asks a knee for more than its limit is seen, at its stage.
-TEST(PlanDynamics, StaticTorquesAndADemandBeyondTheLimit) {
-  const auto& m = robot().model();
-  const int N = 10, nj = model::RobotModel::kNj;
-  const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
-  mpc::CentroidalOcp ocp(robot(), mpc::CentroidalSettings{});
-  const VectorXd x = mpc::CentroidalOcp::stateFromConfiguration(q);
-  const VectorXd u = ocp.gravityCompensation(x);
-  std::vector<VectorXd> xs(static_cast<std::size_t>(N + 1), x), us(static_cast<std::size_t>(N), u);
-  mpc::PlanDynamics pd(robot(), N);
-  const mpc::PlanTorques& t = pd.evaluate(xs, us, 0.02);
-  pinocchio::Data d(m);
-  VectorXd g = pinocchio::computeGeneralizedGravity(m, d, q);
-  pinocchio::computeJointJacobians(m, d, q);
-  pinocchio::updateFramePlacements(m, d);
-  for (int i = 0; i < 2; ++i) {
-    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(6, m.nv);
-    pinocchio::getFrameJacobian(m, d, robot().soleFrame(static_cast<model::Side>(i)), pinocchio::LOCAL_WORLD_ALIGNED, J);
-    g -= J.transpose() * u.segment<6>(6 * i);
-  }
-  ASSERT_EQ(t.stages, N - 1);
-  for (int k = 0; k < N - 1; ++k) {
-    EXPECT_LT((pd.torque(k) - g.tail(nj)).lpNorm<Eigen::Infinity>(), 1e-9);
-    EXPECT_LT(t.base_residual[static_cast<std::size_t>(k)], 1e-9);
-  }
-  EXPECT_LT(t.max_ratio, 0.5);
-  // Stage 6 loads the left foot with six times the weight: beyond some joint's limit, and no longer in balance.
-  us[6](2) = 6.0 * robot().mass() * 9.81;
-  const mpc::PlanTorques& t2 = pd.evaluate(xs, us, 0.02);
-  EXPECT_GT(t2.max_ratio, 1.0);
-  EXPECT_EQ(t2.max_stage, 6);
-  EXPECT_GT(t2.max_base_residual, 1.0);
 }

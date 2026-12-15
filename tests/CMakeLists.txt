@@ -110,6 +110,8 @@ target_link_libraries(test_gait_planner PRIVATE humanoid_planning)
 # humanoid_mpc: conventions against Pinocchio's dynamics, policy sampling, the runner.
 humanoid_add_test(test_mpc humanoid_mpc/test_mpc.cpp)
 target_link_libraries(test_mpc PRIVATE humanoid_mpc)
+humanoid_add_test(test_plan_dynamics humanoid_mpc/test_plan_dynamics.cpp)
+target_link_libraries(test_plan_dynamics PRIVATE humanoid_mpc)
 # D-053: heap allocations of warm MPC requests (MPC thread; measured, not asserted zero). Interposes malloc (no sanitizers).
 humanoid_add_test(test_mpc_allocation humanoid_mpc/test_mpc_allocation.cpp support/malloc_counter.cpp)
 target_link_libraries(test_mpc_allocation PRIVATE humanoid_mpc humanoid_test_support)

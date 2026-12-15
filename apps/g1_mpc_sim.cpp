@@ -20,6 +20,7 @@
 #include "sim_config.hpp"
 #include "state_error.hpp"
 #include "tilt_sensitivity.hpp"
+#include "torque_attribution.hpp"
 
 #include <pinocchio/algorithm/center-of-mass.hpp>
 #include <pinocchio/algorithm/centroidal.hpp>
@@ -147,7 +148,7 @@ int main(int argc, char** argv) {
   double drift_pos[2] = {0.0, 0.0};  // synthetic horizontal base-position ramp [m/s] on the ground-truth state (diagnostics)  // kf | ctl | both: the true bias removed for that consumer
   // D-058: controlled state errors (apps/state_error.hpp) and per-term base-pose substitution inside the WBC.
   apps::StateErrorInjector err;
-  std::string err_into = "all", err_replay, err_replay_axes, est_error_csv, wbc_terms, wbc_term_source = "truth", sens_csv, qp_shadow_csv, plan_tau_csv, integration_csv;
+  std::string err_into = "all", err_replay, err_replay_axes, est_error_csv, wbc_terms, wbc_term_source = "truth", sens_csv, qp_shadow_csv, plan_tau_csv, integration_csv, torque_attr;
   bool mix_tilt_stance = false, err_joints = false;
   int sens_every = 5;
   std::vector<std::string> overrides;
@@ -244,6 +245,7 @@ int main(int argc, char** argv) {
       if (wbc_term_source != "truth" && wbc_term_source != "error") throw std::runtime_error("--wbc-terms expects truth or error, then the terms");
     } else if (a == "--sens-csv") sens_csv = next();          // shadow WBC solves at perturbed tilt (D-058)
     else if (a == "--plan-torques") plan_tau_csv = next();    // D-064: joint torques implied by every plan, per stage
+    else if (a == "--torque-attribution") torque_attr = next();  // D-064: PREFIX of the logs for scripts/torque_attribution.py
     else if (a == "--integration-study") integration_csv = next();  // D-065: every plan integrated with other one-step methods
     else if (a == "--qp-shadow") qp_shadow_csv = next();      // D-059: every MPC QP solved again with other initialisations
     else if (a == "--sens-every") sens_every = std::stoi(next());
@@ -390,6 +392,9 @@ int main(int argc, char** argv) {
     plan_dyn = std::make_unique<mpc::PlanDynamics>(robot, ccfg.getInt("mpc.horizon"));
     std::fprintf(ptcsv, "t,published,eval_us,max_ratio,max_stage,max_joint,max_base_residual,wbc_ratio,ratios\n");
   }
+  if (!torque_attr.empty() && realtime) throw std::runtime_error("--torque-attribution is a lockstep diagnostic");
+  std::unique_ptr<apps::TorqueAttribution> attribution =
+      torque_attr.empty() ? nullptr : std::make_unique<apps::TorqueAttribution>(robot, ccfg.getInt("mpc.horizon"), ccfg.getDouble("mpc.dt"), torque_attr);
   std::FILE* icsv = integration_csv.empty() ? nullptr : std::fopen(integration_csv.c_str(), "w");
   if (icsv && realtime) throw std::runtime_error("--integration-study is a lockstep diagnostic");
   std::unique_ptr<apps::IntegrationStudy> integ = icsv ? std::make_unique<apps::IntegrationStudy>(ctl.mpc().ocp(), ccfg.getDouble("mpc.dt"), icsv) : nullptr;
@@ -820,6 +825,10 @@ int main(int argc, char** argv) {
       std::fprintf(hcsv, ",%d,%d,%d,%d,%d\n", act[0], act[1], act[2], act[3], cone0);
     }
     wbc_us.add(out.total_us);
+    if (attribution && t >= 2.0) {
+      if (s.mpc_ticked && s.mpc_info.published) attribution->plan(t, ctl.mpc());
+      attribution->tick(t, ctl, st.q, st.v, out);
+    }
     if (integ && s.mpc_ticked && s.mpc_info.published && s.mpc_ticks % 5 == 0) integ->plan(t, ctl.mpc().plannedStates(), ctl.mpc().plannedInputs());
     if (ptcsv && s.mpc_ticked) {
       const auto tp0 = std::chrono::steady_clock::now();
