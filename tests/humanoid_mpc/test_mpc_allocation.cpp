@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -31,9 +32,11 @@ TEST(MpcAllocation, WarmRequestsAfterWarmUp) {
   const std::array<pinocchio::SE3, 2> soles{{d.oMf[robot.soleFrame(model::Side::Left)], d.oMf[robot.soleFrame(model::Side::Right)]}};
   plan.reset(0.0, soles[0], soles[1], c);
   plan.setMode(planning::GaitMode::StepInPlace);
-  for (int iterations : {1, 2}) {
+  for (int config : {1, 2, 3}) {  // RTI-1, RTI-2, RTI-2 with the QP warm start (D-059)
+    const int iterations = std::min(config, 2);
     mpc::MpcSettings s;
     s.iterations = iterations;
+    s.qp_warm_start = config == 3;
     mpc::CentroidalMpc mp(robot, q, s);
     mpc::MpcPolicy pol = mp.makePolicy();
     mpc::PolicySampler sampler(robot);
@@ -65,8 +68,8 @@ TEST(MpcAllocation, WarmRequestsAfterWarmUp) {
         ++measured;
       }
     }
-    std::printf("  [MPC thread, RTI-%d, serial] %d warm requests: %ld allocations in total, at most %ld in one request", iterations, measured,
-                total, worst);
+    std::printf("  [MPC thread, RTI-%d%s, serial] %d warm requests: %ld allocations in total, at most %ld in one request", iterations,
+                config == 3 ? " QP warm start" : "", measured, total, worst);
     if (nsizes > 0) {
       std::printf(" (sizes:");
       for (int i = 0; i < nsizes; ++i) std::printf(" %lu", sizes[i]);

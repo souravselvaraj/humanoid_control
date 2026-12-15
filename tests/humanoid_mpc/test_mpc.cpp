@@ -368,7 +368,7 @@ struct TickRecord {
 };
 // Step in place through a lift-off and an EARLY touchdown (planner clock jump: contact modes of the first stages change),
 // with RTI `iterations` per tick and a pool of `threads`.
-std::vector<TickRecord> stepInPlaceRun(int threads, int iterations) {
+std::vector<TickRecord> stepInPlaceRun(int threads, int iterations, bool warm = false, int* qp_iterations = nullptr, int* cold_retries = nullptr) {
   const auto& m = robot().model();
   const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);
   pinocchio::Data d(m);
@@ -383,6 +383,7 @@ std::vector<TickRecord> stepInPlaceRun(int threads, int iterations) {
   mpc::MpcSettings s;
   s.iterations = iterations;
   s.threads = threads;
+  s.qp_warm_start = warm;
   mpc::CentroidalMpc mp(robot(), q, s);
   mpc::MpcPolicy pol = mp.makePolicy();
   mpc::PolicySampler sampler(robot());
@@ -405,6 +406,8 @@ std::vector<TickRecord> stepInPlaceRun(int threads, int iterations) {
     r.us = mp.plannedInputs();
     r.defect_pos = info.gate.defect_pos;
     r.stance_res = info.gate.stance_res_lin;
+    if (qp_iterations != nullptr) *qp_iterations += info.phases.qp_iterations;
+    if (cold_retries != nullptr) *cold_retries += info.phases.qp_cold_retries;
     out.push_back(std::move(r));
   }
   return out;
@@ -430,6 +433,33 @@ TEST(ParallelMpc, StageParallelPlansAreBitwiseEqualToSerial) {
         for (std::size_t k = 0; k < serial[i].us.size(); ++k) ASSERT_TRUE(par[i].us[k] == serial[i].us[k]) << "tick " << i << " stage " << k;
       }
     }
+  }
+}
+
+// D-059: with the central-path QP warm start the plans are the cold start's to the QP tolerance (same gate verdicts),
+// through a lift-off and an early touchdown, with fewer interior-point iterations and no cold re-solve; serial and pooled
+// runs stay bitwise equal.
+TEST(ParallelMpc, WarmStartedQpsGiveTheSamePlansWithFewerIterations) {
+  for (int iterations : {1, 2}) {
+    int it_cold = 0, it_warm = 0, retries = 0;
+    const auto cold = stepInPlaceRun(1, iterations, false, &it_cold);
+    const auto warm = stepInPlaceRun(1, iterations, true, &it_warm, &retries);
+    const auto pooled = stepInPlaceRun(3, iterations, true);
+    ASSERT_EQ(cold.size(), warm.size());
+    ASSERT_EQ(pooled.size(), warm.size());
+    double dx = 0.0;
+    for (std::size_t i = 0; i < cold.size(); ++i) {
+      EXPECT_EQ(warm[i].published, cold[i].published) << "tick " << i;
+      for (std::size_t k = 0; k < cold[i].xs.size(); ++k) {
+        dx = std::max(dx, (warm[i].xs[k] - cold[i].xs[k]).lpNorm<Eigen::Infinity>());
+        ASSERT_TRUE(pooled[i].xs[k] == warm[i].xs[k]) << "tick " << i << " stage " << k;
+      }
+    }
+    std::printf("  [warm QP] RTI-%d: %zu ticks, interior-point iterations %d cold, %d warm, %d cold re-solves; max |dx| %.1e\n", iterations, cold.size(),
+                it_cold, it_warm, retries, dx);
+    EXPECT_LT(it_warm, 0.9 * it_cold);
+    EXPECT_EQ(retries, 0);
+    EXPECT_LT(dx, 1e-4);
   }
 }
 

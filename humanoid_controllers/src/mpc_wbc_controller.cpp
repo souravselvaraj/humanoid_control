@@ -32,6 +32,8 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.ocp.sigma_hlin = c.getDouble("mpc.sigma_hlin", s.ocp.sigma_hlin);
   s.ocp.sigma_hang = c.getDouble("mpc.sigma_hang", s.ocp.sigma_hang);
   s.ocp.sigma_pos = c.getDouble("mpc.sigma_pos", s.ocp.sigma_pos);
+  s.ocp.track_com = c.getBool("mpc.track_com", s.ocp.track_com);  // D-060
+  s.foothold_input_reference = c.getBool("mpc.foothold_input_reference", s.foothold_input_reference);  // D-060
   s.ocp.sigma_ori = c.getDouble("mpc.sigma_ori", s.ocp.sigma_ori);
   s.ocp.sigma_joint = c.getDouble("mpc.sigma_joint", s.ocp.sigma_joint);
   s.ocp.sigma_force = c.getDouble("mpc.sigma_force", s.ocp.sigma_force);
@@ -39,6 +41,10 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.ocp.sigma_jvel = c.getDouble("mpc.sigma_jvel", s.ocp.sigma_jvel);
   s.ocp.terminal_factor = c.getDouble("mpc.terminal_factor", s.ocp.terminal_factor);
   s.iterations_after_reject = c.getInt("mpc.iterations_after_reject", s.iterations);
+  s.qp_warm_start = c.getBool("mpc.qp_warm_start", s.qp_warm_start);  // D-059
+  s.qp_warm_mu_shifted = c.getDouble("mpc.qp_warm_mu_shifted", s.qp_warm_mu_shifted);
+  s.qp_warm_mu_next = c.getDouble("mpc.qp_warm_mu_next", s.qp_warm_mu_next);
+  if (!(s.qp_warm_mu_shifted > 0.0) || !(s.qp_warm_mu_next > 0.0)) throw std::invalid_argument("mpc.qp_warm_mu_* must be > 0");
   s.adaptive_iterations = c.getInt("mpc.adaptive_iterations", s.adaptive_iterations);  // D-052 (0: RTI baseline)
   if (c.has("mpc.adaptive_budget_us"))  // D-053: the budget counted from inside the solve is replaced by an end-to-end deadline
     throw std::invalid_argument("mpc.adaptive_budget_us was replaced by mpc.adaptive_deadline_us (from the request) and mpc.adaptive_margin_us");

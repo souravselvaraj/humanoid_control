@@ -184,6 +184,7 @@ class MpcWbcController {
   wbc::WholeBodyController& wbc() { return *wbc_; }
   const planning::GaitPlanner& planner() const { return planner_; }
   const mpc::CentroidalMpc& mpc() const { return *mpc_; }  // lockstep only (the worker owns it in realtime)
+  mpc::CentroidalMpc& mpc() { return *mpc_; }              // diagnostics, lockstep only
   const mpc::MpcPolicy& activePolicy() const { return active_; }
   // Per-foot contact confidence for the state estimator (contact set, touchdown ramp, unload window; D-040).
   const std::array<double, 2>& contactConfidence() const { return confidence_.value; }

@@ -121,9 +121,13 @@ void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
     }
     stateReference(ps, x_ref_);
     ocp_->setStateReference(k, x_ref_);
+    ocp_->setComReference(k, ps.com);  // used with ocp.track_com (D-060)
     if (k < N) {
       const auto t_r = std::chrono::steady_clock::now();
-      if (s_.lip_input_reference) ocp_->referenceInput(data_, x_ref_, pm.foot[0].stance, pm.foot[1].stance, pm.com_acc, pm.zmp, u_ref_tmp_);
+      if (s_.lip_input_reference && s_.foothold_input_reference)
+        ocp_->referenceInputAtSoles(pm.foot[0].foothold.translation(), pm.foot[1].foothold.translation(), pm.foot[0].stance, pm.foot[1].stance,
+                                    pm.com_acc, pm.zmp, u_ref_tmp_);
+      else if (s_.lip_input_reference) ocp_->referenceInput(data_, x_ref_, pm.foot[0].stance, pm.foot[1].stance, pm.com_acc, pm.zmp, u_ref_tmp_);
       else ocp_->referenceInput(data_, x_ref_, pm.foot[0].stance, pm.foot[1].stance, u_ref_tmp_);
       ocp_->setInputReference(k, u_ref_tmp_);
       refin_us += usSince(t_r);
@@ -208,6 +212,7 @@ MpcTickInfo CentroidalMpc::update(double t, const Eigen::VectorXd& q, const Eige
     const auto t_seed = std::chrono::steady_clock::now();
     for (int k = 0; k <= s_.ocp.N; ++k) xs_[static_cast<std::size_t>(k)] = x_;
     for (int k = 0; k < s_.ocp.N; ++k) us_[static_cast<std::size_t>(k)] = ocp_->inputReference(k);
+    solver_->dropQpGuess();  // multipliers of another trajectory
     reseed_ = false;
     ph_.shift += usSince(t_seed);
   }
@@ -225,6 +230,7 @@ void CentroidalMpc::shiftGuess(int n) {
   for (int k = 0; k <= N; ++k) xs_[static_cast<std::size_t>(k)] = xs_[static_cast<std::size_t>(std::min(k + n, N))];
   for (int k = 0; k < N; ++k) us_[static_cast<std::size_t>(k)] = us_[static_cast<std::size_t>(std::min(k + n, N - 1))];
   for (int k = 0; k <= N; ++k) guess_stance_[static_cast<std::size_t>(k)] = guess_stance_[static_cast<std::size_t>(std::min(k + n, N))];
+  solver_->shiftQpGuess(n);
 }
 
 void CentroidalMpc::applyFault(ocp::SqpStatus& status) {
@@ -253,6 +259,9 @@ MpcTickInfo CentroidalMpc::solveAndPublish(double t, int iterations, bool cold, 
   ss.max_iterations = iterations;
   ss.line_search = s_.line_search;
   ss.qp.iter_max = s_.qp_iter_max;
+  ss.qp_warm_start = s_.qp_warm_start && !cold;  // D-059
+  ss.warm_mu_shifted = s_.qp_warm_mu_shifted;
+  ss.warm_mu_next = s_.qp_warm_mu_next;
   // Warm RTI ticks: no linearization at the returned iterate (D-053). The plan is certified by the gate's own nonlinear
   // evaluation; an adaptive iteration's solve() evaluates exactly that linearization, once. The cold start keeps it: its
   // convergence test needs the residuals at the last iterate.
@@ -402,6 +411,7 @@ void CentroidalMpc::addSqp(const ocp::SqpResult& r) {
   ph_.eval_derivative_passes += tm.evaluations_derivatives;
   ph_.eval_value_passes += tm.evaluations_values;
   ph_.qp_iterations += r.qp_iterations;
+  ph_.qp_cold_retries += r.cold_retries;
   ++ph_.sqp_calls;
   // Per-iteration records, appended in request order (adaptive iterations follow the base ones).
   int base = 0;

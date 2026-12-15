@@ -40,6 +40,10 @@ struct CentroidalSettings {
   // Swing-foot pose tracking (stages k < N with the foot in swing): position [m], orientation [rad].
   double sigma_swing_pos = 0.005, sigma_swing_ori = 0.02;
   double terminal_factor = 10.0;
+  // Track the centre of mass itself (D-060): the position term is |c(q) - c_ref|^2 / sigma_pos^2 (setComReference) instead
+  // of |p_base - p_ref|^2 with a base reference offset by the nominal posture's CoM. Over planted feet the CoM moves only
+  // about 0.78 times as far as the pelvis, so the base form asks for a CoM motion that is 22 % too small.
+  bool track_com = false;
 };
 
 class CentroidalOcp final : public ocp::NonlinearOcp {
@@ -81,6 +85,7 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   Eigen::Vector3d swingVelocity(int k, model::Side side) const;
   void setStateReference(const Eigen::VectorXd& x_ref);           // all stages
   void setStateReference(int k, const Eigen::VectorXd& x_ref);    // one stage
+  void setComReference(int k, const Eigen::Vector3d& c_ref);      // one stage, world [m]; used with track_com
   void setInputReference(const Eigen::VectorXd& u_ref);           // all stages
   void setInputReference(int k, const Eigen::VectorXd& u_ref);    // one stage (mode-consistent references)
   const Eigen::VectorXd& inputReference(int k) const { return u_ref_[static_cast<std::size_t>(k)]; }
@@ -101,6 +106,11 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   void referenceInput(pinocchio::Data& data, const Eigen::VectorXd& x, bool left, bool right, const Eigen::Vector3d& com_acc,
                       const Eigen::Vector3d& zmp, Eigen::VectorXd& u) const;
   void referenceInput(pinocchio::Data& data, const Eigen::VectorXd& x, bool left, bool right, Eigen::VectorXd& u) const;
+  // The LIP input reference with the wrenches stated at the given sole points (world): the planned footholds, where the
+  // feet are (D-060). The versions above take the sole points from the reference configuration x, whose feet are not at
+  // the footholds when x holds the nominal leg posture under a swaying pelvis.
+  void referenceInputAtSoles(const Eigen::Vector3d& left_sole, const Eigen::Vector3d& right_sole, bool left, bool right,
+                             const Eigen::Vector3d& com_acc, const Eigen::Vector3d& zmp, Eigen::VectorXd& u) const;
   // Upper bound on a stance foot's normal force (world z) at stage k (hard input box; +inf: none). Used to
   // ramp the load off a foot before a planned lift-off.
   void setNormalForceLimit(int k, model::Side side, double fz_max);
@@ -160,6 +170,7 @@ class CentroidalOcp final : public ocp::NonlinearOcp {
   std::vector<std::array<bool, 2>> swing_relative_;
   Eigen::VectorXd wx_, wu_;
   std::vector<Eigen::VectorXd> x_ref_, u_ref_;
+  std::vector<Eigen::Vector3d> c_ref_;  // track_com
 };
 
 }  // namespace hc::mpc

@@ -117,7 +117,8 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
   wx_ = VectorXd::Zero(kNx);
   wx_.segment<3>(0).setConstant(1.0 / s_.sigma_hlin);
   wx_.segment<3>(3).setConstant(1.0 / s_.sigma_hang);
-  wx_.segment<3>(6).setConstant(1.0 / s_.sigma_pos);
+  wx_.segment<3>(6).setConstant(s_.track_com ? 0.0 : 1.0 / s_.sigma_pos);
+  c_ref_.assign(static_cast<std::size_t>(s_.N + 1), Eigen::Vector3d::Zero());
   wx_.segment<3>(9).setConstant(1.0 / s_.sigma_ori);
   if (s_.sigma_joint_each.size() == kNj) wx_.tail(kNj) = s_.sigma_joint_each.cwiseInverse();
   else wx_.tail(kNj).setConstant(1.0 / s_.sigma_joint);
@@ -209,6 +210,8 @@ CentroidalOcp::SoleState CentroidalOcp::soleState(pinocchio::Data& d, SoleStateW
   }
   return out;
 }
+void CentroidalOcp::setComReference(int k, const Vector3d& c_ref) { c_ref_.at(static_cast<std::size_t>(k)) = c_ref; }
+
 void CentroidalOcp::setInputReference(const VectorXd& u_ref) {
   for (auto& u : u_ref_) u = u_ref;
 }
@@ -237,6 +240,11 @@ void CentroidalOcp::referenceInput(pinocchio::Data& data, const VectorXd& x, boo
   pinocchio::forwardKinematics(robot_.model(), data, x.tail(kNq));
   const Vector3d pl = pinocchio::updateFramePlacement(robot_.model(), data, robot_.soleFrame(Side::Left)).translation();
   const Vector3d pr = pinocchio::updateFramePlacement(robot_.model(), data, robot_.soleFrame(Side::Right)).translation();
+  referenceInputAtSoles(pl, pr, left, right, com_acc, zmp, u);
+}
+
+void CentroidalOcp::referenceInputAtSoles(const Vector3d& pl, const Vector3d& pr, bool left, bool right, const Vector3d& com_acc,
+                                          const Vector3d& zmp, VectorXd& u) const {
   const Vector3d F = mass_ * (com_acc + Vector3d(0.0, 0.0, 9.81));
   u.resize(kNu);
   u.setZero();
@@ -342,6 +350,9 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
   const VectorXd& u_ref = u_ref_[ks];
   if (!terminal)
     for (int i = 0; i < kNu; ++i) cost += 0.5 * std::pow(wu_(i) * (u(i) - u_ref(i)), 2);
+  const Vector3d r_com = s_.track_com ? Vector3d(c - c_ref_[ks]) : Vector3d::Zero();
+  const double wc2 = tf / (s_.sigma_pos * s_.sigma_pos);
+  if (s_.track_com) cost += 0.5 * wc2 * r_com.squaredNorm();
   e.cost = cost;
 
   // ---- state bounds (joint positions, stages >= 1) ----------------------------------------------------
@@ -538,6 +549,13 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
     e.gx.tail(kNv).noalias() = w.Jd.transpose() * w.wdq;
     w.JdW = w.Jd.transpose() * W2.asDiagonal();
     e.Hxx.bottomRightCorner(kNv, kNv).noalias() = w.JdW * w.Jd;
+    if (s_.track_com) {  // d c / d dq = J_com (world axes; LOCAL base tangent)
+      if (terminal) w.Jcom = pinocchio::jacobianCenterOfMass(model, d, q, false);
+      w.wdq.noalias() = w.Jcom.transpose() * r_com;
+      e.gx.tail(kNv) += wc2 * w.wdq;
+      w.jdiff = wc2 * w.Jcom;
+      e.Hxx.bottomRightCorner(kNv, kNv).noalias() += w.Jcom.transpose() * w.jdiff;
+    }
     if (!terminal) {
       // Swing-foot tracking: d p / d dq = J_LWA,lin; d log3(R_A^T R) / d dq = Jlog3 J_LOCAL,ang (= de_dq rows 3-5).
       const double wp = 1.0 / (s_.sigma_swing_pos * s_.sigma_swing_pos), wo = 1.0 / (s_.sigma_swing_ori * s_.sigma_swing_ori);
@@ -578,6 +596,11 @@ CentroidalOcp::StageDiagnostics CentroidalOcp::stageDiagnostics(int k, const Eig
     d.cost[3] += 0.5 * tf * sq(wx_(9 + i) * dq(3 + i));
   }
   for (int i = 6; i < kNv; ++i) d.cost[4] += 0.5 * tf * sq(wx_(6 + i) * dq(i));
+  if (s_.track_com) {  // the position group is the CoM's
+    pinocchio::Data data(robot_.model());
+    d.cost[2] = 0.5 * tf * (pinocchio::centerOfMass(robot_.model(), data, Eigen::VectorXd(x.tail(kNq))) - c_ref_[ks]).squaredNorm() /
+                (s_.sigma_pos * s_.sigma_pos);
+  }
   if (!terminal) {
     const Eigen::VectorXd& ur = u_ref_[ks];
     for (int f = 0; f < 2; ++f)

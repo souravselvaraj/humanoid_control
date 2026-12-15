@@ -12,6 +12,7 @@
 
 #include <pinocchio/algorithm/aba.hpp>
 #include <pinocchio/algorithm/centroidal.hpp>
+#include <pinocchio/algorithm/center-of-mass.hpp>
 #include <pinocchio/algorithm/frames.hpp>
 #include <pinocchio/algorithm/kinematics.hpp>
 #include <pinocchio/multibody/data.hpp>
@@ -41,23 +42,33 @@ void anchorAt(mpc::CentroidalOcp& p, const VectorXd& q) {
   p.setAnchor(Side::Right, d.oMf[robot().soleFrame(Side::Right)]);
 }
 
-std::unique_ptr<mpc::CentroidalOcp> standingProblem(int N = 5) {
+std::unique_ptr<mpc::CentroidalOcp> standingProblem(int N = 5, bool track_com = false) {
   mpc::CentroidalSettings s;
   s.N = N;
+  s.track_com = track_com;
   auto pp = std::make_unique<mpc::CentroidalOcp>(robot(), s);
   mpc::CentroidalOcp& p = *pp;
   const VectorXd q = robot().standingConfiguration();
   const VectorXd x = mpc::CentroidalOcp::stateFromConfiguration(q);
   p.setStateReference(x);
   p.setInputReference(p.gravityCompensation(x));
+  if (track_com) {  // off the nominal CoM, so that the CoM residual and its derivatives are exercised
+    pinocchio::Data d(robot().model());
+    const Eigen::Vector3d c = pinocchio::centerOfMass(robot().model(), d, q);
+    for (int k = 0; k <= N; ++k) p.setComReference(k, c + Eigen::Vector3d(0.01, -0.02, 0.005));
+  }
   anchorAt(p, q);
   return pp;
 }
 
 }  // namespace
 
-TEST(CentroidalOcp, DerivativesMatchFiniteDifferencesOnTheManifold) {
-  auto pp = standingProblem(4);
+class CentroidalOcpCost : public ::testing::TestWithParam<bool> {};  // base or CoM position tracking (D-060)
+INSTANTIATE_TEST_SUITE_P(PositionTerm, CentroidalOcpCost, ::testing::Bool(),
+                         [](const auto& i) { return std::string(i.param ? "Com" : "Base"); });
+
+TEST_P(CentroidalOcpCost, DerivativesMatchFiniteDifferencesOnTheManifold) {
+  auto pp = standingProblem(4, GetParam());
   mpc::CentroidalOcp& p = *pp;
   p.setStance(2, false, true);  // left swing at stage 2 (swing row active)
   {  // general 3D swing target (walking): translated, rotated about two axes, with a 3D velocity
@@ -210,8 +221,8 @@ TEST(CentroidalOcp, SqpConvergesAfterAPushAndIsVerified) {
 
 // Diagnostics (D-047): the cost groups of stageDiagnostics add up to the stage cost evaluate() reports, each group
 // responds to its own perturbation, and an input pushed onto a bound is counted as active.
-TEST(CentroidalOcp, StageDiagnosticsDecomposeTheStageCost) {
-  auto pp = standingProblem(3);
+TEST_P(CentroidalOcpCost, StageDiagnosticsDecomposeTheStageCost) {
+  auto pp = standingProblem(3, GetParam());
   mpc::CentroidalOcp& p = *pp;
   // A swing stage (stage 1 left foot) with a swing target, so the swing group is exercised too.
   p.setStance(1, false, true);
@@ -250,4 +261,32 @@ TEST(CentroidalOcp, StageDiagnosticsDecomposeTheStageCost) {
   ub(12) = robot().limits().v_max(0);
   EXPECT_GE(p.stageDiagnostics(2, x, ub).joint_velocity_active, 1);
   EXPECT_EQ(p.stageDiagnostics(2, x, u).joint_velocity_active, 0);
+}
+
+// D-060: the LIP input reference in single support puts the stance foot's CoP at the ZMP reference, measured at the foothold
+// where the foot stands. The version that takes the sole from the reference configuration puts it there only if the
+// configuration's sole is at the foothold: with the nominal posture under a pelvis swayed by s the CoP reference is off by s.
+TEST(CentroidalOcp, LipInputReferencePutsTheCopAtTheZmpOfTheRealFoothold) {
+  auto pp = standingProblem(2);
+  mpc::CentroidalOcp& p = *pp;
+  const Eigen::Vector3d zl = p.foothold(0, Side::Left).translation(), zr = p.foothold(0, Side::Right).translation();
+  const double sway = 0.08;
+  VectorXd x = mpc::CentroidalOcp::stateFromConfiguration(robot().standingConfiguration());
+  x(7) += sway;  // the pelvis over the left foot, nominal legs (the MPC's state reference in single support)
+  const Eigen::Vector3d acc(0.1, -0.6, 0.0);
+  VectorXd u;
+  p.referenceInputAtSoles(zl, zr, true, false, acc, zl, u);
+  auto copY = [](const VectorXd& w) { return w(3) / w(2); };  // (f, tau) at the sole point, flat sole: p_y = tau_x / f_z
+  EXPECT_NEAR(copY(u), 0.0, 1e-12);
+  EXPECT_NEAR((u.segment<3>(0) - robot().mass() * (acc + Eigen::Vector3d(0, 0, 9.81))).norm(), 0.0, 1e-9);
+  EXPECT_EQ(u.segment<6>(6).norm(), 0.0);
+  const VectorXd old = p.referenceInput(x, true, false, acc, zl);
+  EXPECT_NEAR(copY(old), -sway, 1e-9);  // asks for a CoP 80 mm inward of the sole (half-width 21 mm)
+  // Double support: the total force is F and acts through the ZMP.
+  const Eigen::Vector3d zmp = 0.3 * zl + 0.7 * zr;
+  p.referenceInputAtSoles(zl, zr, true, true, acc, zmp, u);
+  const Eigen::Vector3d F = u.segment<3>(0) + u.segment<3>(6);
+  const Eigen::Vector3d M = (zl - zmp).cross(Eigen::Vector3d(u.segment<3>(0))) + u.segment<3>(3) + (zr - zmp).cross(Eigen::Vector3d(u.segment<3>(6))) + u.segment<3>(9);
+  EXPECT_LT((F - robot().mass() * (acc + Eigen::Vector3d(0, 0, 9.81))).norm(), 1e-9);
+  EXPECT_LT(M.norm(), 1e-9);
 }

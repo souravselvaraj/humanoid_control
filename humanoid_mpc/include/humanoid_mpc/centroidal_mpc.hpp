@@ -35,9 +35,14 @@ struct MpcSettings {
   bool line_search = false;          // full step (D-021)
   int cold_start_iterations = 50;    // initialize()
   int qp_iter_max = 100;
+  bool qp_warm_start = false;        // central-path warm start of the QPs of warm requests (D-059)
+  double qp_warm_mu_shifted = 1e-1, qp_warm_mu_next = 1e-3;
   double policy_validity = 0.1;      // [s] after t0 (<= N dt)
   double unload_time = 0.0;          // [s] normal-force ramp to zero before a planned lift-off (0: off)
   bool lip_input_reference = true;   // input reference from the plan's CoM acceleration and ZMP (D-033)
+  // D-060: the LIP input reference states its wrenches at the planned footholds (false: at the soles of the reference
+  // configuration, which are up to the CoM sway away from the feet; the pre-D-060 behaviour).
+  bool foothold_input_reference = false;
   // Warm start shifted by the elapsed time between solves (D-041, review finding 5); false reproduces the
   // pre-review behaviour (one stage per published solve, whatever the elapsed time) for comparisons only.
   bool shift_by_elapsed_time = true;
@@ -85,6 +90,7 @@ struct MpcPhaseTimes {
   double policy_copy = 0.0;       // copying a published plan into the output policy
   double total = 0.0;             // entry of update()/initialize() to return
   int eval_derivative_passes = 0, eval_value_passes = 0, gate_passes = 0, sqp_calls = 0, qp_iterations = 0;
+  int qp_cold_retries = 0;        // warm-started QPs solved again cold (D-059)
   // Per SQP iteration of the request (first kMaxIter): wall time, QP interior-point iterations, HPIPM solve time.
   static constexpr int kMaxIter = 4;
   std::array<float, kMaxIter> iter_us{}, iter_qp_solve_us{};
@@ -144,6 +150,7 @@ class CentroidalMpc {
                      std::int64_t request_ns = 0);
 
   const CentroidalOcp& ocp() const { return *ocp_; }
+  ocp::SqpSolver& solver() { return *solver_; }  // diagnostics (D-059: QP observer)
   const MpcSettings& settings() const { return s_; }
   MpcPolicy makePolicy() const;      // allocated for this MPC's dimensions
   // The next `ticks` solves get this fault before the gate (fault injection; see PlanFault).
