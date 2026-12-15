@@ -14,7 +14,10 @@
 #include "estimation_eval.hpp"
 #include "wbc_diag.hpp"
 #include "safety_app.hpp"
+#include "qp_shadow.hpp"
 #include "sim_config.hpp"
+#include "state_error.hpp"
+#include "tilt_sensitivity.hpp"
 
 #include <pinocchio/algorithm/center-of-mass.hpp>
 #include <pinocchio/algorithm/centroidal.hpp>
@@ -32,7 +35,10 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <memory>
+#include <numeric>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -50,6 +56,7 @@ struct Stats {
     std::sort(v.begin(), v.end());
     return v[std::min(v.size() - 1, static_cast<std::size_t>(p * static_cast<double>(v.size())))];
   }
+  double mean() const { return v.empty() ? std::nan("") : std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(v.size()); }
   double max() { return v.empty() ? std::nan("") : *std::max_element(v.begin(), v.end()); }
 };
 
@@ -136,6 +143,11 @@ int main(int argc, char** argv) {
   double obs_window = 0.0;        // D-055: EKF local observability Gramian over windows of this length [s] (0: off)
   std::string obs_csv;            // D-055: one row per window
   double drift_pos[2] = {0.0, 0.0};  // synthetic horizontal base-position ramp [m/s] on the ground-truth state (diagnostics)  // kf | ctl | both: the true bias removed for that consumer
+  // D-058: controlled state errors (apps/state_error.hpp) and per-term base-pose substitution inside the WBC.
+  apps::StateErrorInjector err;
+  std::string err_into = "all", err_replay, err_replay_axes, est_error_csv, wbc_terms, wbc_term_source = "truth", sens_csv, qp_shadow_csv;
+  bool mix_tilt_stance = false, err_joints = false;
+  int sens_every = 5;
   std::vector<std::string> overrides;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -200,6 +212,37 @@ int main(int argc, char** argv) {
       drift_pos[0] = std::stod(next());
       drift_pos[1] = std::stod(next());
     }      // ... the true IMU orientation bias removed       // WBC pelvis orientation reference absolute (planner heading, initial tilt)
+    else if (a == "--err") {  // AXIS KIND AMP PARAM (repeatable): injected into the ground-truth state
+      apps::ErrorSpec e;
+      e.axis = apps::errAxis(next());
+      e.kind = next();
+      e.amp = std::stod(next());
+      e.param = std::stod(next());
+      err.specs.push_back(e);
+    } else if (a == "--err-into") err_into = next();          // all | comma list of wbc, mpc, contact
+    else if (a == "--err-window") {  // T_ON RAMP T_OFF
+      err.t_on = std::stod(next());
+      err.ramp = std::stod(next());
+      err.t_off = std::stod(next());
+    } else if (a == "--err-pivot") {
+      const std::string v = next();
+      if (v != "stance" && v != "base") throw std::runtime_error("--err-pivot expects stance or base");
+      err.pivot_stance = v == "stance";
+    } else if (a == "--err-replay") {  // FILE AXES GAIN SHIFT: a recorded estimation error (--est-error-csv) on the true state
+      err_replay = next();
+      err_replay_axes = next();
+      err.replay_gain = std::stod(next());
+      err.replay_shift = std::stod(next());
+    } else if (a == "--err-joints") err_joints = true;        // the erroneous state carries the encoders' noise and bias (as an estimator's)
+    else if (a == "--est-error-csv") est_error_csv = next();  // record the estimator's error per tick (also when not used: --mix all)
+    else if (a == "--mix-tilt-stance") mix_tilt_stance = true;  // the WBC's true-tilt substitution pivots about the stance soles
+    else if (a == "--wbc-terms") {  // SOURCE LIST: these WBC terms see the other base pose
+      wbc_term_source = next();     // truth: the pose without the tilt error; error: the pose with it
+      wbc_terms = next();           // comma list of gravity, cpos, cori, com, base, momentum, wrench, swing, all
+      if (wbc_term_source != "truth" && wbc_term_source != "error") throw std::runtime_error("--wbc-terms expects truth or error, then the terms");
+    } else if (a == "--sens-csv") sens_csv = next();          // shadow WBC solves at perturbed tilt (D-058)
+    else if (a == "--qp-shadow") qp_shadow_csv = next();      // D-059: every MPC QP solved again with other initialisations
+    else if (a == "--sens-every") sens_every = std::stoi(next());
     else if (a == "--print-footholds") print_footholds = true;
     else if (a == "--realtime") realtime = true;
     else if (a == "--mpc-timing-csv") mpc_timing_csv = next();
@@ -295,7 +338,8 @@ int main(int argc, char** argv) {
                  m_contact = m_all | parseChannels(mix_contact);
   for (const auto* o : {&oracle_gyro, &oracle_ori})
     if (*o != "none" && *o != "kf" && *o != "ctl" && *o != "both") throw std::runtime_error("--oracle-* expects kf, ctl, both or none");
-  const bool app_kf = estimated && ((m_mpc | m_wbc | m_contact) != 0 || oracle_gyro != "none" || oracle_ori != "none");
+  const bool app_kf = estimated && ((m_mpc | m_wbc | m_contact) != 0 || oracle_gyro != "none" || oracle_ori != "none" || mix_tilt_stance ||
+                                    !wbc_terms.empty() || !est_error_csv.empty());
   // Oracle bias handling (diagnostics, D-047): "kf" removes the true bias from the KF's input only (the controller still
   // sees it: added back to the estimate); "ctl" removes it from the controller's state only; "both" from both.
   const bool og_kf = oracle_gyro == "kf" || oracle_gyro == "both", og_ctl_add = oracle_gyro == "kf", og_ctl_sub = oracle_gyro == "ctl";
@@ -305,6 +349,49 @@ int main(int argc, char** argv) {
   if (app_kf && realtime) throw std::runtime_error("--mix* is a lockstep diagnostic");
   if (!horizon_csv_path.empty() && realtime) throw std::runtime_error("--horizon-csv is a lockstep diagnostic");
   common::RobotState st_mpc, st_contact;
+  // ---- D-058 -------------------------------------------------------------------------------------------------
+  auto inList = [](const std::string& list, const std::string& x) { return (',' + list + ',').find(',' + x + ',') != std::string::npos; };
+  const unsigned wbc_term_mask = [&] {
+    static const std::pair<const char*, unsigned> names[] = {{"gravity", wbc::kPoseGravity}, {"cpos", wbc::kPoseContactPos},
+      {"cori", wbc::kPoseContactOri}, {"com", wbc::kPoseCom}, {"base", wbc::kPoseBase}, {"momentum", wbc::kPoseMomentum},
+      {"wrench", wbc::kPoseWrench}, {"swing", wbc::kPoseSwing}, {"all", wbc::kPoseAll}};
+    unsigned mask = 0;
+    std::stringstream ss(wbc_terms);
+    std::string x;
+    while (std::getline(ss, x, ',')) {
+      bool known = false;
+      for (const auto& [n, b] : names)
+        if (x == n) {
+          mask |= b;
+          known = true;
+        }
+      if (!known) throw std::runtime_error("unknown WBC term " + x);
+    }
+    return mask;
+  }();
+  err.seed(static_cast<unsigned>(cfg.getInt("simulation.seed", 1)) + 7919u);  // its own generator: the plant's noise is unchanged
+  if (!err_replay.empty()) err.loadReplay(err_replay, err_replay_axes);
+  const bool use_err = err.any() || err_joints, d58 = use_err || wbc_term_mask != 0 || !sens_csv.empty() || mix_tilt_stance;
+  if (use_err && estimated) throw std::runtime_error("--err* act on the ground-truth state (no --estimator)");
+  if (d58 && realtime) throw std::runtime_error("the D-058 diagnostics are lockstep only");
+  common::RobotState st_err, st_alt;
+  pinocchio::Data pivot_data(robot.model());
+  std::FILE* eecsv = est_error_csv.empty() ? nullptr : std::fopen(est_error_csv.c_str(), "w");
+  if (eecsv) std::fprintf(eecsv, "t,roll,pitch,vx,vy,vz,wx,wy,wz,yaw,px,py,pz,sole_roll_l,sole_pitch_l,sole_roll_r,sole_pitch_r,conf_l,conf_r,nis_l,nis_r\n");
+  std::FILE* scsv = sens_csv.empty() ? nullptr : std::fopen(sens_csv.c_str(), "w");
+  std::FILE* qcsv = qp_shadow_csv.empty() ? nullptr : std::fopen(qp_shadow_csv.c_str(), "w");
+  std::unique_ptr<apps::QpShadow> qp_shadow;
+  double qp_shadow_t = -1.0, tick_time = 0.0;
+  if (qcsv) {
+    if (realtime) throw std::runtime_error("--qp-shadow is a lockstep diagnostic");
+    ctl.mpc().solver().on_qp = [&](const ocp::OcpQp& qp, const ocp::OcpQpSolution& sol, const qp::QpSolveInfo& i, int it) {
+      if (!qp_shadow) qp_shadow = std::make_unique<apps::QpShadow>(qp, qcsv, 100);
+      if (tick_time != qp_shadow_t) qp_shadow->beginRequest(tick_time, ccfg.getDouble("mpc.dt"));
+      qp_shadow_t = tick_time;
+      if (tick_time > 1.0 + 1e-9) qp_shadow->onQp(qp, sol, i, it);  // the cold start (50 iterations) is not a warm request
+    };
+  }
+  std::unique_ptr<apps::TiltSensitivity> sens = scsv ? std::make_unique<apps::TiltSensitivity>(robot, scsv) : nullptr;
   controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, estimated && !app_kf ? est : nullptr, use_safety ? &supervisor : nullptr,
                                                               robot.model().nq, robot.model().nv, robot.kNj);
   {
@@ -358,7 +445,11 @@ int main(int argc, char** argv) {
                        "conf_l,conf_r,contact_l,contact_r,pol_stance_l,pol_stance_r,pol_fz_l,pol_fz_r,pol_tx_l,pol_ty_l,pol_tx_r,pol_ty_r,"
                        "wbc_fz_l,wbc_fz_r,gt_fz_l,gt_fz_r,true_cx,true_cy,true_cz,est_cx,est_cy,est_cz,policy_ok,stale,recovering,"
                        "safety_mode,nis_l,nis_r,steps,sole_lx,sole_ly,sole_lz,sole_rx,sole_ry,sole_rz,anchor_lx,anchor_ly,anchor_lz,anchor_rx,anchor_ry,"
-                       "anchor_rz,foothold_lx,foothold_ly,foothold_lz,foothold_rx,foothold_ry,foothold_rz,true_sole_lx,true_sole_ly,true_sole_rx,true_sole_ry\n");
+                       "anchor_rz,foothold_lx,foothold_ly,foothold_lz,foothold_rx,foothold_ry,foothold_rz,true_sole_lx,true_sole_ly,true_sole_rx,true_sole_ry,"
+                       // D-058, per foot in sole axes [m]: centre of pressure commanded by the WBC, planned by the policy, of the plant;
+                       // DCM errors in heading axes [m]: true and estimated divergent component of motion minus the planner's.
+                       "wbc_copx_l,wbc_copy_l,wbc_copx_r,wbc_copy_r,pol_copx_l,pol_copy_l,pol_copx_r,pol_copy_r,gt_copx_l,gt_copy_l,gt_copx_r,gt_copy_r,"
+                       "true_xi_ex,true_xi_ey,est_xi_ex,est_xi_ey,cref_x,cref_y,dcref_x,dcref_y,tau_ratio,wbc_failed\n");
   if (hcsv)
     std::fprintf(hcsv, "t,published,reason,x0_pitch,x0_Ly,pitch,roll,Ly,Lx,fz_l,fz_r,ty_l,ty_r,cost_hlin,cost_hang,cost_pos,cost_ori,"
                        "cost_joint,cost_force,cost_torque,cost_jvel,cost_swing,active_cone,active_qpos,active_qvel,active_fzcap,"
@@ -369,7 +460,8 @@ int main(int argc, char** argv) {
   std::uniform_real_distribution<double> fault_u(0.0, 1.0);
   const double mg = robot.mass() * 9.81;
   bool fell = false;
-  Stats mpc_us, wbc_us, mpc_cold, gate_us;
+  Stats mpc_us, wbc_us, mpc_cold, gate_us, qp_its;
+  long qp_cold_retries = 0;
   long adaptive_gate = 0, adaptive_transition = 0, adaptive_refused = 0, adaptive_extra = 0, rej_run = 0, rej_longest = 0, rej_bursts = 0;
   long adaptive_restored = 0;
   std::array<double, 7> worst_gate{};  // initial state, defects (hlin, hang, pos, ori, joint), plan stance rows
@@ -449,6 +541,7 @@ int main(int argc, char** argv) {
   auto diffUs = [](const timespec& a, const timespec& b) { return 1e6 * static_cast<double>(a.tv_sec - b.tv_sec) + 1e-3 * static_cast<double>(a.tv_nsec - b.tv_nsec); };
   for (long tick = 0; tick < n_ticks; ++tick) {
     const double t = static_cast<double>(tick) * dt;  // integer tick time (no accumulated round-off)
+    tick_time = t;
     timespec deadline{}, woke{};
     if (realtime) {
       deadline = addNs(t_start, tick * 2000000L);
@@ -517,12 +610,61 @@ int main(int argc, char** argv) {
       mixState(kf_view, gt.q, gt.v, m_contact, st_contact);
       ctl.diag_mpc_state = &st_mpc;
       ctl.diag_contact_state = &st_contact;
+      const auto conf = ctl.contactConfidence();
+      if (mix_tilt_stance || wbc_term_mask != 0) apps::withTrueTilt(robot, pivot_data, kf_view, gt.q, conf, st_alt);
+      if (mix_tilt_stance || (wbc_term_mask != 0 && wbc_term_source == "error")) st = st_alt;  // the WBC on the true tilt ...
+      if (wbc_term_mask != 0) {  // ... and the chosen terms at the other pose
+        if (wbc_term_source == "error") st_alt = kf_view;
+        ctl.wbc().diag_q = &st_alt.q;
+        ctl.wbc().diag_terms = wbc_term_mask;
+      }
+      if (eecsv) {
+        const Eigen::Matrix3d Rt = apps::quatRot(gt.q);
+        const double yaw = std::atan2(Rt(1, 0), Rt(0, 0));
+        const Eigen::Vector3d th = Eigen::AngleAxisd(-yaw, Eigen::Vector3d::UnitZ()) *
+                                   Eigen::Vector3d(pinocchio::log3(Eigen::Matrix3d(apps::quatRot(kf_view.q) * Rt.transpose())));
+        const Eigen::VectorXd dv = kf_view.v.head<6>() - gt.v.head<6>();
+        const Eigen::Vector3d dp = kf_view.q.head<3>() - gt.q.head<3>();
+        std::fprintf(eecsv, "%.3f,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g", t, th(0), th(1), dv(0), dv(1), dv(2), dv(3), dv(4),
+                     dv(5), th(2), dp(0), dp(1), dp(2));
+        pinocchio::framesForwardKinematics(robot.model(), pivot_data, gt.q);  // true sole tilt: the world z axis seen from the sole
+        for (int i = 0; i < 2; ++i) {
+          const Eigen::Matrix3d Rs = pivot_data.oMf[robot.soleFrame(static_cast<model::Side>(i))].rotation();
+          const double ys = std::atan2(Rs(1, 0), Rs(0, 0));
+          const Eigen::Vector3d n = Eigen::AngleAxisd(-ys, Eigen::Vector3d::UnitZ()) * Eigen::Vector3d(Rs.col(2));
+          std::fprintf(eecsv, ",%.6g,%.6g", -n(1), n(0));  // small angles: n = (pitch, -roll, 1)
+        }
+        std::fprintf(eecsv, ",%.3f,%.3f,%.3g,%.3g\n", conf[0], conf[1], est->status().nis[0], est->status().nis[1]);
+      }
+    }
+    if (!estimated && (use_err || wbc_term_mask != 0)) {  // D-058: controlled errors on the true state, per consumer
+      err.tick(t, ctl.status().contact, gt.q, gt.v);
+      const auto conf = ctl.contactConfidence();
+      common::RobotState truth = st;
+      err.apply(truth, apps::stancePivot(robot, pivot_data, gt.q, conf), st_err);
+      if (err_joints) {
+        st_err.q.tail(robot.kNj) = obs.joints.q;
+        st_err.v.tail(robot.kNj) = obs.joints.dq;
+      }
+      const bool all = err_into == "all";
+      st_mpc = all || inList(err_into, "mpc") ? st_err : truth;
+      st_contact = all || inList(err_into, "contact") ? st_err : truth;
+      if (all || inList(err_into, "wbc")) st = st_err;
+      if (wbc_term_mask != 0) {
+        st_alt = wbc_term_source == "error" ? st_err : truth;
+        st = wbc_term_source == "error" ? truth : st_err;
+        ctl.wbc().diag_q = &st_alt.q;
+        ctl.wbc().diag_terms = wbc_term_mask;
+      }
+      ctl.diag_mpc_state = &st_mpc;
+      ctl.diag_contact_state = &st_contact;
     }
     // The operational tick (review finding 3): observation check -> estimator -> state check -> controller ->
     // supervisor. The estimate keeps its own time stamp (never the simulator's clock).
     const auto t_ctl = std::chrono::steady_clock::now();
     const auto& out = loop.tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
     if (realtime) ctl_us.add(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_ctl).count());
+    if (sens && out.ok && t >= 2.0 && tick % sens_every == 0) sens->sample(t, ctl.wbc(), st.q, st.v, ctl.contactConfidence(), {1e-3, 5e-3, 1.5e-2});
     if (estimated) est_err.add(app_kf ? est->state() : loop.state(), gt);
     if (obs_window > 0.0 && estimator == "ekf" && t >= 1.0) {  // D-055 (after the MPC start; diagnostics, lockstep)
       const long acc = ekf_impl.status().accepted;
@@ -583,7 +725,45 @@ int main(int argc, char** argv) {
         const Eigen::Vector3d ts = diag_data.oMf[robot.soleFrame(static_cast<model::Side>(i))].translation();
         std::fprintf(diag, ",%.6g,%.6g", ts(0), ts(1));
       }
-      std::fprintf(diag, "\n");
+      {
+        auto cop = [](const Eigen::Vector3d& f, const Eigen::Vector3d& m, const Eigen::Matrix3d& R) {  // world axes at the sole point -> sole axes
+          const Eigen::Vector3d fl = R.transpose() * f, ml = R.transpose() * m;
+          return fl(2) > 5.0 ? Eigen::Vector2d(-ml(1) / fl(2), ml(0) / fl(2)) : Eigen::Vector2d(std::nan(""), std::nan(""));
+        };
+        Eigen::Matrix3d Rsole[2];
+        for (int i = 0; i < 2; ++i) Rsole[i] = diag_data.oMf[robot.soleFrame(static_cast<model::Side>(i))].rotation();
+        pinocchio::Data& ed = pivot_data;
+        pinocchio::framesForwardKinematics(robot.model(), ed, used.q);
+        for (int i = 0; i < 2; ++i) {
+          const Eigen::Matrix3d Rsu = ed.oMf[robot.soleFrame(static_cast<model::Side>(i))].rotation();
+          const Eigen::Vector2d p = out.ok ? cop(out.wrench[static_cast<std::size_t>(i)].head<3>(), out.wrench[static_cast<std::size_t>(i)].tail<3>(), Rsu)
+                                           : Eigen::Vector2d(std::nan(""), std::nan(""));
+          std::fprintf(diag, ",%.5g,%.5g", p(0), p(1));
+        }
+        for (int i = 0; i < 2; ++i) {
+          const auto& wp = s.sample.wrench[static_cast<std::size_t>(i)];
+          const Eigen::Vector2d p = cop(wp.head<3>(), wp.tail<3>(), Rsole[i]);
+          std::fprintf(diag, ",%.5g,%.5g", p(0), p(1));
+        }
+        for (int i = 0; i < 2; ++i) {
+          const auto& wg = gt.foot_wrench[static_cast<std::size_t>(i)];
+          const Eigen::Vector2d p = cop(wg.head<3>(), wg.tail<3>(), Rsole[i]);
+          std::fprintf(diag, ",%.5g,%.5g", p(0), p(1));
+        }
+        const planning::PlanSample ps = ctl.planner().sample(t);
+        pinocchio::centerOfMass(robot.model(), ed, gt.q, gt.v);
+        const Eigen::Vector3d cvt = ed.vcom[0];
+        pinocchio::centerOfMass(robot.model(), ed, used.q, used.v);
+        const Eigen::Vector3d cve = ed.vcom[0];
+        const double om = std::sqrt(9.81 / std::max(0.3, ct(2)));
+        const Eigen::Vector3d xr = ps.com + ps.com_vel / om;
+        const Eigen::Matrix3d Rh = Eigen::AngleAxisd(-ps.yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+        const Eigen::Vector3d et = Rh * (ct + cvt / om - xr), ee = Rh * (ce + cve / om - xr);
+        std::fprintf(diag, ",%.5g,%.5g,%.5g,%.5g,%.6g,%.6g,%.5g,%.5g,%.3f,%d\n", et(0), et(1), ee(0), ee(1), ctl.wbc().taskAs<wbc::ComTask>("com").c_ref(0),
+                     ctl.wbc().taskAs<wbc::ComTask>("com").c_ref(1), ctl.wbc().taskAs<wbc::ComTask>("com").dc_ref(0),
+                     ctl.wbc().taskAs<wbc::ComTask>("com").dc_ref(1),
+                     out.ok ? (cmd.tau_ff.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff() : 0.0, !out.ok);
+      }
     }
     if (hcsv && s.mpc_ticked) {
       const auto& xs = ctl.mpc().plannedStates();
@@ -633,6 +813,10 @@ int main(int argc, char** argv) {
     if (s.mpc_ticked) {
       if (realtime) arrival_ms.add(1e3 * s.last_arrival_age);
       (s.mpc_ticks == 1 ? mpc_cold : mpc_us).add(s.mpc_info.total_us);
+      if (s.mpc_ticks > 1) {
+        qp_its.add(s.mpc_info.phases.qp_iterations);
+        qp_cold_retries += s.mpc_info.phases.qp_cold_retries;
+      }
       if (!s.mpc_info.published) ++reject[s.mpc_info.reason];
       // Adaptive RTI (D-052) and rejection bursts (consecutive rejected solves; >= 3 exceed the stale-policy grace).
       adaptive_extra += s.mpc_info.extra_iterations;
@@ -879,6 +1063,9 @@ int main(int argc, char** argv) {
     if (of) std::fclose(of);
   }
   if (csv) std::fclose(csv);
+  if (eecsv) std::fclose(eecsv);
+  if (scsv) std::fclose(scsv);
+  if (qcsv) std::fclose(qcsv);
   if (diag) std::fclose(diag);
   if (hcsv) std::fclose(hcsv);
   const auto& s = ctl.status();
@@ -886,6 +1073,8 @@ int main(int argc, char** argv) {
   for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);
   std::printf(" | cold start %.1f ms | per tick median %.2f ms, P99 %.2f, max %.2f (lockstep: not fed back to time)\n",
               mpc_cold.max() * 1e-3, mpc_us.pct(0.5) * 1e-3, mpc_us.pct(0.99) * 1e-3, mpc_us.max() * 1e-3);
+  std::printf("qp: interior-point iterations per request mean %.2f, P50 %.0f, P99 %.0f, max %.0f | warm starts solved again cold %ld (D-059)\n",
+              qp_its.mean(), qp_its.pct(0.5), qp_its.pct(0.99), qp_its.max(), qp_cold_retries);
   std::printf("adaptive RTI (D-052/D-053, max %d extra, deadline %.0f us from the request, margin %.0f us): extra iterations %ld (ticks triggered by "
               "the gate %ld, by a contact transition %ld), refused by the budget %ld | rejection bursts (>= 3 consecutive) %ld, longest %ld solves | "
               "certified candidates restored %ld\n",
