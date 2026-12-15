@@ -9,6 +9,7 @@
 #include "humanoid_controllers/control_loop.hpp"
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_model/robot_model.hpp"
+#include "humanoid_mpc/plan_dynamics.hpp"
 #include "humanoid_mujoco/observation_channel.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "estimation_eval.hpp"
@@ -145,7 +146,7 @@ int main(int argc, char** argv) {
   double drift_pos[2] = {0.0, 0.0};  // synthetic horizontal base-position ramp [m/s] on the ground-truth state (diagnostics)  // kf | ctl | both: the true bias removed for that consumer
   // D-058: controlled state errors (apps/state_error.hpp) and per-term base-pose substitution inside the WBC.
   apps::StateErrorInjector err;
-  std::string err_into = "all", err_replay, err_replay_axes, est_error_csv, wbc_terms, wbc_term_source = "truth", sens_csv, qp_shadow_csv;
+  std::string err_into = "all", err_replay, err_replay_axes, est_error_csv, wbc_terms, wbc_term_source = "truth", sens_csv, qp_shadow_csv, plan_tau_csv;
   bool mix_tilt_stance = false, err_joints = false;
   int sens_every = 5;
   std::vector<std::string> overrides;
@@ -241,6 +242,7 @@ int main(int argc, char** argv) {
       wbc_terms = next();           // comma list of gravity, cpos, cori, com, base, momentum, wrench, swing, all
       if (wbc_term_source != "truth" && wbc_term_source != "error") throw std::runtime_error("--wbc-terms expects truth or error, then the terms");
     } else if (a == "--sens-csv") sens_csv = next();          // shadow WBC solves at perturbed tilt (D-058)
+    else if (a == "--plan-torques") plan_tau_csv = next();    // D-064: joint torques implied by every plan, per stage
     else if (a == "--qp-shadow") qp_shadow_csv = next();      // D-059: every MPC QP solved again with other initialisations
     else if (a == "--sens-every") sens_every = std::stoi(next());
     else if (a == "--print-footholds") print_footholds = true;
@@ -379,6 +381,13 @@ int main(int argc, char** argv) {
   std::FILE* eecsv = est_error_csv.empty() ? nullptr : std::fopen(est_error_csv.c_str(), "w");
   if (eecsv) std::fprintf(eecsv, "t,roll,pitch,vx,vy,vz,wx,wy,wz,yaw,px,py,pz,sole_roll_l,sole_pitch_l,sole_roll_r,sole_pitch_r,conf_l,conf_r,nis_l,nis_r\n");
   std::FILE* scsv = sens_csv.empty() ? nullptr : std::fopen(sens_csv.c_str(), "w");
+  std::FILE* ptcsv = plan_tau_csv.empty() ? nullptr : std::fopen(plan_tau_csv.c_str(), "w");
+  std::unique_ptr<mpc::PlanDynamics> plan_dyn;
+  if (ptcsv) {
+    if (realtime) throw std::runtime_error("--plan-torques is a lockstep diagnostic");
+    plan_dyn = std::make_unique<mpc::PlanDynamics>(robot, ccfg.getInt("mpc.horizon"));
+    std::fprintf(ptcsv, "t,published,eval_us,max_ratio,max_stage,max_joint,max_base_residual,wbc_ratio,ratios\n");
+  }
   std::FILE* qcsv = qp_shadow_csv.empty() ? nullptr : std::fopen(qp_shadow_csv.c_str(), "w");
   std::unique_ptr<apps::QpShadow> qp_shadow;
   double qp_shadow_t = -1.0, tick_time = 0.0;
@@ -806,6 +815,16 @@ int main(int argc, char** argv) {
       std::fprintf(hcsv, ",%d,%d,%d,%d,%d\n", act[0], act[1], act[2], act[3], cone0);
     }
     wbc_us.add(out.total_us);
+    if (ptcsv && s.mpc_ticked) {
+      const auto tp0 = std::chrono::steady_clock::now();
+      const mpc::PlanTorques& pt = plan_dyn->evaluate(ctl.mpc().plannedStates(), ctl.mpc().plannedInputs(), ccfg.getDouble("mpc.dt"));
+      const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tp0).count();
+      std::fprintf(ptcsv, "%.3f,%d,%.1f,%.4f,%d,%s,%.4f,%.4f,", t, s.mpc_info.published, us, pt.max_ratio, pt.max_stage,
+                   pt.max_joint >= 0 ? robot.jointNames()[static_cast<std::size_t>(pt.max_joint)].c_str() : "-", pt.max_base_residual,
+                   out.ok ? (out.tau.cwiseAbs().cwiseQuotient(robot.limits().effort)).maxCoeff() : std::nan(""));
+      for (int k = 0; k < pt.stages; ++k) std::fprintf(ptcsv, k ? ";%.3f" : "%.3f", pt.ratio[static_cast<std::size_t>(k)]);
+      std::fprintf(ptcsv, "\n");
+    }
     reg_stats.add(ctl.wbc(), out);
     if (!mpc_timing_csv.empty()) {
       if (s.mpc_ticked && timing_rows.size() < timing_rows.capacity())
@@ -1073,6 +1092,7 @@ int main(int argc, char** argv) {
   if (eecsv) std::fclose(eecsv);
   if (scsv) std::fclose(scsv);
   if (qcsv) std::fclose(qcsv);
+  if (ptcsv) std::fclose(ptcsv);
   if (diag) std::fclose(diag);
   if (hcsv) std::fclose(hcsv);
   const auto& s = ctl.status();
@@ -1080,6 +1100,7 @@ int main(int argc, char** argv) {
   for (const auto& [r, n] : reject) std::printf(" [%s: %d]", r.c_str(), n);
   std::printf(" | cold start %.1f ms | per tick median %.2f ms, P99 %.2f, max %.2f (lockstep: not fed back to time)\n",
               mpc_cold.max() * 1e-3, mpc_us.pct(0.5) * 1e-3, mpc_us.pct(0.99) * 1e-3, mpc_us.max() * 1e-3);
+  if (ctl.planner().settings().responsive_footholds) std::printf("responsive footholds (D-063): largest shift %.3f m\n", s.max_foothold_shift);
   std::printf("torque rate per tick (largest joint, feed-forward): P50 %.0f, P95 %.0f, P99 %.0f, max %.0f N m/s\n", tau_rate.pct(0.5), tau_rate.pct(0.95),
               tau_rate.pct(0.99), max_tau_rate);
   std::printf("qp: interior-point iterations per request mean %.2f, P50 %.0f, P99 %.0f, max %.0f | warm starts solved again cold %ld (D-059)\n",
