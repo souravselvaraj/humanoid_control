@@ -243,7 +243,8 @@ MpcWbcController::~MpcWbcController() {
 void MpcWbcController::setScheduler(MpcScheduler sched) {
   if (worker_.joinable()) throw std::logic_error("MpcWbcController::setScheduler: already running");
   // D-053 addendum: in realtime, pool helpers spin during a request; unpinned they may share a core with the control thread
-  // (measured: 81 control ticks over 1.5 ms in 150 000 with unpinned helpers, against 0 pinned and 8 serial).
+  // (measured, 5 seeds x 60 s: 81 control ticks over 1.5 ms with an unpinned 3-thread pool, against 8 unpinned serial RTI-2,
+  // 24 unpinned serial RTI-1 and 0 with everything pinned).
   if (sched == MpcScheduler::Realtime && mpc_->settings().threads > 1 && mpc_->settings().thread_cpus.empty() && !allow_unpinned_pool_)
     throw std::invalid_argument("realtime with mpc.threads > 1 needs mpc.thread_cpus (one dedicated CPU per helper, not the "
                                 "control or MPC worker CPU; D-053) or mpc.allow_unpinned_pool = true (experiments)");

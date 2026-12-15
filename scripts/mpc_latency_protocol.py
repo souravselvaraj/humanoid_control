@@ -50,9 +50,12 @@ def thermal(cpus):
 
 
 class FreqSampler(threading.Thread):
+    # Also samples, every 0.2 s, the CPU each thread of the watched process last ran on (/proc/PID/task/TID/stat field 39):
+    # the main (control) thread is TID == PID; with the serial pool the only other long-lived thread is the MPC worker.
     def __init__(self, cpus):
         super().__init__(daemon=True)
         self.cpus, self.samples, self.stop = cpus, {c: [] for c in cpus}, threading.Event()
+        self.pid, self.placement = None, {}
 
     def run(self):
         while not self.stop.is_set():
@@ -60,6 +63,16 @@ class FreqSampler(threading.Thread):
                 v = rd(f'/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_cur_freq')
                 if v:
                     self.samples[c].append(int(v) / 1000.0)
+            if self.pid:
+                try:
+                    for tid in os.listdir(f'/proc/{self.pid}/task'):
+                        st = rd(f'/proc/{self.pid}/task/{tid}/stat')
+                        if st:
+                            cpu = int(st.rsplit(')', 1)[1].split()[36])
+                            role = 'main' if int(tid) == self.pid else f't{tid}'
+                            self.placement.setdefault(role, []).append(cpu)
+                except (OSError, ValueError, IndexError):
+                    pass
             time.sleep(0.2)
 
 
@@ -86,13 +99,17 @@ def main():
         toks = shlex.split(args)
         binary = next((t.split('=', 1)[1] for t in toks if t.startswith('--bin=')), a.bin)
         nopin = '--nopin' in toks  # per-variant: this arm runs unpinned (interleaved with pinned arms)
-        variants.append((name, [t for t in toks if not t.startswith('--bin=') and t != '--nopin'], binary, nopin))
+        # per-variant CPUs: --rtcpu=N --mpccpu=N override --cpu-rt / --cpu-mpc for this arm
+        rtc = next((int(t.split('=', 1)[1]) for t in toks if t.startswith('--rtcpu=')), a.cpu_rt)
+        mpcc = next((int(t.split('=', 1)[1]) for t in toks if t.startswith('--mpccpu=')), a.cpu_mpc)
+        keep = [t for t in toks if not t.startswith(('--bin=', '--rtcpu=', '--mpccpu=')) and t != '--nopin']
+        variants.append((name, keep, binary, nopin, rtc, mpcc))
     cpus = [a.cpu_rt] + ([a.cpu_mpc] if a.realtime else [])
     cpus += [int(c) for c in a.record_cpus.split(',') if c and int(c) not in cpus]
     rows = []
     manifest = os.path.join(a.out, 'runs.csv')
     for seed in [int(s) for s in a.seeds.split(',')]:
-        for name, extra, binary, v_nopin in variants:
+        for name, extra, binary, v_nopin, cpu_rt, cpu_mpc in variants:
             no_pin = a.no_pin or v_nopin
             tag = f'{name}_{a.scenario}_{seed}' + ('_rt' if a.realtime else '')
             args = [binary]
@@ -102,11 +119,11 @@ def main():
             args += ['--gait', 'stand' if a.scenario == 'stand' else 'walk', '--vx', '0.1', '--duration', str(a.duration),
                      '--set', f'simulation.seed={seed}', '--mpc-timing-csv', os.path.join(a.out, tag + '.csv')]
             if not no_pin:
-                args += ['--cpu-rt', str(a.cpu_rt)]
+                args += ['--cpu-rt', str(cpu_rt)]
             if a.scenario in ('sensor', 'stand'):
                 args += SENSOR
             if a.realtime:
-                args += ['--realtime'] + ([] if no_pin else ['--cpu-mpc', str(a.cpu_mpc)])
+                args += ['--realtime'] + ([] if no_pin else ['--cpu-mpc', str(cpu_mpc)])
             args += extra
             time.sleep(a.cooldown)
             before = thermal(cpus)
@@ -118,6 +135,7 @@ def main():
             all_cpus = set(range(os.cpu_count() or 1))
             pre = (lambda: os.sched_setaffinity(0, all_cpus)) if no_pin else None
             proc = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=pre)
+            fs.pid = proc.pid
             time.sleep(0.5)
             allowed = rd(f'/proc/{proc.pid}/status').split('Cpus_allowed_list:')[-1].split()[0] if proc.poll() is None else '?'
             out, _ = proc.communicate()
@@ -142,6 +160,13 @@ def main():
             r['temp_before'] = before.get('temp_x86_pkg_temp', '')
             r['temp_after'] = after.get('temp_x86_pkg_temp', '')
             r['load1_before'] = before['load1']
+            # Thread placement: fraction of samples on P-cores (0-5 on this laptop) for the control thread and the busiest other
+            # thread (the MPC worker with the serial pool).
+            def pfrac(v):
+                return f'{sum(c <= 5 for c in v) / len(v):.2f}' if v else ''
+            others = sorted((k for k in fs.placement if k != 'main'), key=lambda k: -len(fs.placement[k]))
+            r['main_on_pcore'] = pfrac(fs.placement.get('main', []))
+            r['worker_on_pcore'] = pfrac(max((fs.placement[k] for k in others), key=len, default=[]))
             for c in cpus:
                 s = fs.samples[c]
                 r[f'cpu{c}_mhz_median'] = f'{statistics.median(s):.0f}' if s else ''

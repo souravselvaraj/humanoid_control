@@ -54,7 +54,7 @@ struct Stats {
 };
 
 // Diagnostics (D-047): ground-truth substitution per channel. Bits of a channel mask:
-enum Channel : unsigned { kOri = 1u, kOmega = 2u, kVel = 4u, kPos = 8u, kJoints = 16u };
+enum Channel : unsigned { kOri = 1u, kOmega = 2u, kVel = 4u, kPos = 8u, kJoints = 16u, kTilt = 32u, kYaw = 64u };
 unsigned parseChannels(const std::string& list) {
   unsigned m = 0;
   std::size_t a = 0;
@@ -66,9 +66,11 @@ unsigned parseChannels(const std::string& list) {
     else if (c == "vel") m |= kVel;
     else if (c == "pos") m |= kPos;
     else if (c == "joints") m |= kJoints;
+    else if (c == "tilt") m |= kTilt;  // D-056: roll and pitch from the truth, heading from the estimate
+    else if (c == "yaw") m |= kYaw;    // D-056: heading from the truth, roll and pitch from the estimate
     else if (c == "all") m |= kOri | kOmega | kVel | kPos | kJoints;
     else if (c == "none" || c.empty()) {}
-    else throw std::runtime_error("unknown channel " + c + " (ori, omega, vel, pos, joints, all, none)");
+    else throw std::runtime_error("unknown channel " + c + " (ori, tilt, yaw, omega, vel, pos, joints, all, none)");
     a = b + 1;
   }
   return m;
@@ -81,6 +83,15 @@ void mixState(const common::RobotState& est, const Eigen::VectorXd& gq, const Ei
   auto rot = [](const Eigen::VectorXd& q) { return Eigen::Quaterniond(q(6), q(3), q(4), q(5)).normalized().toRotationMatrix(); };
   const Eigen::Vector3d v_world = (mask & kVel) ? Eigen::Vector3d(rot(gq) * gv.head<3>()) : Eigen::Vector3d(rot(est.q) * est.v.head<3>());
   if (mask & kOri) out.q.segment<4>(3) = gq.segment<4>(3);
+  if (mask & (kTilt | kYaw)) {  // R = Rz(psi) R_tilt: swap one factor between truth and estimate (D-056)
+    const Eigen::Matrix3d Rt = rot(gq), Re = rot(est.q);
+    const double yt = std::atan2(Rt(1, 0), Rt(0, 0)), ye = std::atan2(Re(1, 0), Re(0, 0));
+    const Eigen::Matrix3d Rz_t = Eigen::AngleAxisd(yt, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    const Eigen::Matrix3d Rz_e = Eigen::AngleAxisd(ye, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    const Eigen::Matrix3d R = (mask & kTilt) ? Eigen::Matrix3d(Rz_e * Rz_t.transpose() * Rt) : Eigen::Matrix3d(Rz_t * Rz_e.transpose() * Re);
+    const Eigen::Quaterniond qr(R);
+    out.q.segment<4>(3) << qr.x(), qr.y(), qr.z(), qr.w();  // Pinocchio (x, y, z, w)
+  }
   if (mask & kPos) out.q.head<3>() = gq.head<3>();
   if (mask & kOmega) out.v.segment<3>(3) = gv.segment<3>(3);
   if (mask & kJoints) {

@@ -61,7 +61,7 @@ The G1 EDU 23-DoF (rev_1_0 model) does the following in MuJoCo:
 - **In every run:** 0 WBC failures, 0 non-foot contacts, CoM error ≤ 2.9 mm, pelvis error ≤ 0.033 rad.
 
 **Timing**
-- **MPC (O1 RTI-1, N = 25, dt = 0.02 s) on the laptop:** median 6–8 ms, P99 7–11 ms per tick (lockstep). The publication gate adds about 0.26 ms median (D-041).
+- **MPC, current default (O1 RTI-2, serial, N = 25, dt = 0.02 s; D-053):** request → publication P50 ≈ 12, P99 14.9 ms unpinned in realtime with the WBC running; pinned 3-thread profile P99 11.7–13.2 ms. The previous validated configuration is RTI-1 (`--set mpc.iterations=1`): P50 ≈ 7, P99 ≈ 9–11 ms (D-053 protocol; the 6–8 / 7–11 ms figures quoted here before were measured before the gate and configuration were timed).
 - **WBC (weighted, HPIPM ROBUST):** P99 0.25–0.38 ms (lockstep walk matrix). The same matrix at 94a2b95 gave 0.23–0.39 ms; the 0.16–0.29 ms quoted here before came from an older measurement. In realtime with the MPC worker running concurrently: P99 0.67–1.0 ms.
 - **Realtime loop:** tick-work P99 ≤ 1.26 ms; 0–1 overruns per 30 s.
 

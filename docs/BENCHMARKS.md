@@ -1360,3 +1360,13 @@ Independent seeds 201–300, 30 s: RTI-1 99 / 1 / 0; RTI-2 100 / 0 / 0 (MPC P99 
 
 ## Longer runs, combined disturbances, time-varying biases (2026-12-14; D-057; laptop, lockstep, RTI-2 default, EKF)
 Sensor axis 300 s (seeds 401–420): 20 / 0 / 0, 0 rejected plans. Combined axis 60 s (seeds 401–450): 50 / 0 / 0. Bias random walk at 1× and 10× the EKF's assumed densities, 300 s: 20 / 0 / 0 each, 0 rejected plans, max tilt 0.113 / 0.122 rad. Parallel sweeps (12 jobs): their MPC times are not latency evidence.
+
+**Serial RTI-2 margin (the shipped default; D-053 review; `bench_results/lat_final/serial_margin`, 5 stopped seeds × 60 s, realtime, binary `opt5_final` with `config_rti2`; thread placement sampled every 0.2 s from /proc):**
+| arm | walk / stop / fall | request → publication P50 / P99 / P99.9 / max [ms] | > 20 ms (late, activated) | control tick P99 per run; ticks > 1.5 ms | placement (share of samples on P-cores) |
+|---|---|---|---|---|---|
+| worker pinned to E-core 8, control thread on P-core 3 | 5 / 0 / 0 | 15.07 / **19.53** / 25.14 / 34.12 | 97 (0.66 %) | 0.43–0.51 ms; 0 | worker 0.00, control 0.99 |
+| unpinned, repetition 1 | 5 / 0 / 0 | 11.66 / 15.33 / 18.67 / 34.00 | 12 (0.08 %) | 0.59–1.21 ms; 35 | worker 0.98, control 0.12–0.58 |
+| unpinned, repetition 2 | 5 / 0 / 0 | 11.66 / 14.90 / 16.90 / 31.08 | 8 (0.05 %) | 0.65–1.32 ms; 101 | worker 0.98, control 0.11–0.50 |
+| unpinned, repetition 3 | 5 / 0 / 0 | 11.63 / 15.08 / 19.48 / 34.61 | 12 (0.08 %) | 0.65–1.26 ms; 45 | worker 0.97–0.99, control 0.11–0.64 |
+- The default meets P99 < 16 ms only because the OS places the worker on a P-core (it did, 97–99 % of the time); pinned to an E-core it does not (19.5 ms). The margin is about 1 ms.
+- The control thread, unpinned, ran mostly on E-cores and had 35–101 ticks over 1.5 ms per 150 000 (P99 still ≤ 1.32 ms); unpinned RTI-1 had 24 (`unpinned_v2`). Pinning the control thread to a P-core removes them (E-core arm: 0).
