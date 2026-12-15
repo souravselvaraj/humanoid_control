@@ -1845,3 +1845,42 @@ Chosen on seeds 3–12 and 133 only (the barrier value μ); confirmed on the set
 **Arms:** S (shipped references and EKF) and C, on one binary, one configuration directory, same seeds, sensor realizations, plant parameters and fault schedules; RTI-1 and RTI-2; lockstep, EKF.
 **Sets:** (a) sensor axis, seeds 101–200, 60 s, 0.1 m/s; (b) sensor axis, seeds 201–300, 30 s, 0.1 m/s; (c) **untouched** seeds 501–600, 30 s, at 0.2, 0.3 and 0.4 m/s (RTI-2; gaits of D-056); (d) the ten axes, untouched seeds 501–520, 12 s, RTI-1; (e) packet faults, foot lifts, pushes and the walk matrix (ground truth and EKF), RTI-1.
 **C becomes the shipped configuration only if** on every set it has no more falls and no more stops than S, no new WBC failures, and (e) shows no new fall. Per-seed regressions are reported even if the totals pass. The gate thresholds do not change.
+
+## D-061 WBC priority structure: the torque jitter of the strict hierarchy explained, and a structure without it (2026-12-15; seed validation pending)
+Owner item 3 of 2026-12-15. Same task definitions, gains, references and demonstrations; only levels and weights change. Tools: `scripts/wbc_hierarchy_matrix.py` (closed loop, `--shadow`), `g1_sim --shadow`. The two reference controllers (`wbc_weighted.conf`, `wbc.conf`) are unchanged.
+- **The formulation is not discontinuous by itself.** On the weighted controller's state trajectory (stepping) the strict hierarchy, solving the same ticks in the shadow, has a per-tick torque-rate P99 of 317 N·m/s (weighted 204). On its own trajectory it has 11 729, and the weighted one solving those states 1 657: the strict hierarchy drives itself into states where its solution is very sensitive.
+- **Mechanism** (this replaces D-054's hypothesis). The jumps (> 2 kN·m/s) sit where the top level changes between achievable and unachievable: its residual runs 0.76 → 0.06 → 1e-9 → 0.38 within 20 ms. While the CoM demand is unachievable (CoP saturated), strict priority spends any amount of momentum and posture on the last hundredths of m/s² of it; the posture residual moves between 70 and 150 rad/s². 78 % of the large jumps coincide with an active-set change (13 % of the other ticks). The lower levels are confined to a feasible slice that shrinks to nothing at that boundary.
+- **Structures tried** (stepping / single-leg torque-rate P99 [N·m/s]; max CoM error in stepping):
+  | structure | stepping | single leg | CoM error | peak τ/limit |
+  |---|---|---|---|---|
+  | weighted (reference) | 204 | 59 | 7.8 mm | 0.35 |
+  | strict (reference) | 12 720 | 8 386 | 33.9 mm | 1.00 |
+  | **angular momentum in the top level, w = 0.1; posture and torque strictly below** | **349** | **82** | **5.1 mm** | 0.41 |
+  | … w = 1 | 193 | 103 | 17.2 mm | 0.31 |
+  | … w = 0.01 / w = 10 | 1 161 / falls | 397 / falls | 11.3 mm / – | 0.92 / – |
+  | momentum 0.1 and posture 0.01 in the top level | 124 | 57 | 8.7 mm (squat 8.6 against 1.7) | 0.34 |
+  | posture joined to momentum below the top (w 0.01, 0.1, 1) | falls | 2 737–9 293 | – | 1.00 |
+  | one QP with finite priority ratios 10 / 100 / 1000 | 165 / falls / falls | 59 / 403 / falls | 7.8 mm / – / – | 0.35 |
+- **Why it works:** the unachievable part of the CoM demand is traded against angular momentum inside the top level, so the top level always has a well-conditioned solution and leaves the posture level alone. Posture and torque regularization remain strictly below.
+- **Finite ratios are not a general answer:** 100 already fails and 1000 breaks the QP numerically.
+- **Under the MPC** (D-060 candidate references, 0.1 and 0.4 m/s, ground truth and EKF, 4 runs each): every structure walks, the strict one included. At 0.1 m/s momentum-in-top (w 0.1) has a lower torque-rate P99 than the weighted WBC (4 606 against 8 064); at 0.4 m/s it needs w = 0.3 (16 489 against 13 717).
+- **Pending:** seed sets under the MPC. Until then the weighted WBC stays operational and `wbc.conf` is unchanged.
+
+## D-062 MPC inputs between stages (2026-12-15; off by default, validation pending)
+Under the MPC even the weighted WBC has a torque-rate P99 of 8 kN·m/s (204 N·m/s standalone). At policy activations the median rate is 1 347 N·m/s against 60 elsewhere: wrenches, CoM acceleration, momentum rate and reference velocities were held over each 20 ms stage. `mpc.interpolate_inputs` reads them as stage-midpoint values and interpolates linearly between stages of the same contact mode. Away from activations and contact changes the P99 falls from 4 934 to 1 744 (0.1 m/s) and from 10 898 to 3 794 N·m/s (0.4 m/s). The steps at activations (replanning) and at contact changes remain. No filter is applied.
+
+## D-063 Responsive footholds (2026-12-15; off by default, validation pending)
+`gait.responsive_footholds`: during a swing the foothold moves by the part of the measured DCM error that the stance ankle cannot remove before touchdown (LIP capturability with the sole's CoP range, per heading axis). Limits: total shift, lateral distance to the stance foot (no crossing), rate, frozen after 80 % of the swing. Motivation: D-058/D-060, the ankle absorbs about 20 mm of lateral DCM error and nothing more. Unit test: with LIP-consistent errors the new plan's DCM matches the measured one to 0–3 mm at touchdown. The push experiment was interrupted and has to be repeated.
+
+## D-064 Joint torques implied by a plan (2026-12-15; diagnostics)
+`PlanDynamics` evaluates the rigid-body inverse dynamics along a plan (about 200 µs per plan). At 0.1 m/s the predicted peak torque ratio correlates 0.87–0.89 with the WBC's 20–200 ms later (rms error 4 % of the limit). **At 0.4 m/s the correlation is 0.1–0.2: not a usable predictor there** (unactuated residual up to 0.42 m g). Not used for any decision; a torque constraint or a rejection rule on it is not justified by these data.
+
+## D-065 Integration accuracy of the MPC's dynamics (2026-12-15; comparison only, nothing changed)
+Plans of closed-loop walking integrated again with explicit Euler (the OCP's), the explicit midpoint rule and RK4 on the manifold; reference: RK4 with 32 substeps (`g1_mpc_sim --integration-study`). Worst stage of a plan, median over 90 plans:
+| speed | method | angular momentum/m [1e-3 m²/s] | base position [mm] | base orientation [mrad] | orientation after the horizon [mrad] |
+|---|---|---|---|---|---|
+| 0.1 m/s | Euler / midpoint | 0.47 / 0.034 | 0.42 / 0.003 | 0.87 / 0.032 | 58 / 4.0 |
+| 0.4 m/s | Euler / midpoint | 1.23 / 0.080 | 0.86 / 0.011 | 2.2 / 0.11 | 172 / 12 |
+- Euler's truncation error per stage is of the order of, or above, the gate's defect tolerances (1, 0.5, 1 in these units). The gate measures consistency with the OCP's own Euler step and cannot see it.
+- CoM velocity and joints are integrated exactly (their rates are constant over a stage).
+- **Not adopted:** the midpoint rule needs a second evaluation (with derivatives) per stage, and evaluating the stance rows at the midpoint velocity would couple wrenches and joint velocities in the equalities that the projection eliminates. Whether it improves the closed loop was not tested.
