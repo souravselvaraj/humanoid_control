@@ -142,6 +142,23 @@ TEST(MpcPolicy, SamplingInterpolatesOnTheManifoldHoldsInputsAndRefusesOutsideVal
   EXPECT_NEAR(s.hbar(0), 0.015, 1e-12);
   EXPECT_EQ(s.wrench[0](2), 101.0);  // zero-order hold of stage 1
   EXPECT_NEAR(s.com_acc.z(), -9.81 + (101.0 + 201.0) / robot().mass(), 1e-12);
+  // Linear interpolation between stage midpoints (D-062): the held value at a midpoint, the mean at a stage boundary
+  // (continuous there), held where the contact mode changes and before the first midpoint.
+  sampler.interpolate_inputs = true;
+  auto fz = [&](double t) {
+    EXPECT_TRUE(sampler.sample(p, t, s));
+    EXPECT_LE((s.v - dq).norm(), 1e-9);  // constant velocity: unchanged
+    return s.wrench[0](2);
+  };
+  EXPECT_NEAR(fz(1.03), 101.0, 1e-9);
+  EXPECT_NEAR(fz(1.035), 101.25, 1e-9);
+  EXPECT_NEAR(s.com_acc.z(), -9.81 + (101.25 + 201.25) / robot().mass(), 1e-9);
+  EXPECT_NEAR(fz(1.04 - 1e-7), fz(1.04 + 1e-7), 1e-4);
+  EXPECT_NEAR(fz(1.04), 101.5, 1e-6);
+  EXPECT_NEAR(fz(1.005), 100.0, 1e-9);
+  p.stance[2] = {true, false};
+  EXPECT_NEAR(fz(1.04 - 1e-7), 101.0, 1e-6);
+  EXPECT_NEAR(fz(1.04 + 1e-7), 102.0, 1e-6);
   p.valid = false;
   EXPECT_FALSE(sampler.sample(p, 1.02, s));
 }

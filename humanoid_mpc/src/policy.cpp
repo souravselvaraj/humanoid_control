@@ -35,7 +35,7 @@ void MpcPolicy::allocate(int horizon, int nxq, int nu) {
   valid = false;
 }
 
-PolicySampler::PolicySampler(const model::RobotModel& robot) : robot_(robot), data_(robot.model()), mass_(robot.mass()) {}
+PolicySampler::PolicySampler(const model::RobotModel& robot) : robot_(robot), data_(robot.model()), v_neighbour_(Eigen::VectorXd::Zero(robot.model().nv)), mass_(robot.mass()) {}
 
 void PolicySampler::allocate(PolicySample& out) const {
   out.q.setZero(robot_.model().nq);
@@ -58,6 +58,17 @@ bool PolicySampler::sample(const MpcPolicy& p, double t, PolicySample& out) {
   out.hbar = (1.0 - alpha) * xk.head<6>() + alpha * xk1.head<6>();
   out.stance = p.stance[static_cast<std::size_t>(k)];
   for (int i = 0; i < 2; ++i) out.wrench[static_cast<std::size_t>(i)] = uk.segment<6>(6 * i);
+  if (interpolate_inputs) {
+    const int j = alpha < 0.5 ? k - 1 : k + 1;  // the nearer neighbouring midpoint
+    if (j >= 0 && j < p.N && p.stance[static_cast<std::size_t>(j)] == out.stance) {
+      const double w = std::abs(alpha - 0.5);  // 0 at this stage's midpoint, 1/2 at its ends: continuous across stages
+      const Eigen::VectorXd& uj = p.us[static_cast<std::size_t>(j)];
+      for (int i = 0; i < 2; ++i) out.wrench[static_cast<std::size_t>(i)] = (1.0 - w) * uk.segment<6>(6 * i) + w * uj.segment<6>(6 * i);
+      pinocchio::difference(m, p.xs[static_cast<std::size_t>(j)].tail(m.nq), p.xs[static_cast<std::size_t>(j + 1)].tail(m.nq), v_neighbour_);
+      out.v *= 1.0 - w;
+      out.v += (w / p.dt) * v_neighbour_;
+    }
+  }
   out.stage = k;
   out.alpha = alpha;
   out.com = pinocchio::centerOfMass(m, data_, out.q);  // also computes the joint placements
@@ -66,7 +77,7 @@ bool PolicySampler::sample(const MpcPolicy& p, double t, PolicySample& out) {
   out.com_acc = Eigen::Vector3d(0.0, 0.0, -9.81);
   out.ang_momentum_rate.setZero();
   for (int i = 0; i < 2; ++i) {
-    const Eigen::Vector3d f = uk.segment<3>(6 * i), tq = uk.segment<3>(6 * i + 3);
+    const Eigen::Vector3d f = out.wrench[static_cast<std::size_t>(i)].head<3>(), tq = out.wrench[static_cast<std::size_t>(i)].tail<3>();
     const Eigen::Vector3d pi = data_.oMf[robot_.soleFrame(static_cast<model::Side>(i))].translation();
     out.com_acc += f / mass_;
     out.ang_momentum_rate += (pi - out.com).cross(f) + tq;

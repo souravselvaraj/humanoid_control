@@ -66,10 +66,17 @@ class PolicySampler {
   // false (out unchanged) if t is outside [t0, valid_until] or the policy is invalid.
   bool sample(const MpcPolicy& p, double t, PolicySample& out);
   void allocate(PolicySample& out) const;
+  // Inputs and stage velocities between stages (D-062). false: held over each stage (zero-order hold, as the MPC's dynamics
+  // use them), which steps every feed-forward reference at the stage rate. true: read as the values at the stage midpoints
+  // and interpolated linearly between them, between stages of the same contact mode only (held at a mode change and at the
+  // ends of the plan). Each stage's mean is kept to first order; a convex combination of two wrenches of one mode stays in
+  // the (convex) wrench cone.
+  bool interpolate_inputs = false;
 
  private:
   const model::RobotModel& robot_;
   pinocchio::Data data_;
+  Eigen::VectorXd v_neighbour_;
   double mass_;
 };
 

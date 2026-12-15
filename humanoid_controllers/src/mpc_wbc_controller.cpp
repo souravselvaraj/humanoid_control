@@ -214,6 +214,7 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   active_ = mpc_->makePolicy();
   for (auto& p : pending_) p = mpc_->makePolicy();
   sampler_.allocate(st_.sample);
+  sampler_.interpolate_inputs = c.getBool("mpc.interpolate_inputs", sampler_.interpolate_inputs);  // D-062
   mpc_start_ = c.getDouble("mpc.start_time");
   mpc_period_ = c.getDouble("mpc.dt");
   policy_delay_ = c.getDouble("mpc.policy_delay");
