@@ -27,7 +27,7 @@ Details live in `docs/PROGRESS.md`, `docs/DECISIONS.md` (D-021 … D-046), `docs
 - **RTI-2 removes the stops.** Held-out, independent and untouched seed sets: 100/0/0 each, 0 rejected plans; RTI-1 95/5/0, 99/1/0, 100/0/0. Ten axes: 200/200 for every arm.
 - **Adaptive RTI** now counts its deadline from the request, keeps a certified plan if an extra iteration fails, and walks the five stopped seeds without a rejected plan.
 - **Late policies are explicit:** on time, late (activated on receipt while the policy can still be sampled, ≤ 80 ms late by default), expired (never activated), rejected. A first 10 ms bound was measured to turn a slow worker's safe stop into a fallback or a fall and was revised (D-053 addendum).
-- **RTI-2 (serial) is now the shipped default** (D-053 decision): unpinned realtime P99 14.9 ms, 0.09 % late, every evaluated set walked. The pinned 3-thread profile gives P99 11.7–13.2 ms and no late policy:
+- **RTI-1 stays the shipped default; RTI-2 is a validated profile** (D-053 final decision). RTI-2 is equal or better than RTI-1 in every robustness and safety comparison, but serial it has only ~1 ms of margin to the 16 ms P99 target (and misses it with the MPC worker on an E-core). The pinned 3-thread profile gives P99 11.7–13.2 ms and no late policy:
   `g1_mpc_sim ... --realtime --cpu-rt 3 --cpu-mpc 4 --set mpc.threads=3 --set mpc.thread_cpus=5,2` (P-cores 0–5 on the Core Ultra 7 255H). Realtime with a pool refuses to start without helper CPUs (unpinned helpers disturb the control thread). An earlier "unpinned falls" result was an artifact of the harness's own affinity and is withdrawn.
 - **Hierarchical WBC jitter** (item 10): investigated, options added (off), no fix; not taken under the MPC (D-054).
 - **EKF observability** computed (D-055). **Faster walking** (D-056): 0.4 m/s on ground truth with RTI-2; on the EKF it falls, located in the WBC's use of the estimated orientation; open.
@@ -61,7 +61,7 @@ The G1 EDU 23-DoF (rev_1_0 model) does the following in MuJoCo:
 - **In every run:** 0 WBC failures, 0 non-foot contacts, CoM error ≤ 2.9 mm, pelvis error ≤ 0.033 rad.
 
 **Timing**
-- **MPC, current default (O1 RTI-2, serial, N = 25, dt = 0.02 s; D-053):** request → publication P50 ≈ 12, P99 14.9 ms unpinned in realtime with the WBC running; pinned 3-thread profile P99 11.7–13.2 ms. The previous validated configuration is RTI-1 (`--set mpc.iterations=1`): P50 ≈ 7, P99 ≈ 9–11 ms (D-053 protocol; the 6–8 / 7–11 ms figures quoted here before were measured before the gate and configuration were timed).
+- **MPC, default (O1 RTI-1, N = 25, dt = 0.02 s):** request → publication P50 ≈ 5.5–7, P99 ≈ 8–11 ms (D-053 protocol, realtime with the WBC). **RTI-2 profile** (`--set mpc.iterations=2`): serial P99 14.8–15.3 ms unpinned (worker on a P-core), 19.5 ms with the worker on an E-core; pinned on 3 threads 11.7–13.2 ms.
 - **WBC (weighted, HPIPM ROBUST):** P99 0.25–0.38 ms (lockstep walk matrix). The same matrix at 94a2b95 gave 0.23–0.39 ms; the 0.16–0.29 ms quoted here before came from an older measurement. In realtime with the MPC worker running concurrently: P99 0.67–1.0 ms.
 - **Realtime loop:** tick-work P99 ≤ 1.26 ms; 0–1 overruns per 30 s.
 
@@ -177,7 +177,7 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 
 ## 5. Next milestones (recommended order)
 **Open items first:**
-- **Owner decisions needed:** the default for the Jetson once measured (RTI-2 is the laptop default, D-053); the hierarchy redesign for WBC continuity (D-054).
+- **Owner decisions needed:** adopting RTI-2 (validated for robustness; deadline met with margin only in the pinned 3-thread profile, D-053), and the Jetson's configuration once measured; the hierarchy redesign for WBC continuity (D-054).
 - ~~the RTI-2 / deadline trade-off (D-052)~~: resolved by D-053 on the laptop; the Jetson is unmeasured.
 - **Stated as not solved:** prolonged sensing loss while walking (D-052).
 - *Closed:* the IMU-bias divergence (D-047–D-049), the single-packet Damping latch (D-050), and the supervisor-induced joint-limit falls (D-051).
