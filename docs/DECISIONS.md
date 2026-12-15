@@ -1814,3 +1814,13 @@ Owner item 4 of 2026-12-15. A warm start changes the bits of every plan, so the 
 4. *Latency:* request → publication P99 lower than the cold start's in controlled pinned runs (exclusive machine), for standing, walking and contact transitions.
 
 Chosen on seeds 3–12 and 133 only (the barrier value μ); confirmed on the sets above.
+
+## D-060 Reference consistency and the estimator's sole model: candidate and protocol, fixed before the evaluation (2026-12-15)
+**Candidate C** (chosen on tuning seeds 3–12 only; no gain, no gate threshold and no solver setting changed):
+1. `mpc.foothold_input_reference = true`: the LIP input reference states its wrenches at the planned footholds.
+2. `mpc.track_com = true`: the MPC's position cost tracks the CoM instead of the pelvis with the standing offset.
+3. `ekf.sole_flat_noise = 0.3` rad (was 0.01) and `ekf.accel_noise = 0.1` m/s²/√Hz (was 1.0).
+
+**Arms:** S (shipped references and EKF) and C, on one binary, one configuration directory, same seeds, sensor realizations, plant parameters and fault schedules; RTI-1 and RTI-2; lockstep, EKF.
+**Sets:** (a) sensor axis, seeds 101–200, 60 s, 0.1 m/s; (b) sensor axis, seeds 201–300, 30 s, 0.1 m/s; (c) **untouched** seeds 501–600, 30 s, at 0.2, 0.3 and 0.4 m/s (RTI-2; gaits of D-056); (d) the ten axes, untouched seeds 501–520, 12 s, RTI-1; (e) packet faults, foot lifts, pushes and the walk matrix (ground truth and EKF), RTI-1.
+**C becomes the shipped configuration only if** on every set it has no more falls and no more stops than S, no new WBC failures, and (e) shows no new fall. Per-seed regressions are reported even if the totals pass. The gate thresholds do not change.

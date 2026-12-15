@@ -37,6 +37,7 @@ inline estimation::EkfSettings ekfSettings(const common::Config& c) {
   s.kin_pos_noise = c.getDouble("estimation.kin_pos_noise", s.kin_pos_noise);
   s.kin_vel_noise = c.getDouble("estimation.kin_vel_noise", s.kin_vel_noise);
   s.height_noise = c.getDouble("estimation.height_noise", s.height_noise);
+  s.accel_noise = c.getDouble("ekf.accel_noise", s.accel_noise);  // D-060: the EKF's own (the KF keeps [estimation])
   s.gyro_noise = c.getDouble("ekf.gyro_noise", s.gyro_noise);
   s.gyro_bias_walk = c.getDouble("ekf.gyro_bias_walk", s.gyro_bias_walk);
   s.accel_bias_walk = c.getDouble("ekf.accel_bias_walk", s.accel_bias_walk);
