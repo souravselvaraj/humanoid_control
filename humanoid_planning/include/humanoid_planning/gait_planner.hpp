@@ -46,6 +46,17 @@ struct GaitSettings {
   // backward solution, the CoM its stable forward solution from the reference's own state.
   bool lip_reference = true;
   int preview_steps = 4;           // steps previewed by the DCM recursion (then the plan ends standing)
+  // Responsive footholds (D-063; off by default): during a swing the foothold moves by the part of the DCM error that the
+  // stance ankle cannot remove before touchdown. LIP: with the CoP held at the sole edge, an error e shrinks to zero within
+  // the remaining time T only if |e| <= h (1 - exp(-omega T)), h the CoP half-range; the excess e_x grows to
+  // e_x exp(omega T) at touchdown, where moving the foothold (and with it every later support) by that much absorbs it.
+  bool responsive_footholds = false;
+  double foothold_cop_x = 0.07, foothold_cop_y = 0.02;  // [m] CoP half-range credited to the ankle (heading frame)
+  double foothold_max_shift = 0.15;   // [m] largest shift from the planned foothold
+  double foothold_min_width = 0.14;   // [m] smallest lateral distance to the stance foot (no crossing, no collision)
+  double foothold_max_width = 0.45;   // [m] largest lateral distance to the stance foot
+  double foothold_rate = 0.5;         // [m/s] the shift moves no faster (the swing reference stays smooth)
+  double foothold_lock_phase = 0.8;   // the foothold is frozen beyond this swing phase
 };
 
 struct FootPlan {
@@ -94,6 +105,13 @@ class GaitPlanner {
   bool reanchorStanding(const std::array<Eigen::Vector2d, 2>& dxy);
   // A late touchdown is being waited for: the clock is held just before the end of the swing of `side`.
   bool holding(int side) const { return holding_ && !stance_[static_cast<std::size_t>(side)]; }
+  // The measured divergent component of motion c + c_dot / omega (world x, y) for responsive footholds; call before update().
+  void setMeasuredDcm(const Eigen::Vector2d& xi) {
+    xi_ = xi;
+    have_xi_ = true;
+  }
+  double naturalFrequency() const { return omega(); }  // omega of the LIP reference [1/s]
+  const Eigen::Vector2d& footholdShift() const { return shift_; }  // applied to the step in progress (world) [m]
   // Advance to time t (non-decreasing). touchdown[i]: the controller's kinematic touchdown detection;
   // sole[i]: the measured sole pose (used for an accepted touchdown).
   GaitEvents update(double t, const std::array<bool, 2>& touchdown, const std::array<pinocchio::SE3, 2>& sole);
@@ -141,6 +159,10 @@ class GaitPlanner {
   std::array<bool, 2> stance_{{true, true}};
   std::array<pinocchio::SE3, 2> foothold_;
   Step current_;               // the step in progress (valid while a foot swings)
+  Eigen::Vector2d xi_ = Eigen::Vector2d::Zero(), shift_ = Eigen::Vector2d::Zero();  // responsive footholds (D-063)
+  Eigen::Vector3d to_planned_ = Eigen::Vector3d::Zero();  // the step's foothold before any shift
+  bool have_xi_ = false;
+  void adjustFoothold(double tau, double dt);
   Eigen::Vector3d com0_ = Eigen::Vector3d::Zero();
   struct Recovery {
     bool active = false;

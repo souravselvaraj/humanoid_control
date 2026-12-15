@@ -295,3 +295,83 @@ TEST(GaitPlanner, RecoveryStepIsOneStepToTheRequestedFootholdThenStanding) {
   EXPECT_EQ(q.mode(), GaitMode::Stand);
   EXPECT_NEAR(q.settings().t_swing, GaitSettings{}.t_swing, 1e-12);  // the gait's swing duration restored
 }
+
+// Responsive footholds (D-063). The measured DCM follows the LIP with the stance ankle holding its CoP at the edge of its
+// range against the error: e' = omega (e - h). An error it can remove before touchdown leaves the foothold alone (bitwise the
+// plan without the option); a larger one moves the foothold until the NEW plan's DCM matches the measured one (the shift is
+// larger than the error at touchdown, because the plan's ZMP reaches the new foot only during the double support). The shift
+// is smooth, keeps the lateral distance to the stance foot, and is frozen late in the swing.
+TEST(GaitPlanner, ResponsiveFootholdsTakeOnlyTheDcmErrorTheAnkleCannotRemove) {
+  GaitSettings gs;
+  gs.responsive_footholds = true;
+  GaitSettings off = gs;
+  off.responsive_footholds = false;
+  struct Result {
+    Eigen::Vector2d shift = Eigen::Vector2d::Zero(), error_td = Eigen::Vector2d::Zero(), left_td = Eigen::Vector2d::Zero();
+    double max_jump = 0.0, late_change = 0.0;
+  };
+  auto run = [&](const Eigen::Vector2d& e0) {  // step in place; the error e0 appears at 30 % of the first (left) swing
+    GaitPlanner p = standing(gs), ref = standing(off);
+    p.setMode(GaitMode::StepInPlace);
+    ref.setMode(GaitMode::StepInPlace);
+    Result r;
+    Eigen::Vector3d last = Eigen::Vector3d::Zero();
+    Eigen::Vector2d at_lock = Eigen::Vector2d::Zero(), e = Eigen::Vector2d::Zero();
+    const Eigen::Vector2d h(gs.foothold_cop_x, gs.foothold_cop_y);
+    const std::array<bool, 2> no{{false, false}};
+    const std::array<pinocchio::SE3, 2> soles{{sole(0.0, 0.12), sole(0.0, -0.12)}};
+    bool pushed = false;
+    const double w = ref.naturalFrequency(), dt = 0.002;
+    for (int i = 0; i * dt < gs.t_start + 0.999 * gs.t_swing; ++i) {
+      const double t = dt * i, phase = (t - gs.t_start) / gs.t_swing;
+      ref.update(t, no, soles);
+      if (phase >= 0.3 && !pushed) {
+        e = e0;
+        pushed = true;
+      } else if (pushed) {  // the exact solution over one tick, per axis; the ankle stops at zero error
+        for (int a = 0; a < 2; ++a) {
+          const double sg = e(a) >= 0.0 ? 1.0 : -1.0, m = std::abs(e(a));
+          e(a) = sg * std::max(0.0, h(a) + (m - h(a)) * std::exp(w * dt));
+        }
+      }
+      const PlanSample s = ref.sample(t);
+      const Eigen::Vector2d xi = s.com.head<2>() + s.com_vel.head<2>() / w + e;
+      p.setMeasuredDcm(xi);
+      p.update(t, no, soles);
+      const PlanSample q = p.sample(t);
+      if (!q.foot[0].stance) {
+        if (phase > 0.02) r.max_jump = std::max(r.max_jump, (q.foot[0].pose.translation() - last).norm());
+        last = q.foot[0].pose.translation();
+        if (phase <= gs.foothold_lock_phase) at_lock = p.footholdShift();
+        r.left_td = xi - (q.com.head<2>() + q.com_vel.head<2>() / w);
+      }
+    }
+    r.shift = p.footholdShift();
+    r.error_td = e;
+    r.late_change = (r.shift - at_lock).norm();
+    return r;
+  };
+  EXPECT_EQ(run(Eigen::Vector2d::Zero()).shift.norm(), 0.0);
+  const double w = standing(gs).naturalFrequency(), T = 0.7 * gs.t_swing, reach = 1.0 - std::exp(-w * T);
+  EXPECT_EQ(run({0.0, 0.95 * gs.foothold_cop_y * reach}).shift.norm(), 0.0);
+  EXPECT_EQ(run({0.95 * gs.foothold_cop_x * reach, 0.0}).shift.norm(), 0.0);
+  for (const Eigen::Vector2d& e0 : {Eigen::Vector2d(0.0, 0.020), Eigen::Vector2d(0.065, 0.0), Eigen::Vector2d(0.062, 0.018)}) {
+    const Result r = run(e0);
+    std::printf("  [responsive] DCM error (%.0f, %.0f) mm at 30 %% of the swing: without a step (%.0f, %.0f) mm at touchdown; foothold shift (%.0f, %.0f) mm, "
+                "error left against the new plan (%.0f, %.0f) mm\n", 1e3 * e0.x(), 1e3 * e0.y(), 1e3 * r.error_td.x(), 1e3 * r.error_td.y(), 1e3 * r.shift.x(),
+                1e3 * r.shift.y(), 1e3 * r.left_td.x(), 1e3 * r.left_td.y());
+    for (int a = 0; a < 2; ++a) {
+      if (e0(a) > 0.0) EXPECT_GT(r.shift(a), 0.0);
+      else EXPECT_EQ(r.shift(a), 0.0);
+    }
+    EXPECT_GT(r.error_td.norm(), 0.015);
+    EXPECT_LT(r.left_td.norm(), 0.5 * r.error_td.norm());
+    EXPECT_LE(r.shift.norm(), gs.foothold_max_shift + 1e-9);
+    EXPECT_LT(r.max_jump, 0.004);  // [m] per 2 ms tick, the swing motion included
+    EXPECT_EQ(r.late_change, 0.0);
+  }
+  // Toward the stance foot: never closer than the minimum width (at most 0.24 - 0.14 = 0.10 m inward).
+  const Result in = run({0.0, -0.05});
+  EXPECT_LT(in.shift.y(), -0.02);
+  EXPECT_GE(in.shift.y(), -(0.24 - gs.foothold_min_width) - 1e-9);
+}

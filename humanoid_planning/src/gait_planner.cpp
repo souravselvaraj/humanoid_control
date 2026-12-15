@@ -233,8 +233,35 @@ GaitPlanner::Step GaitPlanner::plannedStep(int s) const {
   return st;
 }
 
+// Moves the foothold of the step in progress by the DCM error the stance ankle cannot remove before touchdown (D-063).
+void GaitPlanner::adjustFoothold(double tau, double dt) {
+  const double w = omega(), T = std::max(0.0, current_.tau_lift + s_.t_swing - tau);
+  Eigen::Vector2d c, cv, ca, z;
+  lipReference(tau, c, cv, ca, z);
+  const Eigen::Matrix2d R = rot2(yawOf(current_.to.rotation()));
+  // The reference already contains the shift applied so far: its DCM is that of the current plan, so the error is what
+  // remains and the correction accumulates on the applied shift.
+  const Eigen::Vector2d e = R.transpose() * (xi_ - (c + cv / w));
+  const double reach = 1.0 - std::exp(-w * T), growth = std::exp(w * T);
+  const Eigen::Vector2d h(s_.foothold_cop_x * reach, s_.foothold_cop_y * reach);
+  Eigen::Vector2d want = R.transpose() * shift_;
+  for (int i = 0; i < 2; ++i) want(i) += (e(i) > 0.0 ? std::max(0.0, e(i) - h(i)) : std::min(0.0, e(i) + h(i))) * growth;
+  if (want.norm() > s_.foothold_max_shift) want *= s_.foothold_max_shift / want.norm();
+  // Lateral distance to the stance foot, on this foot's own side.
+  const int i = current_.side;
+  const Eigen::Vector2d rel = R.transpose() * (to_planned_.head<2>() - foothold_[static_cast<std::size_t>(1 - i)].translation().head<2>());
+  const double side = i == 0 ? 1.0 : -1.0;
+  want.y() = side * std::clamp(side * (rel.y() + want.y()), s_.foothold_min_width, s_.foothold_max_width) - rel.y();
+  Eigen::Vector2d step = R * want - shift_;
+  const double most = s_.foothold_rate * dt;
+  if (step.norm() > most) step *= most / step.norm();
+  shift_ += step;
+  current_.to.translation().head<2>() = to_planned_.head<2>() + shift_;
+}
+
 GaitEvents GaitPlanner::update(double t, const std::array<bool, 2>& touchdown, const std::array<pinocchio::SE3, 2>& sole) {
   GaitEvents ev;
+  const double dt_update = t - t_last_;
   t_last_ = t;
   double tau = t - offset_;
   // LIP reference state at this time on the current plan; re-anchored below on the updated plan, so the
@@ -290,12 +317,17 @@ GaitEvents GaitPlanner::update(double t, const std::array<bool, 2>& touchdown, c
       offset_ = t - (tau_td - kHoldEps);
       tau = tau_td - kHoldEps;
       if (t - hold_since_ > s_.max_late) ev.late_touchdown_timeout = true;
+    } else if (s_.responsive_footholds && s_.lip_reference && have_xi_ && !recovery_.active && phase < s_.foothold_lock_phase &&
+               dt_update > 0.0) {
+      adjustFoothold(tau, dt_update);
     }
   } else if (stepping_ && step_ <= last_step_) {
     const double tau_lift = tau_walk0_ + static_cast<double>(step_ - s0_) * cycle();
     if (tau >= tau_lift) {
       current_ = plannedStep(step_);
       current_.tau_lift = tau_lift;
+      to_planned_ = current_.to.translation();
+      shift_.setZero();
       stance_[static_cast<std::size_t>(current_.side)] = false;
       ev.liftoff[current_.side] = true;
     }

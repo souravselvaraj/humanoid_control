@@ -90,6 +90,14 @@ planning::GaitSettings gaitSettings(const common::Config& c) {
   g.com_sway = c.getDouble("gait.com_sway");
   g.lip_reference = c.getBool("gait.lip_reference", g.lip_reference);
   g.preview_steps = c.getInt("gait.preview_steps", g.preview_steps);
+  g.responsive_footholds = c.getBool("gait.responsive_footholds", g.responsive_footholds);  // D-063
+  g.foothold_cop_x = c.getDouble("gait.foothold_cop_x", g.foothold_cop_x);
+  g.foothold_cop_y = c.getDouble("gait.foothold_cop_y", g.foothold_cop_y);
+  g.foothold_max_shift = c.getDouble("gait.foothold_max_shift", g.foothold_max_shift);
+  g.foothold_min_width = c.getDouble("gait.foothold_min_width", g.foothold_min_width);
+  g.foothold_max_width = c.getDouble("gait.foothold_max_width", g.foothold_max_width);
+  g.foothold_rate = c.getDouble("gait.foothold_rate", g.foothold_rate);
+  g.foothold_lock_phase = c.getDouble("gait.foothold_lock_phase", g.foothold_lock_phase);
   return g;
 }
 
@@ -984,6 +992,12 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     std::array<bool, 2> touch{};
     std::array<pinocchio::SE3, 2> soles;
     detectTouchdown(diag_contact_state != nullptr ? *diag_contact_state : state, touch, soles);
+    if (planner_.settings().responsive_footholds) {  // D-063: the measured DCM, the state the WBC uses
+      pinocchio::centerOfMass(robot_.model(), fk_, state.q, state.v);
+      planner_.setMeasuredDcm(fk_.com[0].head<2>() + fk_.vcom[0].head<2>() / planner_.naturalFrequency());
+      st_.foothold_shift = planner_.footholdShift().norm();
+      st_.max_foothold_shift = std::max(st_.max_foothold_shift, st_.foothold_shift);
+    }
     applyGaitEvents(planner_.update(t, touch, soles));
     contactLossAndRecontact(t, touch, soles);
     recoveryStep(t, state);

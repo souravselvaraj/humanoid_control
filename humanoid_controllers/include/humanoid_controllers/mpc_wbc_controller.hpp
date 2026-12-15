@@ -69,6 +69,7 @@ struct MpcWbcStatus {
   long recontacts = 0;                 // lost contacts re-established at their footholds
   bool contact_recovering = false;     // a lost contact is being re-established (reported as recovering: bounded)
   // Recovery stepping (D-044): while standing, a DCM beyond the support polygon triggers one step.
+  double foothold_shift = 0.0, max_foothold_shift = 0.0;  // responsive footholds (D-063) [m]
   long recovery_steps = 0;
   int joint_recovery_rows = 0;         // joints the WBC's joint-limit recovery task weighted this tick (D-051)
   // Capturability of a joint hold (D-052): signed distance [m] of the DCM from the convex hull of both stance soles' CoP
