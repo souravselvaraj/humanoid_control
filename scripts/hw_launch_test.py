@@ -10,16 +10,16 @@ import numpy as np
 from hw_timing_report import load
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PREFIX = ['systemd-inhibit', '--what=sleep:idle:handle-lid-switch', '--why=robot controller', 'taskset', '-c', '0-13']
+PREFIX = ['scripts/start_controller.sh']
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps'))
+ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--plant', default='--robot-stream'); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps'))
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 failed = 0
-for how in ('ctrl_c', 'window_closed', 'sigterm_to_the_wrapper', 'regular_end'):
+for how in ('ctrl_c', 'window_closed', 'sigint_to_the_process', 'sigterm_to_the_process', 'regular_end'):
     for k in range(a.repeat):
         base = os.path.abspath(os.path.join(a.out, f'{how}_{k}'))
-        plant = subprocess.Popen([f'{a.bin_dir}/g1_dds_plant', '--duration', '14', '--log', base], stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
+        plant = subprocess.Popen([f'{a.bin_dir}/g1_dds_plant', '--duration', '14', '--log', base] + a.plant.split(), stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
         pid, terminal = pty.fork()  # the child gets its own session with this terminal, as in a terminal window
         if pid == 0:
             os.chdir(ROOT)
@@ -28,7 +28,8 @@ for how in ('ctrl_c', 'window_closed', 'sigterm_to_the_wrapper', 'regular_end'):
         t = time.monotonic_ns()
         if how == 'ctrl_c': os.write(terminal, b'\x03')
         elif how == 'window_closed': os.close(terminal)
-        elif how == 'sigterm_to_the_wrapper': os.kill(pid, signal.SIGTERM)
+        elif how == 'sigint_to_the_process': os.kill(pid, signal.SIGINT)
+        elif how == 'sigterm_to_the_process': os.kill(pid, signal.SIGTERM)
         plant.wait(timeout=60)
         if how != 'window_closed':
             try:
