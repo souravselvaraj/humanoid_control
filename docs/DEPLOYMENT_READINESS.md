@@ -60,15 +60,17 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 8. **`kill -INT` on the wrapper does not stop the controller** (above). From another window: `kill -TERM`.
 9. **No launch gate** (`--hardware`, confirmation): not built on purpose; the command channel is loopback-only.
 
-## Only the physical robot can answer (PENDING)
+## Only the physical robot can answer
+**Stage 1, read-only, was done on 2026-12-16 (`docs/HARDWARE_FINDINGS.md`).**
+
 | question | stage |
 |---|---|
-| revision (`mode_machine`), ankle mode, firmware version | 1, read-only |
-| message layout and checksum against the real firmware | 1 |
-| names, directions and zero offsets of the 23 joints; encoder noise | 1 |
-| IMU axes, noise, bias | 1 |
-| rate, gaps and clock of `rt/lowstate` over the real network | 1 |
-| who publishes on `rt/lowcmd`, and how the robot's own controller is released | 1, then Unitree's procedure |
+| revision (`mode_machine`), ankle mode | **PASS**: 4, PR. The version field reads 0.0; the firmware version is still to be read from Unitree's app |
+| message layout and checksum against the real firmware | **PASS**: no checksum fault in 0.9 million messages |
+| names and directions of the 23 joints; encoder noise | **PASS**; zero positions checked at stops for knees, wrists, elbows and ankle roll only |
+| IMU axes, noise, bias | axes **PASS**; the accelerometer bias is two to three times the simulated one: simulation to be repeated |
+| rate, gaps and clock of `rt/lowstate` over the real network | 1 000 ticks per s, longest gap 2.7 ms in 10 min, no drift; **FAIL** of our start condition, which expects a multiple of 500 messages per s (1 052 come) |
+| who publishes on `rt/lowcmd`, and how the robot's own controller is released | the robot's own `humanoid`, always; releasing it: PENDING, Unitree's procedure |
 | motor torque and speed limits, ankles in PR mode in particular | Unitree's data, then 2 |
 | **what the firmware does when commands stop, with a bad checksum, after a killed process** | 2, supported |
 | round-trip latency with the real network and firmware | 2 |

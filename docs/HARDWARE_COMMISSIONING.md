@@ -1,6 +1,6 @@
 # Physical commissioning: checklist by stage
 
-**State: stage 0 (software) only. No stage below has been authorized or done.** Every stage needs its own explicit authorization by the owner after the results of the one before have been reviewed (PLAN §13). Nothing in this repository can command a robot today: the command channel accepts only the loopback interface and refuses DDS domain 0, without any switch to lift it. Lifting it is part of stage 2 and a reviewed code change, not a convenience.
+**State: stage 1 (read-only) done on 2026-12-16, results in `docs/HARDWARE_FINDINGS.md`. No later stage has been authorized.** Every stage needs its own explicit authorization by the owner after the results of the one before have been reviewed (PLAN §13). Nothing in this repository can command a robot today: the command channel accepts only the loopback interface and refuses DDS domain 0, without any switch to lift it. Lifting it is part of stage 2 and a reviewed code change, not a convenience.
 
 **Damping is the reaction to every fault, latched until an operator arms again. It is not a recovery strategy:** a free-standing robot falls within half a second (D-052, D-068). It is meant for a robot on a support. Stages 2 to 5 are for a supported robot only; this document does not cover free standing or walking without support.
 

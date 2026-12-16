@@ -3,7 +3,7 @@
 consistency, joints that moved. Usage: scripts/readonly_report.py FILE.raw [FILE.raw ...]
        scripts/readonly_report.py --expect forward|left|turn_left FILE.raw    (one movement by hand; exit code 0 if it was that one)
 Quaternion (w, x, y, z), base in world; gyro and accelerometer in base axes (x forward, y left, z up)."""
-import re, sys
+import os, re, sys
 import numpy as np
 
 IMU = np.dtype([('q', '<f4', 4), ('g', '<f4', 3), ('a', '<f4', 3), ('rpy', '<f4', 3), ('T', '<i2'), ('p', 'u1', 2)])
@@ -14,10 +14,9 @@ NAMES = {int(s): n[:-6] for n, s in re.findall(r'\{"(\w+_joint)", (\d+)\}', open
 
 
 def read(path):
-    b = open(path, 'rb').read()
-    assert b[:8] == b'HCLOWST1' and STATE.itemsize == 2092, path
-    rec = np.dtype([('ns', '<i8'), ('s', STATE)]); n = (len(b) - 8) // rec.itemsize
-    return np.frombuffer(b, rec, n, 8)
+    assert open(path, 'rb').read(8) == b'HCLOWST1' and STATE.itemsize == 2092, path
+    rec = np.dtype([('ns', '<i8'), ('s', STATE)]); n = (os.path.getsize(path) - 8) // rec.itemsize
+    return np.memmap(path, rec, 'r', 8, (n,))  # ten minutes are 1.3 GB
 
 
 def rot(Q):

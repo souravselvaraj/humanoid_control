@@ -45,3 +45,31 @@ Owner connected the robot by cable and asked for the check. No command was sent.
 **Step 2, movements by hand:** not usable for the directions: 51 s without motion, then 4.6° backward and 4° to its right. Replaced by three short movements with a verdict each (`readonly_report.py --expect`, tested on synthetic recordings).
 
 **Steps 3 and 4 (joints, 10 min):** not done yet.
+
+## 2026-12-16, 16:38 to 17:04: movements, joints, ten minutes (`robot_20261216_163818`)
+Run by the owner; robot in zero-torque mode on its support. No command was sent.
+
+**Joints (step 3): all 23 answer with the model's name and sign,** and `dq` has the sign of the change of `q` in 99 % of the samples or more. Three joints were moved the wrong way or too little at first and repeated. The right shoulder roll was moved least (+0.10 rad against 0.08 of the next joint); its range during the session, −1.05 to +0.16, shows the same sign.
+
+**Movements (step 2):** forward +12.3°, to its left +7.8°, turned to its left +79.7°: the orientation, the gyro and (for the tilts) the accelerometer agree on direction and, within 0.7°, on size. The IMU axes are those of the model.
+
+**Zero positions,** from stops reached by hand and while hanging:
+| | reached | URDF |
+|---|---|---|
+| both knees, straight | −0.087, −0.087 | −0.087 |
+| left wrist +, right wrist − | +1.970, −1.974 | ±1.972 |
+| elbows, bent | +2.076, +2.066 | +2.094 |
+| ankle roll, left + and −, right + | +0.286, −0.257, +0.275 | ±0.262 |
+- The zeros of knees, wrists and elbows fit the model to about 0.02 rad or better. The ankle roll joints go 0.01 to 0.02 rad beyond the URDF range. The other joints were not taken to a stop, so their zeros are not checked.
+
+**Ten minutes untouched (step 4):** 1 052.6 messages per s on a 1 000.00 Hz tick, **longest gap 2.7 ms, none over 3 ms**, no measurable drift against the laptop's clock, no fault code, 33 to 44 °C, 51.2 V. Gyro bias −3.2, 1.4, −2.0 mrad/s; heading drift −0.2 mrad/s.
+
+**Orientation against accelerometer: an offset fixed in the robot.** Over headings from 17° to 102° the direction of the accelerometer differs from the orientation's by +9 and −16 mrad in body axes, with a spread of 2.5 and 1.4 mrad; seen in the world it would spread by 3 and 7. So it is a constant of the sensor (an accelerometer bias of about +0.09 and −0.15 m/s², or a small misalignment), not a wrong vertical. It is two to three times the 0.05 m/s² used in the simulations.
+
+## What has to happen before any command
+1. **Start condition:** count ticks that advance, not messages (1 052 per s would be refused). Then the acceptance again, with a simulated robot that sends like the real one (every 0.95 ms, tick in ms).
+2. **Estimator:** simulation with the measured biases (accelerometer 0.09 and 0.15 m/s², gyro 3 mrad/s) before they are met for real.
+3. **The certifier's limits** (owner's decision), with Unitree's motor data if they can be had.
+4. **Unitree's procedure for releasing the robot's own controller** (`humanoid` publishes on `rt/lowcmd` all the time), and what its firmware does when commands stop.
+5. The launch gate and the support arrangement (`docs/HARDWARE_COMMISSIONING.md`, between stages 1 and 2).
+
