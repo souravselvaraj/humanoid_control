@@ -1,5 +1,6 @@
-// Read-only DDS subscription to a G1's rt/lowstate (M12; Unitree SDK2). This library contains no publisher: a program that
-// links only humanoid_hw_observer cannot send a motor command. (DDS discovery itself sends participant announcements.)
+// Read-only DDS subscription to a G1's rt/lowstate (M12; Unitree SDK2). This library contains no LowCmd code: a program
+// that links only humanoid_hw_observer cannot send a motor command. (It is not silent on the network: DDS discovery
+// announces the participant, and the SDK's generic channel template carries an unused LowState writer.)
 #pragma once
 
 #include "humanoid_hw/wire.hpp"

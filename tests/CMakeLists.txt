@@ -164,5 +164,5 @@ target_link_libraries(test_hw_wire PRIVATE humanoid_hw humanoid_model)
 # The DDS side over loopback, against a simulated robot (needs the Unitree SDK2).
 if(HC_WITH_SDK2)
   humanoid_add_serial_test(test_hw_dds humanoid_hw/test_hw_dds.cpp)
-  target_link_libraries(test_hw_dds PRIVATE humanoid_hw_command humanoid_hw_observer)
+  target_link_libraries(test_hw_dds PRIVATE humanoid_hw_command humanoid_hw_observer unitree_sdk2)
 endif()

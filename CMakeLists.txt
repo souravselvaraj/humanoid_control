@@ -53,7 +53,7 @@ add_subdirectory(humanoid_estimation)
 add_subdirectory(humanoid_safety)
 add_subdirectory(humanoid_wbc)
 add_subdirectory(humanoid_controllers)
-add_subdirectory(humanoid_hw)
+add_subdirectory(humanoid_hw)  # M12; DDS parts only with HC_WITH_SDK2
 if(HC_WITH_MUJOCO)
   add_subdirectory(humanoid_mujoco)
   add_subdirectory(apps)

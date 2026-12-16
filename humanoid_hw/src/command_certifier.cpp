@@ -11,8 +11,8 @@ std::string describeCommandFaults(std::uint32_t mask) {
   static constexpr std::pair<std::uint32_t, const char*> names[] = {
       {kCmdCrc, "checksum"}, {kCmdHeader, "header (mode_machine, mode_pr)"}, {kCmdNonFinite, "non-finite value"}, {kCmdSlot, "motor slot"},
       {kCmdPosition, "position target"}, {kCmdVelocity, "velocity target"}, {kCmdGain, "gain"}, {kCmdFeedforward, "feed-forward torque"},
-      {kCmdTorque, "predicted torque"}, {kCmdTorqueStep, "torque step"}, {kCmdStateStale, "state missing or old"}, {kCmdSequence, "command timing"},
-      {kCmdTilt, "base tilt"}, {kCmdNotArmed, "not armed"}};
+      {kCmdTorque, "predicted torque"}, {kCmdTorqueStep, "torque step"}, {kCmdStateStale, "state missing or old"}, {kCmdStale, "command old, repeated or late"},
+      {kCmdTilt, "base tilt"}, {kCmdNotArmed, "not armed"}, {kCmdReserved, "reserved field not zero"}};
   std::string out;
   for (const auto& [bit, name] : names)
     if (mask & bit) out += (out.empty() ? "" : ", ") + std::string(name);
@@ -31,11 +31,25 @@ CommandCertifier::CommandCertifier(CertifierSettings settings) : s_(std::move(se
   if (used == 0) throw std::invalid_argument("CommandCertifier: no slots");
 }
 
-void CommandCertifier::observe(const LowStateImage& state, std::int64_t now_ns) {
-  if (crcOf(state) != state.crc) return;  // not a state: the age check will notice
+bool CommandCertifier::observe(const LowStateImage& state, std::int64_t receive_ns) {
+  if (crcOf(state) != state.crc || state.mode_machine != s_.mode_machine || state.mode_pr != 0) return false;
+  double q2 = 0.0;
+  for (float x : state.imu.quaternion) q2 += static_cast<double>(x) * static_cast<double>(x);
+  if (!(std::abs(q2 - 1.0) < 0.02)) return false;
+  for (std::size_t i = 0; i < kSlots; ++i)
+    if (s_.limits[i].used && !(std::isfinite(state.motor[i].q) && std::isfinite(state.motor[i].dq))) return false;
+  if (have_state_) {
+    const std::uint32_t step = state.tick - state_.tick;  // modulo 2^32
+    if (step == 0 || (step > 0x80000000u && armed_)) return false;
+  }
   state_ = state;
-  state_ns_ = now_ns;
+  state_ns_ = receive_ns;
   have_state_ = true;
+  return true;
+}
+
+bool CommandCertifier::stateFresh(std::int64_t now_ns) const {
+  return have_state_ && now_ns >= state_ns_ && 1e-9 * static_cast<double>(now_ns - state_ns_) <= s_.max_state_age_s;
 }
 
 double CommandCertifier::tilt() const {
@@ -66,7 +80,7 @@ bool CommandCertifier::isDamping(const LowCmdImage& c) {
   return true;
 }
 
-std::uint32_t CommandCertifier::check(const LowCmdImage& c, std::int64_t now_ns, Certificate& out) {
+std::uint32_t CommandCertifier::check(const LowCmdImage& c, const CommandStamp& stamp, std::int64_t now_ns, Certificate& out) {
   std::uint32_t f = 0;
   auto fault = [&](std::uint32_t bit, int slot) {
     f |= bit;
@@ -74,18 +88,22 @@ std::uint32_t CommandCertifier::check(const LowCmdImage& c, std::int64_t now_ns,
   };
   if (crcOf(c) != c.crc) fault(kCmdCrc, -1);
   if (c.mode_machine != s_.mode_machine || c.mode_pr != 0) fault(kCmdHeader, -1);
+  if (c.pad[0] != 0 || c.pad[1] != 0 || c.reserve != std::array<std::uint32_t, 4>{}) fault(kCmdReserved, -1);
   const bool damping = isDamping(c);
   if (!damping && !armed_) fault(kCmdNotArmed, -1);
-  const bool fresh = have_state_ && now_ns >= state_ns_ && 1e-9 * static_cast<double>(now_ns - state_ns_) <= s_.max_state_age_s;
   if (!damping) {
-    if (!fresh) fault(kCmdStateStale, -1);
-    if (command_ns_ != 0 && (now_ns <= command_ns_ || 1e-9 * static_cast<double>(now_ns - command_ns_) > s_.max_command_gap_s)) fault(kCmdSequence, -1);
+    if (!stateFresh(now_ns)) fault(kCmdStateStale, -1);
+    const bool current = now_ns >= stamp.t_ns && 1e-9 * static_cast<double>(now_ns - stamp.t_ns) <= s_.max_command_age_s;
+    const bool follows = !have_last_ || (stamp.seq > last_.seq && stamp.t_ns > last_.t_ns &&
+                                         1e-9 * static_cast<double>(stamp.t_ns - last_.t_ns) <= s_.max_command_gap_s);
+    if (!current || !follows) fault(kCmdStale, -1);
     if (have_state_ && !(tilt() <= s_.max_tilt_rad)) fault(kCmdTilt, -1);
   }
   for (int i = 0; i < kSlots; ++i) {
     const auto k = static_cast<std::size_t>(i);
     const MotorCmdImage& m = c.motor[k];
     const SlotLimits& l = s_.limits[k];
+    if (m.pad[0] != 0 || m.pad[1] != 0 || m.pad[2] != 0 || m.reserve != 0) fault(kCmdReserved, i);
     if (!l.used) {
       if (m.mode != 0 || m.q != 0.0f || m.dq != 0.0f || m.tau != 0.0f || m.kp != 0.0f || m.kd != 0.0f) fault(kCmdSlot, i);
       continue;
@@ -107,36 +125,36 @@ std::uint32_t CommandCertifier::check(const LowCmdImage& c, std::int64_t now_ns,
     const double ratio = std::abs(tau) / static_cast<double>(l.tau_max);
     out.max_torque_ratio = std::isfinite(ratio) ? std::max(out.max_torque_ratio, ratio) : 1e9;
     if (!(ratio <= 1.0)) fault(kCmdTorque, i);
-    if (have_torque_ && !(std::abs(tau - torque_[k]) <= s_.max_torque_step * static_cast<double>(l.tau_max))) fault(kCmdTorqueStep, i);
+    if (have_last_ && !(std::abs(tau - torque_[k]) <= s_.max_torque_step * static_cast<double>(l.tau_max))) fault(kCmdTorqueStep, i);
     torque_[k] = tau;
   }
-  have_torque_ = !damping && have_state_;
   return f;
 }
 
-Certificate CommandCertifier::certify(LowCmdImage& cmd, std::int64_t now_ns) {
+Certificate CommandCertifier::certify(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns) {
   Certificate out;
-  out.faults = check(cmd, now_ns, out);
+  out.faults = check(cmd, stamp, now_ns, out);
   out.passed = out.faults == 0;
   if (out.passed) {
     ++certified_;
+    // Damping interrupts the sequence: the next command is not compared with one from before it.
+    have_last_ = !isDamping(cmd);
+    last_ = stamp;
   } else {
     ++rejected_;
     latched_ |= out.faults;
     armed_ = false;
-    have_torque_ = false;
+    have_last_ = false;
     cmd = dampingCommand();
   }
-  command_ns_ = now_ns;
   return out;
 }
 
 bool CommandCertifier::arm(std::int64_t now_ns) {
-  const bool fresh = have_state_ && now_ns >= state_ns_ && 1e-9 * static_cast<double>(now_ns - state_ns_) <= s_.max_state_age_s;
-  if (!fresh || state_.mode_machine != s_.mode_machine || !(tilt() <= s_.max_tilt_rad)) return false;
+  if (!stateFresh(now_ns) || !(tilt() <= s_.max_tilt_rad)) return false;
   armed_ = true;
   latched_ = 0;
-  have_torque_ = false;
+  have_last_ = false;
   return true;
 }
 

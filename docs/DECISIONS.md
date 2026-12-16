@@ -1940,3 +1940,27 @@ Owner request of 2026-12-15, started after the D-060 validation was complete. De
 **Closed-loop protocol.** Four arms on one binary, references and EKF of the D-060 profile, sensor axis (twice the nominal noise, biases), lockstep, fresh seeds 601–650: (A) 0.1 m/s, RTI-1, 30 s; (B) 0.3 m/s, RTI-1, 20 s; (C) 0.4 m/s, RTI-2, 30 s; (D) 0.5 m/s, RTI-2, 20 s, a speed at which the profile is not validated (one exploratory EKF run with Euler fell); (E) pushes of 10 N s at 0.3 m/s, RTI-2, ground truth, 4 directions × 8 onsets.
 **Latency:** request → publication, realtime with the WBC, exclusive machine, interleaved, RTI-1 and RTI-2, the pinned 3-thread profile and serial.
 **A method replaces Euler in the profile only if** it has no more falls and no more stops than Euler on A, B and C, is not worse on D and E together, and its RTI-2 P99 in the pinned profile stays below 16 ms. Differences are reported with exact paired tests. No setting is tuned between arms.
+
+## D-067 Hardware interface: architecture, dependency, and what has been checked (2026-12-15; simulation only)
+Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated against simulation before any actuation. **Nothing has been connected to a robot or a Jetson.** The owner asked for this after the numerical experiments and the freeze of a deployment configuration; the SDK-free layer was started in parallel with the last experiments. The launch gate (`--hardware --i-understand`, configuration hash, PLAN §13) is not built and waits for that freeze.
+
+**Dependency: Unitree SDK2** (`HC_WITH_SDK2`, off by default, preset `release-sdk2`). Needed because the robot speaks CycloneDDS with Unitree's IDL types. The vendor ships unversioned binaries installed in `/usr/local`, so `cmake/UnitreeSdk2.cmake` pins them by SHA-256 against commit 21d0a3b (libunitree_sdk2, the bundled CycloneDDS 0.10.2 C and C++ libraries, the two message headers) and refuses anything else. x86_64 only. Control libraries and benchmark programs do not link it.
+
+**Libraries**
+| library | contains | cannot |
+|---|---|---|
+| `humanoid_hw` | message images, checksum, slots by joint name, state decoding, command certifier | open a network connection |
+| `humanoid_hw_observer` | subscription to `rt/lowstate` | send a motor command (no LowCmd code in it; DDS discovery does announce the participant) |
+| `humanoid_hw_command` | `LowCmdChannel`, `DdsRobotIO`, the simulated robot's side | use any interface but `lo`; use DDS domain 0, the robot's. No flag, variable or build option lifts this. |
+
+- *Correction:* the message of commit 7cec555 can be read as if domain 0 were allowed; it is refused, like every interface but loopback.
+
+**Command path.** The control thread packs and stamps a command and hands it over through a triple buffer; a writer thread owns the certifier and the publisher and certifies immediately before the DDS write. The certifier judges the packed bytes, shares no code with the controllers or the safety supervisor, never repairs a command, and latches: a fault becomes damping until an explicit re-arm. It checks checksum, header, padding and reserved fields (zero), slots, finite values, position, velocity, gain and torque envelopes, the torque change between commands, tilt, the age of the command and the age of the state.
+- *Found in review, fixed before use:* the first version (7cec555) took the state from another thread without synchronization, accepted a state stream that repeats one message, measured the writer's rhythm instead of the command's age (a dead control thread's last command would have passed forever), and ignored padding, which is not transmitted and would have broken the checksum at the receiver.
+
+**Checked**
+- Checksum: against integer polynomial division (which reproduces the published check value of CRC-32/MPEG-2), and checksum plus field layout against Unitree's own Python SDK on patterned messages (`scripts/hw_crc_vectors.py`); field offsets against the SDK's C++ messages.
+- Loopback DDS: messages arrive byte for byte. A control thread that stops, a state stream that stops, repeats one message or loses its orientation: damping on the robot's side after 10–12 ms (limit 10 ms), and it stays.
+- 200 000 corrupted commands with valid checksums: 47 975 harmless ones passed, the others became damping, none left the envelope.
+
+**Not known, not assumed:** whether the firmware checks the checksum and what it does on a mismatch; what it does when commands stop; the unit and rate of `tick`; the robot's revision (`mode_machine`); ankle torque limits in PR mode; `tau_est` quality. The certifier's torque envelope is a fraction of the URDF's limits because the motors' own limits are not known.

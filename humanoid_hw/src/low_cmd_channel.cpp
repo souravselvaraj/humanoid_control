@@ -31,9 +31,9 @@ LowCmdChannel::LowCmdChannel(int domain, const std::string& interface, CommandCe
 LowCmdChannel::~LowCmdChannel() {
   if (impl_ && impl_->publisher) impl_->publisher->CloseChannel();
 }
-Certificate LowCmdChannel::send(LowCmdImage& cmd, std::int64_t now_ns) {
+Certificate LowCmdChannel::send(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns) {
   cmd.crc = crcOf(cmd);
-  const Certificate c = certifier_.certify(cmd, now_ns);
+  const Certificate c = certifier_.certify(cmd, stamp, now_ns);
   toSdk(cmd, impl_->message);
   impl_->publisher->Write(impl_->message);
   return c;

@@ -5,13 +5,13 @@ add_library(humanoid_hw src/command_certifier.cpp src/state_receiver.cpp src/wir
 target_include_directories(humanoid_hw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(humanoid_hw PUBLIC humanoid_common PRIVATE humanoid_warnings)
 
-# The DDS side (Unitree SDK2 with its bundled CycloneDDS). Two libraries on purpose: the observer has no publisher, so a
-# read-only program cannot command motors; the command channel refuses everything but the loopback interface.
+# The DDS side (Unitree SDK2 with its bundled CycloneDDS). Two libraries on purpose: the observer contains no
+# motor-command code, so a program that links only it cannot command motors; the command channel refuses everything but the loopback interface.
 if(HC_WITH_SDK2)
-  find_package(unitree_sdk2 REQUIRED CONFIG)
+  include(${CMAKE_SOURCE_DIR}/cmake/UnitreeSdk2.cmake)
   add_library(humanoid_hw_observer src/low_state_observer.cpp)
   target_link_libraries(humanoid_hw_observer PUBLIC humanoid_hw PRIVATE unitree_sdk2 humanoid_warnings)
-  add_library(humanoid_hw_command src/low_cmd_channel.cpp)
+  add_library(humanoid_hw_command src/dds_robot_io.cpp src/low_cmd_channel.cpp)
   target_link_libraries(humanoid_hw_command PUBLIC humanoid_hw_observer PRIVATE unitree_sdk2 humanoid_warnings)
   foreach(t humanoid_hw_observer humanoid_hw_command)  # the SDK's headers are not warning-clean
     target_include_directories(${t} SYSTEM PRIVATE $<TARGET_PROPERTY:unitree_sdk2,INTERFACE_INCLUDE_DIRECTORIES>)

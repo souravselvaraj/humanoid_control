@@ -3,8 +3,8 @@
 //
 // The robot's checksum runs over the memory of the C++ message, padding included. The SDK's message classes leave that
 // padding uninitialized, so a checksum taken over them (as in the SDK's examples) depends on stack contents. These images
-// name every padding byte and zero it; the message is copied field by field (humanoid_hw_dds), and the sizes and offsets are
-// checked against the SDK's types at compile time there.
+// name every padding byte and zero it, as Unitree's Python SDK does; the message is copied field by field. Sizes are checked
+// against the SDK's types at compile time, field offsets in test_hw_dds, checksums against the Python SDK in test_hw_wire.
 #pragma once
 
 #include <array>

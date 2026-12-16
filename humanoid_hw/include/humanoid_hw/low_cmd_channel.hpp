@@ -1,6 +1,6 @@
 // Motor commands over DDS (M12; Unitree SDK2) - SIMULATION ONLY.
 //
-// The constructor refuses every network interface but the loopback "lo" and the robot's DDS domain 0. There is no flag, no
+// The constructor refuses every network interface but the loopback "lo", and refuses the robot's DDS domain, 0. There is no flag, no
 // environment variable and no build option that lifts this: commanding the physical robot is a later, separately authorized
 // change (PLAN §13). Every command passes the CommandCertifier; there is no way to publish an uncertified one.
 #pragma once
@@ -23,7 +23,8 @@ class LowCmdChannel {
   LowCmdChannel& operator=(const LowCmdChannel&) = delete;
 
   // Seals (checksum), certifies and publishes; what goes out is `cmd` or, on any fault, damping. Returns the certificate.
-  Certificate send(LowCmdImage& cmd, std::int64_t now_ns);
+  // One thread (the certifier's); may allocate and block: never the control thread (DdsRobotIO has a writer thread).
+  Certificate send(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns);
 
  private:
   struct Impl;
