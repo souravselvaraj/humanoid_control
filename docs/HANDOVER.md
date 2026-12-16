@@ -33,6 +33,21 @@ Details live in `docs/PROGRESS.md`, `docs/DECISIONS.md` (D-021 … D-046), `docs
 - **EKF observability** computed (D-055). **Faster walking** (D-056): 0.4 m/s on ground truth with RTI-2; on the EKF it falls, located in the WBC's use of the estimated orientation; open.
 - **Not done:** HPIPM warm starting or state reuse (HPIPM is now about 70 % of an RTI-2 request); the Jetson; any hardware step.
 
+**Update of 2026-12-16 (laptop deployment; D-066 to D-070).** Start with `docs/DEPLOYMENT_READINESS.md`.
+- **The controller runs over Unitree's DDS topics against a simulated robot,** 500 Hz counted by the robot, missing commands at most 0.001 % over 10 min, damping within 11 ms of every injected fault. Loopback only; **nothing has been connected to the robot.**
+- **Frozen configurations:** `deployment/laptop_v1` (its certifier stops normal walking in 7 of 40 simulated minutes) and `laptop_v2` (one number changed; 1 stop in 200 minutes of all tasks). The owner decides.
+- **Operating condition:** a laptop without other heavy programs. Stalls come from competition for the CPU, not from memory, swap or heat.
+- **Next step:** the read-only session with the robot (`docs/HARDWARE_READONLY.md`), run by the owner. It sends no command.
+- **Profile C** (`config/profile_c.conf`): the owner's choice for 0.2 to 0.4 m/s; not part of the deployment. It falls more often after a sensor outage (D-068).
+- **Research closed or parked:** integration (Euler stays, D-066), QP warm start (D-059), planner–WBC consistency (branch, rejected, D-069). Seed sets of D-061 and D-062 are not done.
+
+```bash
+# the controller against the simulated robot, two terminals (or scripts/hw_sim_matrix.py)
+build/release-sdk2/apps/g1_dds_plant --duration 60 --log /tmp/run
+taskset -c 0-13 build/release-sdk2/apps/g1_dds_control --deployment humanoid_examples/humanoid_g1/deployment/laptop_v2 --vx 0.1 --duration 65 --log /tmp/run
+python3 scripts/hw_timing_report.py /tmp/run
+```
+
 ## 1. What runs
 The G1 EDU 23-DoF (rev_1_0 model) does the following in MuJoCo:
 

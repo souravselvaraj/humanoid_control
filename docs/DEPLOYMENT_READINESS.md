@@ -5,7 +5,7 @@
 ## Verdict
 - **The software is ready for the read-only session** (`docs/HARDWARE_READONLY.md`), which sends no command.
 - **It is not cleared to command a robot.** That needs the items marked PENDING below, the launch gate, and the owner's authorization for each stage (`docs/HARDWARE_COMMISSIONING.md`).
-- **Two command envelopes are on the table; the owner decides.** `laptop_v1` stops normal walking about every 6 to 25 minutes. `laptop_v2` differs in one number and does not.
+- **Two command envelopes are on the table; the owner decides.** Both can stop the robot without need: `laptop_v1` in 7 of 40 simulated minutes of walking; `laptop_v2`, which differs in one number, in 1 of 200 minutes of all tasks. On a support an unneeded stop costs a restart. A free-standing robot falls.
 
 ## What was judged
 | | |
@@ -38,19 +38,17 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 | Overload that begins during the run | PASS (safe) | PASS (safe) | **damping: the robot falls** in 9 of 9 valid runs |
 | Half of the CPUs busy | **FAIL** | PASS | one gap of 20.9 ms in 12 runs of 20 s, see defect 2 |
 | Standing for 10 min; walking for 10 min | PASS | PASS | missing ≤ 0.001 %, longest gap 4.4 ms |
-| **Certifier leaves normal walking alone** | **FAIL** | PASS² | v1: 7 of 40 one-minute runs in lockstep stopped; over DDS 98.9 % of the bound used in 33 min |
+| **Certifier never stops normal operation** (lockstep, one-minute runs) | **FAIL** (7 of 80) | **FAIL, rare** (1 of 200) | v1: torque change at ankle roll and waist yaw, all while walking (7 of 40). v2, fresh seeds: 0 of 120 walking, 1 of 20 sideways: right knee 78 N m for 18 ms, limit 72, URDF 139 |
 | MPC request to publication, P99 ≤ 16 ms | PASS | PASS | 10.5 ms walking, 8.0 ms standing (10 min) |
-| Test suite, sanitizers, compiler warnings | SUITE | SUITE | |
+| Test suite, sanitizers, compiler warnings | PASS | PASS | 265 of 265 tests with assertions, no compiler warnings; ThreadSanitizer: no report on our data; address and undefined-behaviour sanitizers: no report in the hardware interface, supervisor and estimator (8 test programs). Not covered by the latter two: the MPC, the WBC and the controller program (their build needs more memory than was free) |
 | Damping after SIGKILL or a crash | PENDING | PENDING | impossible in software; depends on the firmware |
 
-² MARGIN
-
-**The pass of `laptop_v1` in the scenario matrix does not outweigh its failure in the statistics:** the matrix holds 33 minutes of normal operation, the statistics 80.
+**A pass in the scenario matrix does not outweigh a failure in the statistics:** the matrix holds 33 minutes of normal operation per configuration, the statistics 80 and 200. Over DDS `laptop_v1` came to 98.9 % of its bound without being stopped. For `laptop_v2`, one stop in 200 minutes means: anything up to about one in 36 minutes is compatible with it (95 %).
 
 **Runs that were repeated, and why.** (a) `every_one_twice` was first judged FAIL because the judge counted a state sent twice as two; the reference is now the robot's 2 ms slot, which is stricter elsewhere; same logs, no new runs. (b) `overload_during_the_run` and `allocation_churn`: 4 runs never started, because the overload of the run before was still in the 10 s average; the whole load group was repeated with a pause of 40 s. In that repetition `cpu_load` failed once for `laptop_v1`. The binary is the same, so the event belongs to the laptop and not to that configuration.
 
 ## Open software defects and limits
-1. **`laptop_v1`: the certifier's torque-change bound is too tight** (above). Needs the owner's decision.
+1. **The certifier's limits come from too little data** (27 runs of 15 s) and stop normal operation: `laptop_v1` often, `laptop_v2` rarely (above). The limits are not the motors' either, so they will have to be set again when Unitree's data are known. For commissioning on a support a tight envelope is the safer error. **The owner decides** between v1, v2 and new limits; nothing was changed after the fact.
 2. **A rare hiccup of the whole laptop:** once, with half of the CPUs busy, all processes (the simulated robot's too) were late for 20 ms. Cause unknown. Not seen again in 30 min beside 2, 4 and 8 busy CPUs, nor in 40 min on an idle laptop. At ordinary priority nothing excludes it.
 3. **An overloaded laptop ends in damping.** Established cause: competition for the CPU (D-070). Real-time priority would address it; untested, privileged, the owner's decision.
 4. **MPC requests over 20 ms while standing** (0.1–0.2 %): the MPC thread lands on one of the two low-power cores. `taskset -c 0-13` before the command removes them (0 of 14 838 requests against 22 of 14 837). Late plans were used on arrival, none was lost. The acceptance runs were made without it.
@@ -86,4 +84,4 @@ python3 scripts/certifier_margin.py OUT --deployment $D                         
 python3 scripts/hw_stall_study.py OUT --deployment $D --arms idle,cpu8,cpu16,cpu16+pin,cpu16+excl --repeat 4
 python3 scripts/hw_timing_report.py OUT/walk_10min_0                                            # latencies of one run
 ```
-The judge used is the one of the commit that contains this file (`scripts/hw_timing_report.py` counts 2 ms slots since then).
+Between `06d0309` and the commit of this file the code that was judged changed in one comment only. The judge used is the one of the commit that contains this file (`scripts/hw_timing_report.py` counts 2 ms slots since then).

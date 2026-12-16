@@ -434,3 +434,15 @@ An independent source review raised ten findings. Each was reproduced or verifie
 - [M] Latency: BENCHMARKS.
 
 **Not done from the owner's list (stated):** seed sets for D-059, D-061, D-062; optimized footholds and contact timing inside the MPC; self-collision avoidance; upper-body freedom; a recovery strategy for prolonged sensing loss; the launch gate for hardware.
+
+## Laptop deployment preparation (2026-12-16; owner request of 2026-12-16)
+| item | state | commit | decision |
+|---|---|---|---|
+| (2) Pacing of the control loop | **fixed, for the second time.** The first correction skipped 1 to 26 % of the control periods while every scenario "passed". `TickPacer` with injected time and ten unit tests; frequency counted on the robot's side: 500 Hz, ≤ 0.001 % missing in 10 min, clocks 300 ppm apart followed without drift | f9e06ed | D-067 |
+| (3) Stalls | **cause established by experiment:** competition for the CPU. Not memory, swap, heat; pinning and locked memory do not help. The controller refuses to start on a busy laptop. No privileged change made | 06d0309 | D-070 |
+| (4) Revalidation | criteria written first; 256 runs per the matrix plus a repeated load group. both pass the scenarios; **both certifiers can stop normal operation**: `laptop_v1` in 7 of 40 min of walking, `laptop_v2` in 1 of 200 min | 5e6314c | D-070, DEPLOYMENT_READINESS |
+| (5) Interface review | six gaps closed (closed terminal, hanging writer, refused writes, motor faults, start posture, state rate); other publishers detected; layout, checksum, slots, semantics checked against Unitree's sources | f9e06ed, 06d0309 | D-067, D-070 |
+| (6) Commissioning | read-only session with raw recording, replay and guided joint check, rehearsed; checklist by stage with its own authorizations | 30b9ea7 | – |
+| (1) Latency | per stage over DDS and for the MPC alone; no deadline missed walking for 10 min, 0.1–0.2 % late (none lost) while standing, caused by the low-power cores | 5e6314c | BENCHMARKS |
+| (7) Integrators | closed: midpoint and hybrid meet the rule, no benefit, Euler stays | 5e6314c | D-066 |
+| (7) QP warm start | closed: **rejected** by its fixed rule (more rejected plans on all four seed sets, rare requests of 42 to 49 ms) although the median falls by 13 to 36 % | this commit | D-059 |

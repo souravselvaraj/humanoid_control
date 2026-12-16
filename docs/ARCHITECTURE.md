@@ -69,8 +69,9 @@ humanoid_hw/                        Unitree G1 hardware interface (M12, D-067; S
                                     wire (byte images of LowCmd/LowState, CRC-32, motor slots by joint name),
                                     state_receiver (LowState -> RobotObservation, named faults, stream timing),
                                     command_certifier (independent last check of the packed bytes; fault -> damping, latched),
-                                    deployment (frozen configuration directory, SHA-256 manifest);
-                                    with HC_WITH_SDK2: low_state_observer (read-only), low_cmd_channel (loopback only),
+                                    deployment (frozen configuration directory, SHA-256 manifest),
+                                    tick_pacer (when the control loop runs), joint_guide (read-only session);
+                                    with HC_WITH_SDK2: low_state_observer, publisher_watch (read-only), low_cmd_channel (loopback only),
                                     dds_robot_io : common::RobotIO (receive / control / writer threads)
 apps/g1_hw_observe.cpp              read-only report on rt/lowstate (links no motor-command code)
 apps/g1_dds_plant.cpp               MuJoCo G1 behind Unitree's DDS topics, real time, loopback
@@ -85,7 +86,7 @@ humanoid_examples/humanoid_g1/
   config/wbc.conf, wbc_weighted.conf  WBC levels, weights, gains (hierarchical / weighted)
   config/mpc.conf                   MPC, gait and policy settings (merged over a WBC configuration)
   config/profile_c.conf             overlay for walking faster than 0.1 m/s (D-060; not the default)
-  deployment/laptop_v1/             frozen conservative configuration with manifest (D-067)
+  deployment/laptop_v1/, laptop_v2/ frozen conservative configurations with manifest (D-067, D-070)
 tools/replay.py                     OPTIONAL (uv group viz): render/view qpos logs with MuJoCo 3.17.0 (D-027)
 
 tests/                              one GoogleTest executable per file, by module:
@@ -149,9 +150,12 @@ humanoid_test_support            (tests and benchmarks only) -> humanoid_optimiz
                                                          +---------------- state image ------------+-> CommandCertifier -> DDS
  rt/lowcmd    <----------------------------------------------------------------------------------------- certified, or damping
 ```
-- The control thread exchanges triple buffers only: no DDS call, no allocation, no lock. It sleeps on a semaphore until the next state arrives and ticks at 3 ms without one.
+- The control thread exchanges triple buffers only: no DDS call, no allocation, no lock.
+- **Pacing (`TickPacer`, D-067).** The robot's clock sets the rhythm. Every tick belongs to a 2 ms slot of the arrival schedule, which follows the arrivals slowly; it starts on the slot's state, or 1 ms after its expected time on the newest one there is. Slots gone by are skipped, never caught up. Controller time is the schedule, on the same host clock as the observations and the supervisor.
 - The writer owns the certifier and the publisher. A command is judged by its own time stamp, so a control thread that stops ends in damping after 10 ms; so does a state stream that stops, repeats itself or fails its checks. The certifier stays there until it is armed again.
-- The program's end, an interrupt included, sends damping last. A killed process cannot; what the firmware does then is unknown.
+- `PublisherWatch` (DDS discovery, no message type) counts the publishers on `rt/lowcmd`: the controller does not arm, and disarms, while anyone else is one.
+- It starts only upright, still, in the standing posture, without motor faults, on a steady stream of 500 states per s (or a multiple), and on a laptop whose tasks do not wait for a CPU.
+- The program's end, an interrupt, SIGTERM or a closed terminal included, sends damping last. A killed process cannot; what the firmware does then is unknown.
 
 ## MPC execution and timing (D-053)
 - **Threads.** The control (RT) thread runs the 500 Hz tick; the MPC worker runs `CentroidalMpc::update` on the latest request (triple buffers, D-038); with `mpc.threads > 1` the worker is the caller of a persistent `common::WorkerPool` whose helpers run the stage-local regions of each request (evaluation, linearization, equality projection and recovery, KKT check, gate evaluations). The HPIPM Riccati recursion stays on the worker. Helpers spin while a request is in flight (`pool_hold`) and sleep between requests. Thread affinity is optional and unprivileged (`--cpu-rt`, `--cpu-mpc`, `mpc.thread_cpus`).

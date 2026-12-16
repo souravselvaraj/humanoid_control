@@ -7,6 +7,14 @@
 ## Stage 0: software (this laptop, simulated robot)
 Acceptance: `docs/DEPLOYMENT_ACCEPTANCE.md`; results and open items: `docs/DEPLOYMENT_READINESS.md`.
 
+### The laptop, every time a controller runs
+- [ ] No other heavy program. The controller refuses to start while tasks wait for a CPU more than 2 % of the time; it cannot prevent a program from starting later (the robot then gets damping).
+- [ ] On mains power; not allowed to sleep: a sleeping laptop stops sending commands, and what the robot does then is unknown. Start it like this (no privileges; keeps the MPC off the two low-power cores, D-070):
+  ```bash
+  systemd-inhibit --what=sleep:idle:handle-lid-switch --why="robot controller" taskset -c 0-13 build/release-sdk2/apps/g1_dds_control --deployment DIR ...
+  ```
+- [ ] Ctrl-C, closing the terminal or ending the program sends damping last. `kill -9`, a crash, a power cut and a pulled cable do not.
+
 ## Stage 1: read-only observation (`docs/HARDWARE_READONLY.md`)
 No command is sent; DDS discovery announces the laptop.
 - [ ] Robot revision: `mode_machine` = 4, otherwise stop: the model, the masses and the limits are another robot's.

@@ -1849,6 +1849,16 @@ Chosen on seeds 3–12 and 133 only (the barrier value μ); confirmed on the set
 - The median falls by 13 to 36 %, but criterion 4 fails: for walking without noise the P99 of RTI-1 is *higher* with the warm start (8.5 against 7.4 ms). Rare requests take 42 to 49 ms.
 - Rejected plans go up, with RTI-2 from none to 14 and 20: criterion 3 fails on these runs already.
 
+**D-059 seed sets and conclusion (2026-12-16; `bench_results/d59_val`; binary and configuration of D-060, whose cold runs are the reference; three of them repeated and identical).**
+| set | cold: walk/stop/fall [rejected plans] | warm |
+|---|---|---|
+| 101–200, 60 s, RTI-1 | 95/5/0 [1969] | 95/5/0 [**2046**] |
+| 101–200, 60 s, RTI-2 | 100/0/0 [0] | 100/0/0 [**260**] |
+| 201–300, 30 s, RTI-1 | 99/1/0 [899] | 99/1/0 [**937**] |
+| 201–300, 30 s, RTI-2 | 100/0/0 [0] | 100/0/0 [**145**] |
+- The outcome is the same on every one of the 400 seeds. Criterion 3 (no more rejected plans) fails on all four sets, criterion 4 (lower P99) fails for walking without noise at RTI-1, and rare requests take 42 to 49 ms.
+- **Verdict by the rule: rejected.** `mpc.qp_warm_start` stays off. The saving in the median (13 to 36 %) is real, but the solver then ends at points that the publication gate refuses more often, and it is the tail that counts here. Why these plans fail the gate was not investigated. This closes the study.
+
 ## D-060 Reference consistency and the estimator's sole model: candidate and protocol, fixed before the evaluation (2026-12-15)
 **Candidate C** (chosen on tuning seeds 3–12 only; no gain, no gate threshold and no solver setting changed):
 1. `mpc.foothold_input_reference = true`: the LIP input reference states its wrenches at the planned footholds.
@@ -2078,6 +2088,9 @@ Owner request of 2026-12-16: a reliable laptop deployment before any further res
 - **Real-time priority** would address exactly this cause (the controller could not be preempted by ordinary tasks). It needs a privileged setting (`RLIMIT_RTPRIO`), is untested, and is the owner's decision; it is not needed for a laptop that does nothing else.
 
 **laptop_v1 stops normal walking.** Its certifier allows a joint's predicted torque to change by at most 1.0 times the joint's limit between two commands. In lockstep simulation with the certifier watching (`scripts/certifier_margin.py`, 80 one-minute runs of its own tasks) that is exceeded in 7 of 40 walking runs, by 1.00 to 1.04 times, at the ankle roll and waist yaw joints; never in stepping, sideways, turning or standing (10 runs each). The torques themselves stay below 0.88 of their limits. The value came from a peak of 0.89 in 27 short runs, which is too little for a rare event.
+- **`laptop_v2` on fresh seeds** (1301 onwards; 120 min walking, 20 min each of the other tasks): the torque change never exceeds 1.10 times a limit (allowed 1.5), but one sideways run is stopped for another reason of the same kind: the right knee needs 78 N m for 18 ms in an otherwise ordinary step, 9 % above its limit of 72. The torque limits too come from 27 short runs.
 - `laptop_v1` is not changed (it is frozen) and is judged as it is. `laptop_v2` differs in this one number (1.5) and is judged beside it. **Widening a command envelope is the owner's decision.**
+
+**Sanitizers (2026-12-16).** ThreadSanitizer over the triple buffer, worker pool, realtime scheduler and `DdsRobotIO` with its pacing: five reports, all between the SDK's own threads while a reader is set up. Address sanitizer over eight test programs (hardware interface, supervisor, estimator): first four reports of a read before a block in Pinocchio's destructor; the cause is Eigen, which lays out memory differently when compiled with this sanitizer while the prebuilt Pinocchio library does not. With one layout for both (`EIGEN_MALLOC_ALREADY_ALIGNED=1`) there is none. Undefined-behaviour sanitizer over the same programs: none.
 
 **Interface review, gaps found and closed:** a closed terminal or output pipe ended the controller without damping (SIGHUP, SIGPIPE); a writer thread hanging inside DDS went unnoticed; refused DDS writes were ignored; motor fault codes were only reported (now: no arming, and damping while one is active); any upright posture was accepted at the start (now: standing posture within 0.10 rad, tilt below 0.10 rad, joints still, no fault code); the rate of the state stream was judged on its first messages, which can arrive in a burst.
