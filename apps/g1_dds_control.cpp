@@ -205,22 +205,24 @@ int main(int argc, char** argv) try {
     }
   }
   ctl.initialize(init);
-  // The pacing needs one state per 2 ms, or a multiple of that rate. Judged on half a second of the stream, because the first
-  // messages can arrive in a burst; up to 5 s for a stream that settles.
+  // The schedule follows from the USABLE states per second (the tick advanced, all checks passed), not from the messages: the
+  // physical robot sends 1052 messages per second, of which 1000 carry a new tick. Judged on half a second of the stream,
+  // because the first messages can arrive in a burst; up to 5 s for a stream that settles.
   double rate = 0.0;
-  bool steady = false;
-  for (int attempt = 0; attempt < 10 && !steady && !interrupted; ++attempt) {
+  hw::Pacing pacing = hw::Pacing::Refuse;
+  for (int attempt = 0; attempt < 10 && pacing == hw::Pacing::Refuse && !interrupted; ++attempt) {
     const hw::StreamTiming a = io.link().timing;
     apps::sleepUntil(hw::monotonicNs() + 500000000);
     const hw::StreamTiming b = io.link().timing;
-    rate = b.last_ns > a.last_ns ? 1e9 * static_cast<double>(b.received - a.received) / static_cast<double>(b.last_ns - a.last_ns) : 0.0;
-    const double multiple = std::max(1.0, std::round(rate / 500.0));
-    steady = std::abs(rate / (500.0 * multiple) - 1.0) <= 0.02;
+    rate = b.last_ns > a.last_ns ? 1e9 * static_cast<double>(b.used - a.used) / static_cast<double>(b.last_ns - a.last_ns) : 0.0;
+    pacing = hw::choosePacing(rate);
   }
-  if (!steady) {
-    std::printf("the robot sends %.1f states per s; a multiple of 500 is needed, refusing to start\n", rate);
+  if (pacing == hw::Pacing::Refuse) {
+    std::printf("%.1f usable states per s; one per 2 ms or at least 900 per s are needed, refusing to start\n", rate);
     return 1;
   }
+  const bool own_clock = pacing == hw::Pacing::OwnClock;
+  std::printf("# %.1f usable states per s: ticks %s\n", rate, own_clock ? "every 2 ms of this computer's clock, on the newest state" : "follow the arrivals");
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
   const auto n_ticks = static_cast<long>(std::lround(duration / 0.002));
@@ -281,7 +283,9 @@ int main(int argc, char** argv) try {
   }
   // Estimator and schedule start together from the newest state.
   io.read(obs);
-  hw::TickPacer pacer;
+  hw::TickPacerSettings pacer_settings;
+  pacer_settings.follow_arrivals = !own_clock;
+  hw::TickPacer pacer(pacer_settings);
   pacer.start(obs.t_ns);
   const std::int64_t epoch = obs.t_ns + pacer.settings().period_ns;  // host time of slot 0: t = 0
   std::uint64_t used_seq = obs.seq;
@@ -290,7 +294,9 @@ int main(int argc, char** argv) try {
   std::int64_t previous = 0;
   while (!interrupted) {
     const std::int64_t accept = pacer.acceptFrom(), until = pacer.waitUntil();
-    const bool got = io.waitForState(accept, until);
+    bool got = false;  // own clock: the tick starts by time, not by a state
+    if (own_clock) apps::sleepUntil(until);
+    else got = io.waitForState(accept, until);
     if (stall_at >= 0.0 && 1e-9 * static_cast<double>(hw::monotonicNs() - epoch) >= stall_at) {
       apps::sleepUntil(hw::monotonicNs() + static_cast<std::int64_t>(1e6 * stall_ms));
       stall_at = -1.0;

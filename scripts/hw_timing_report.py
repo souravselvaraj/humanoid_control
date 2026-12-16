@@ -42,9 +42,11 @@ def analyse(prefix, start=1.5, until=-0.5):
     c = com['receive_ns'][(com['receive_ns'] >= a) & (com['receive_ns'] < b + 2_000_000)]
     damp = com['damping'][(com['receive_ns'] >= a) & (com['receive_ns'] < b)]
     r['window_s'] = (b - a) * 1e-9
-    # One command is due per 2 ms slot of the robot, whether a state was sent in it or not; a state sent twice is one state.
+    # One command is due per 2 ms slot of the robot, whether a state was sent in it or not, and however many were. Logs from
+    # before 2026-12-17 have no slot length: there one state was planned per slot.
     planned = np.unique(win['planned_ns'])
-    states = int(round((planned[-1] - planned[0]) / np.median(np.diff(planned)))) + 1
+    slot_ns, tick_ns = (float(win[k][0]) if k in win.dtype.names else None for k in ('slot_ns', 'tick_ns'))
+    states = int(round((planned[-1] - planned[0]) / (slot_ns or np.median(np.diff(planned))))) + 1
     r['states_sent'] = states; r['commands_received'] = len(c); r['damping_received'] = int(damp.sum())
     r['control_hz'] = len(c) / ((b - a) * 1e-9)
     r['missing_commands'] = 1.0 - len(c) / states
@@ -69,9 +71,9 @@ def analyse(prefix, start=1.5, until=-0.5):
                             t_minus_host_last_tenth_ms=float(np.median(err[-tenth:])), shortest_time_between_ticks_ms=float(ds.min()),
                             catch_up_ticks=int(((ds < 1.0) & (T['new_states'][1:] == 0)).sum()),  # a tick right after another without a new state
                             state_never_from_the_future=bool((T['receive_ns'] <= T['start_ns']).all()), commands_numbered_without_gap=bool((np.diff(T['command'].astype(np.int64)) == 1).all()),
-                            robot_clock_ppm=float(1e6 * (np.polyfit(win['robot_tick'].astype(float) - win['robot_tick'][0], (win['planned_ns'] - win['planned_ns'][0]).astype(float), 1)[0] / 2e6 - 1)))
+                            robot_clock_ppm=float(1e6 * (np.polyfit(win['robot_tick'].astype(float) - win['robot_tick'][0], (win['planned_ns'] - win['planned_ns'][0]).astype(float), 1)[0] / (1e6 * round((tick_ns or 2e6) / 1e6)) - 1)))
     # --- the way of each command, stage by stage
-    sent = dict(zip(pub['robot_tick'].tolist(), zip(pub['planned_ns'].tolist(), pub['sent_ns'].tolist())))
+    sent = dict(zip(pub['robot_tick'][::-1].tolist(), zip(pub['planned_ns'][::-1].tolist(), pub['sent_ns'][::-1].tolist())))  # the first message of a tick is the one used
     W = {int(s): i for i, s in enumerate(wire['command'])}
     arrivals = com['receive_ns']
     rows = []

@@ -17,12 +17,15 @@ constexpr std::int64_t kMs = 1000000, kUs = 1000;
 // waitUntil(), plus a wake-up delay; then `work` of computation. Returns everything needed to judge it from outside.
 struct Played {
   long ticks = 0, skipped = 0, on_time = 0, without_new = 0, overwritten = 0, lost_slots = 0;
-  double max_age_ms = 0, max_abs_t_error_ms = 0, min_gap_ms = 1e9, last_t = 0;
+  double max_age_ms = 0, max_abs_t_error_ms = 0, min_gap_ms = 1e9, max_gap_ms = 0, last_t = 0;
   std::int64_t first = 0, last = 0;
   std::vector<double> age_ms;
 };
-Played play(const std::vector<std::int64_t>& arrivals, const std::vector<std::int64_t>& wake, std::int64_t work = 600 * kUs, std::int64_t stall_at = -1, std::int64_t stall = 0) {
-  TickPacer p;
+Played play(const std::vector<std::int64_t>& arrivals, const std::vector<std::int64_t>& wake, std::int64_t work = 600 * kUs, std::int64_t stall_at = -1, std::int64_t stall = 0,
+            bool follow = true) {
+  hc::hw::TickPacerSettings settings;
+  settings.follow_arrivals = follow;
+  TickPacer p(settings);
   p.start(arrivals[0]);
   Played r;
   std::size_t used = 0;  // index of the newest state used so far
@@ -33,7 +36,7 @@ Played play(const std::vector<std::int64_t>& arrivals, const std::vector<std::in
     if (until > arrivals.back()) break;
     // the first state of the slot, if it comes in time; otherwise the timeout
     const auto it = std::lower_bound(arrivals.begin(), arrivals.end(), from);
-    std::int64_t start = std::max(now, std::min(*it, until));
+    std::int64_t start = std::max(now, follow ? std::min(*it, until) : until);
     start += wake[static_cast<std::size_t>(r.ticks) % wake.size()];
     if (!stalled && stall_at >= 0 && start >= stall_at) {
       start += stall;
@@ -43,6 +46,7 @@ Played play(const std::vector<std::int64_t>& arrivals, const std::vector<std::in
     const bool fresh = newest > used;
     const TickPacer::Tick t = p.begin(start, arrivals[newest], fresh);
     if (r.ticks > 0) r.min_gap_ms = std::min(r.min_gap_ms, 1e-6 * static_cast<double>(start - r.last));
+    if (r.ticks > 0) r.max_gap_ms = std::max(r.max_gap_ms, 1e-6 * static_cast<double>(start - r.last));
     else r.first = start;
     EXPECT_GT(t.t, r.ticks > 0 ? r.last_t : -1.0) << "controller time must advance";
     r.last = start;
@@ -185,4 +189,59 @@ TEST(TickPacer, RefusesOverlappingSlots) {
   hc::hw::TickPacerSettings s;
   s.early_ns = 1000000;
   EXPECT_THROW(TickPacer{s}, std::invalid_argument);
+}
+
+// The physical robot's stream as recorded on 2026-12-16: a message every 0.950 ms with jitter, whose tick is the robot's clock
+// in whole milliseconds. A message that repeats a tick is not used (StateReceiver), which leaves gaps of about 1.9 ms.
+namespace {
+std::vector<std::int64_t> robotStream(long n, unsigned seed, long* messages = nullptr) {
+  std::mt19937 rng(seed);
+  std::normal_distribution<double> jitter(0.0, 0.08);
+  std::vector<std::int64_t> usable;
+  long last_tick = -1;
+  for (long i = 0; i < n; ++i) {
+    const double due = 0.95 * static_cast<double>(i);
+    const long tick = static_cast<long>(due);
+    const std::int64_t t = 1000 * kMs + static_cast<std::int64_t>(1e6 * (due + jitter(rng)));
+    if (tick > last_tick) usable.push_back(t), last_tick = tick;
+  }
+  if (messages) *messages = n;
+  return usable;
+}
+}  // namespace
+
+TEST(TickPacer, OwnClockOnTheRobotsStream) {
+  for (unsigned seed = 1; seed <= 5; ++seed) {
+    const std::vector<std::int64_t> a = robotStream(100000, seed);
+    EXPECT_NEAR(static_cast<double>(a.size()), 95000.0, 20.0);
+    const Played r = play(a, kWake, 600 * kUs, -1, 0, false);
+    EXPECT_NEAR(static_cast<double>(r.ticks), 95000.0 / 2.0, 5.0);
+    EXPECT_EQ(r.skipped, 0);
+    EXPECT_LE(r.without_new, 0.006 * static_cast<double>(r.ticks));  // gaps just above 2 ms; in the recordings 0.06 to 0.14 %
+    EXPECT_LE(r.max_age_ms, 2.6);              // the longest gap of the stream plus the wake-up delay
+    EXPECT_GE(r.min_gap_ms, 1.9);              // evenly spaced, whatever the arrivals do: 2 ms, less or more the wake-up delay
+    EXPECT_LE(r.max_gap_ms, 2.1);
+    EXPECT_LE(r.max_abs_t_error_ms, 0.13);     // only the wake-up delay
+    const Played follow = play(a, kWake);      // what the arrival-following schedule would make of it
+    EXPECT_LT(follow.min_gap_ms, 1.5);
+    EXPECT_GT(follow.max_gap_ms, 2.5);
+  }
+}
+
+// A stall on the own clock: missed slots are skipped, none is caught up.
+TEST(TickPacer, OwnClockAfterAStall) {
+  const std::vector<std::int64_t> a = robotStream(4000, 3);
+  const Played r = play(a, {60 * kUs}, 600 * kUs, a[1500], 30 * kMs, false);
+  EXPECT_GE(r.skipped, 14);
+  EXPECT_LE(r.skipped, 15);
+  EXPECT_GE(r.min_gap_ms, 0.6);
+  EXPECT_LE(r.max_age_ms, 2.6);
+}
+
+TEST(TickPacer, ScheduleFollowsFromTheUsableRate) {
+  using hc::hw::choosePacing;
+  using hc::hw::Pacing;
+  for (double rate : {492.0, 500.0, 508.0}) EXPECT_EQ(choosePacing(rate), Pacing::FollowArrivals) << rate;
+  for (double rate : {900.0, 1000.0, 1052.0, 2000.0}) EXPECT_EQ(choosePacing(rate), Pacing::OwnClock) << rate;
+  for (double rate : {0.0, 250.0, 480.0, 520.0, 650.0, 890.0}) EXPECT_EQ(choosePacing(rate), Pacing::Refuse) << rate;
 }
