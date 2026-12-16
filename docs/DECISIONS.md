@@ -1996,20 +1996,21 @@ Owner request of 2026-12-15: investigate consistency through planned wrench trac
 **Exploration** (free to look at and tune): ground truth, profile C, RTI-2, 0.1–0.4 m/s, seeds below 100.
 **Evaluation, fixed before it is run:** one candidate chosen from the exploration against the unchanged controller, profile C, RTI-2, EKF and sensor axis, untouched seeds 901–950: 0.1 m/s 30 s, 0.3 m/s 20 s, 0.4 m/s 30 s, 0.5 m/s 20 s; pushes of 10 N s at 0.1 and 0.3 m/s on ground truth, 4 directions × 8 onsets. Reported: walk/stop/fall paired by seed (regressions and improvements separately, exact tests), WBC failures, torque-rate P99, torque-prediction correlation and rms error (D-064 tools), contact-wrench error. **The candidate is recommended only if** it has no more falls and no more stops than the unchanged controller at 0.1, 0.3 and 0.4 m/s, does not survive fewer pushes, has no more WBC failures, and halves the squared torque-prediction error at 0.4 m/s.
 
-**Exploration (2026-12-15; ground truth, profile C, RTI-2, one 14 s run per speed; pushes of 10 N s at 0.3 m/s, 4 directions × 4 onsets).** Torque prediction at 0.4 m/s, stage 1 (30 ms ahead), correlation and rms error in % of the limit:
-| arm | correlation | rms | pushes of 16 | WBC failures at 0.4 |
-|---|---|---|---|---|
-| shipped (weight 0.01, no feed-forward) | 0.83 | 6.0 | 4 | 0 |
-| **acceleration feed-forward** | **0.94** | **3.7** | 6 | 2 |
-| weight 0.1 | 0.84 | 6.0 | 5 | 0 |
-| weight 0.1, feed-forward | 0.95 | 3.5 | 6 | 1 |
-| weight 0.1, plan and feedback | 0.84 | 6.0 | 4 | 0 |
-| weight 0.1, plan and feedback, feed-forward | 0.95 | 3.5 | 5 | 0 |
-| weight 1 / with feed-forward | 0.83 / 0.98, skill −0.13 / +0.73 | (2.9 / 1.4) | 4 / 4 | 1 / 0 |
-| weight 1, plan and feedback / with feed-forward | 0.96 / falls | (1.6) | 3 / 0 | 43 / 88 |
-| weight 10, plan and feedback, feed-forward | falls at 0.1 and 0.4 m/s | – | 0 | 43 |
-- The rms errors in brackets are not comparable: these runs stopped walking or fell, so the torques themselves varied less.
-- **H3 holds in the exploration:** the feed-forward alone removes about 60 % of the squared error and costs no pushes.
-- **H1 partly:** ten times the weight changes nothing; a hundred times loses the 0.4 m/s walk.
-- **H2 does not hold:** including the feedback in the wrench reference does not make a strong wrench task safe; it adds WBC failures. A possible reason, not examined: the reference then asks for wrenches outside the cones, and the pelvis feedback enters through a locked-body inertia the WBC does not use.
-- **Candidate for the evaluation:** `mpc.acceleration_feedforward = true`, nothing else.
+**Exploration (2026-12-15; ground truth, profile C, RTI-2, one 14 s run per speed; pushes of 10 N s at 0.3 m/s, 4 directions × 4 onsets).** Torque prediction 30 ms ahead over all windows of a run: correlation, rms error in % of the limit. Every arm walks at both speeds except the last two.
+| arm | 0.1 m/s | 0.4 m/s | torque-rate P99 at 0.1 / 0.4 [kN m/s] | WBC failures at 0.1 / 0.4 | pushes of 16 |
+|---|---|---|---|---|---|
+| shipped (weight 0.01, no feed-forward) | 0.92, 3.0 | 0.74, 7.5 | 7.9 / 13.5 | 0 / 0 | 4 |
+| **acceleration feed-forward** | 0.89, 3.7 | 0.83, 6.1 | 11.0 / 12.6 | 0 / 2 | 6 |
+| weight 0.1 | 0.93, 2.8 | 0.75, 7.2 | 7.7 / 12.7 | 0 / 0 | 5 |
+| weight 0.1, feed-forward | 0.90, 3.4 | 0.83, 5.8 | 10.5 / 12.7 | 0 / 1 | 6 |
+| weight 0.1, plan and feedback | 0.93, 2.8 | 0.73, 7.6 | 8.1 / 17.4 | 0 / 0 | 4 |
+| weight 1 | 0.94, 2.6 | 0.77, 6.9 | 7.4 / 12.2 | 0 / 1 | 4 |
+| weight 1, feed-forward | 0.91, 3.2 | 0.84, 5.6 | 9.3 / 12.9 | 0 / 0 | 4 |
+| weight 1, plan and feedback | 0.93, 2.8 | 0.76, 7.2 | 8.6 / 17.8 | 8 / 43 | 3 |
+| weight 1, plan and feedback, feed-forward | 0.91, 3.3 | falls | 10.7 / 13.3 | 27 / 88 | 0 |
+| weight 10, plan and feedback, feed-forward | falls | falls | – | 124 / 43 | 0 |
+- **Correction.** The first version of this table (commit "D-069 exploration") said that the feed-forward removes about 60 % of the squared error and that weight 1 loses the 0.4 m/s walk. Both are wrong. The attribution tool compared only the windows in which its auxiliary solutions exist, 415 windows for the shipped arm and 60 or 44 for weight 1: a selection that depends on the arm. The tool now also reports all windows (`scripts/torque_attribution.py`, "all windows"), and these numbers are used. The D-064 split itself compares terms within the same windows and is not affected.
+- **Feed-forward:** 33 % less squared error at 0.4 m/s, but 50 % more at 0.1 m/s, where the torque rate also rises. H3 ("without any cost") does not hold at 0.1 m/s.
+- **Wrench weight with the plan alone:** 10 to 100 times the weight improves the prediction a little at both speeds (14 % less squared error at 0.4 m/s with weight 1) and costs no pushes in this small sample. H1 (a cost in push survival) is not seen.
+- **Feedback in the wrench reference:** no better prediction, higher torque rates, and WBC failures at weight 1. H2 is not supported. Not examined: whether the reference then leaves the wrench cones.
+- **Candidate for the evaluation:** `mpc.acceleration_feedforward = true`, nothing else; chosen on the uncorrected table. The evaluation was already running when the error was found and is completed as fixed, its criterion unchanged; the prediction is judged on all windows.
