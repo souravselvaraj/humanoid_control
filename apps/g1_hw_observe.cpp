@@ -28,6 +28,9 @@
 using namespace hc;
 
 namespace {
+// What makes the joints of a message untrustworthy. Not a repeated tick: the robot sends about 1050 messages per s on a tick
+// of 1 ms, so every twentieth shares its tick with the one before (measured 2026-12-16).
+constexpr std::uint32_t kDistrust = hc::hw::kStateRejects & ~static_cast<std::uint32_t>(hc::hw::kStateRepeated);
 constexpr char kRawMagic[8] = {'H', 'C', 'L', 'O', 'W', 'S', 'T', '1'};  // then: int64 receive time [ns], LowStateImage (2092 bytes), ...
 }
 
@@ -137,7 +140,7 @@ int main(int argc, char** argv) try {
       apps::sleepUntil(t0 + (guide_auto ? 3000000000 : 1000000000));
       // Not on a stream whose joints cannot be trusted: another robot, another ankle mode, a checksum that does not fit.
       const bool any = latest.update();
-      if (!any || (latest.front().faults & hw::kStateRejects) != 0) {
+      if (!any || (latest.front().faults & kDistrust) != 0) {
         std::printf("\nSTOP, no joint test: %s\n", any ? hw::describeStateFaults(latest.front().faults).c_str() : "no message on rt/lowstate");
         guide_ok = false;
       }
@@ -175,7 +178,7 @@ int main(int argc, char** argv) try {
         latest.update();  // whatever came before this window
         while (hw::monotonicNs() < end) {
           apps::sleepUntil(hw::monotonicNs() + 5000000);
-          if (!latest.update() || (latest.front().faults & hw::kStateRejects) != 0) continue;
+          if (!latest.update() || (latest.front().faults & kDistrust) != 0) continue;
           joints();
           if (usable++ == 0) g.start(q);
           g.sample(q, dq);
