@@ -6,5 +6,6 @@ cd "$1"
 if [ -e MANIFEST.sha256 ]; then
   echo "$1 is already frozen; differences:"; sha256sum --quiet -c MANIFEST.sha256 && echo "none"; exit 1
 fi
-sha256sum robot.conf wbc.conf mpc.conf certifier.conf ../../description/g1_23dof_rev_1_0.urdf > MANIFEST.sha256
+URDF=$(sed -nE 's/^urdf *= *([^ ]+).*/\1/p' robot.conf)
+sha256sum robot.conf wbc.conf mpc.conf certifier.conf "$URDF" > MANIFEST.sha256
 echo "frozen: $(sha256sum MANIFEST.sha256 | cut -d' ' -f1)"

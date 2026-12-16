@@ -2096,3 +2096,14 @@ Owner request of 2026-12-16: a reliable laptop deployment before any further res
 **The read-only tool, found in the final review:** its guided joint test crashed when no state was acceptable, which is what a robot of the other revision gives, the most likely surprise of the first session. It now refuses with the reason, reads the joints from the raw message, and the operator starts and repeats each joint. Tested with another revision, another ankle mode, a corrupt stream and a robot that falls silent in the middle.
 
 **Interface review, gaps found and closed:** a closed terminal or output pipe ended the controller without damping (SIGHUP, SIGPIPE); a writer thread hanging inside DDS went unnoticed; refused DDS writes were ignored; motor fault codes were only reported (now: no arming, and damping while one is active); any upright posture was accepted at the start (now: standing posture within 0.10 rad, tilt below 0.10 rad, joints still, no fault code); the rate of the state stream was judged on its first messages, which can arrive in a burst.
+
+## D-071 What the recordings of the robot change: message stream, IMU frame, velocity offsets (2026-12-16)
+Owner request of 2026-12-16: hardware-calibrated preparation on the baseline `laptop_v2`, offline. Recordings: `docs/HARDWARE_FINDINGS.md`. RTI-1, weighted WBC, Euler integration and the architecture are unchanged.
+
+### Protocol of the estimator validation (written before the runs)
+- **Object:** `deployment/laptop_v2`, estimator settings unchanged; lockstep simulation, 60 s per run, the certifier watching (`scripts/certifier_margin.py`).
+- **Seeds 2001 onwards,** not used for anything before: walking 0.1 m/s 50 seeds; standing, stepping in place, sideways 0.05 m/s, turning 0.2 rad/s 20 seeds each.
+- **Sensor errors** (`scripts/sensor_profiles.py`): `acceptance` (the one used until now, as the control); `rest` (as measured on the robot at rest, a lower bound); `hardware` (the larger noise of both, the measured biases, the frame offset, velocity offsets); `hardware_b` (the frame offset attributed to the quaternion instead of the raw readings: the recordings cannot tell which of the two frames is the pelvis's). `rest` and both `hardware` profiles with 1 ms of observation delay (age of the newest state on the robot's stream).
+- **Criteria,** those of N1, N5 and N6 in `docs/DEPLOYMENT_ACCEPTANCE.md`: no fall, the supervisor nominal at the end, the task done. Every run has to pass. Stops by the certifier are reported per profile.
+- **Beyond the measured values,** reported and not judged: encoder zero offsets of 5, 10 and 15 mrad (standard deviation per joint), because the zeros of most joints are unchecked and the ankle rolls went 13 to 24 mrad beyond the model's range; standing and walking, 20 seeds each.
+

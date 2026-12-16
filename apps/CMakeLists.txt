@@ -11,6 +11,10 @@ target_compile_definitions(g1_mpc_sim PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DES
 find_package(Threads REQUIRED)
 target_link_libraries(g1_mpc_sim PRIVATE Threads::Threads)
 
+# The estimator on recordings of the robot (D-071); no SDK2, no simulator.
+add_executable(g1_estimator_replay g1_estimator_replay.cpp)
+target_link_libraries(g1_estimator_replay PRIVATE humanoid_hw humanoid_estimation humanoid_model humanoid_common humanoid_warnings)
+
 # M12 (HC_WITH_SDK2). g1_hw_observe links no motor-command code; g1_dds_control links no simulator; commands stay on loopback.
 if(HC_WITH_SDK2)
   add_executable(g1_hw_observe g1_hw_observe.cpp)

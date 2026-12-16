@@ -74,3 +74,28 @@ TEST(RobotModel, StandingShoulderRollAbductsBothArmsOutward) {
     EXPECT_GT(std::abs(d1.oMf[f].translation().y()), std::abs(d0.oMf[f].translation().y()) + 0.01) << side;
   }
 }
+
+// D-072: the URDF Unitree publishes today (unitree_ros 42af079) is the same robot as the pinned one; only the four ankle joints
+// have lower limits.
+TEST(RobotModel, UnitreesNewerUrdfDiffersInTheAnkleLimitsOnly) {
+  const model::RobotModel a(kUrdf), b(std::string(HC_G1_DESCRIPTION_DIR) + "/unitree_ros_42af079/g1_23dof_rev_1_0.urdf");
+  ASSERT_EQ(a.jointNames(), b.jointNames());
+  ASSERT_EQ(a.model().njoints, b.model().njoints);
+  for (pinocchio::JointIndex j = 0; j < static_cast<pinocchio::JointIndex>(a.model().njoints); ++j) {
+    EXPECT_TRUE(a.model().inertias[j].isApprox(b.model().inertias[j], 1e-12)) << a.model().names[j];
+    EXPECT_TRUE(a.model().jointPlacements[j].isApprox(b.model().jointPlacements[j], 1e-12)) << a.model().names[j];
+  }
+  for (const char* f : {"left_sole", "right_sole", "imu_in_pelvis"})
+    EXPECT_TRUE(a.model().frames[a.model().getFrameId(f)].placement.isApprox(b.model().frames[b.model().getFrameId(f)].placement, 1e-12)) << f;
+  EXPECT_EQ(a.limits().q_min, b.limits().q_min);
+  EXPECT_EQ(a.limits().q_max, b.limits().q_max);
+  for (Eigen::Index i = 0; i < 23; ++i) {
+    const bool ankle = a.jointNames()[static_cast<std::size_t>(i)].find("ankle") != std::string::npos;
+    EXPECT_DOUBLE_EQ(a.limits().effort(i), ankle ? 50.0 : b.limits().effort(i));
+    EXPECT_DOUBLE_EQ(a.limits().v_max(i), ankle ? 37.0 : b.limits().v_max(i));
+    if (ankle) {
+      EXPECT_DOUBLE_EQ(b.limits().effort(i), 35.0);
+      EXPECT_DOUBLE_EQ(b.limits().v_max(i), 30.0);
+    }
+  }
+}

@@ -462,3 +462,68 @@ TEST(Simulator, BiasRandomWalkFollowsItsDensityAndTheSeed) {
   s->advance(0.5);
   EXPECT_EQ(s->biasGyro(), g0);  // no walk: constant
 }
+
+// The physical robot's IMU as recorded on 2026-12-16: the raw triads are rotated against the quaternion's frame, and their
+// noise is filtered (correlated over a few ms) at the given standard deviation.
+TEST(Simulator, ImuFrameOffsetAndFilteredNoise) {
+  sim::SimulatorOptions o;
+  o.seed = 6;
+  auto plain = makeSim(o);
+  o.imu_rotation_offset = Eigen::Vector3d(-0.016, -0.0085, 0.0);
+  auto rotated = makeSim(o);
+  Eigen::VectorXd v = Eigen::VectorXd::Zero(29);
+  v.segment<3>(3) << 0.3, -0.2, 0.5;  // the base turns
+  for (auto* x : {plain.get(), rotated.get()}) {
+    x->reset(standing(), v);
+    for (int i = 0; i < 20; ++i) x->step();
+  }
+  const auto &a = plain->observe(), &b = rotated->observe();
+  EXPECT_EQ((a.imu.quat_wxyz - b.imu.quat_wxyz).norm(), 0.0);  // the same motion and the same quaternion
+  const Eigen::Matrix3d R = Eigen::AngleAxisd(o.imu_rotation_offset.norm(), o.imu_rotation_offset.normalized()).toRotationMatrix();
+  EXPECT_LT((R * b.imu.gyro - a.imu.gyro).norm(), 1e-12);
+  EXPECT_LT((R * b.imu.accel - a.imu.accel).norm(), 1e-12);
+  EXPECT_GT((b.imu.gyro - a.imu.gyro).norm(), 1e-3);
+  // The measured sign: upright, the accelerometer's vertical minus the quaternion's is (+8.5, -16) mrad in base axes.
+  const Eigen::Vector3d up = R.transpose() * Eigen::Vector3d::UnitZ();
+  EXPECT_NEAR(up.x(), 0.0085, 1e-4);
+  EXPECT_NEAR(up.y(), -0.0160, 1e-4);
+
+  sim::SimulatorOptions w;
+  w.seed = 7;
+  w.noise_gyro = 0.01;
+  w.noise_accel = 0.1;
+  w.imu_noise_window = 3;
+  auto noisy = makeSim(w), clean = makeSim(sim::SimulatorOptions{});
+  for (auto* x : {noisy.get(), clean.get()}) x->reset(standing(), Eigen::VectorXd::Zero(29));
+  const int n = 4000;
+  double s0 = 0, s1 = 0, s3 = 0, a0 = 0, e1 = 0, e2 = 0, e3 = 0;
+  for (int i = 0; i < n; ++i) {  // noise never feeds back without a controller: both move alike
+    noisy->step();
+    clean->step();
+    const double e = noisy->observe().imu.gyro(0) - clean->observe().imu.gyro(0), f = noisy->observe().imu.accel(1) - clean->observe().imu.accel(1);
+    s0 += e * e, s1 += e * e1, s3 += e * e3, a0 += f * f;
+    e3 = e2, e2 = e1, e1 = e;
+  }
+  EXPECT_NEAR(std::sqrt(s0 / n), 0.01, 0.0008);
+  EXPECT_NEAR(std::sqrt(a0 / n), 0.1, 0.008);
+  EXPECT_NEAR(s1 / s0, 2.0 / 3.0, 0.06);
+  EXPECT_NEAR(s3 / s0, 0.0, 0.08);
+  sim::SimulatorOptions d;
+  d.bias_q = 0.01;
+  d.seed = 8;
+  auto without = makeSim(d);
+  d.bias_dq = 0.003;
+  auto with = makeSim(d);
+  for (auto* x : {without.get(), with.get()}) {
+    x->reset(standing(), Eigen::VectorXd::Zero(29));
+    x->step();
+  }
+  const Eigen::VectorXd offset = with->observe().joints.dq - without->observe().joints.dq;
+  with->step();
+  without->step();
+  EXPECT_LT((with->observe().joints.dq - without->observe().joints.dq - offset).norm(), 1e-12);  // constant
+  EXPECT_NEAR(std::sqrt(offset.squaredNorm() / 23.0), 0.003, 0.0015);
+  EXPECT_EQ((with->observe().joints.q - without->observe().joints.q).norm(), 0.0);               // and no other draw moves
+  w.imu_noise_window = 0;
+  EXPECT_THROW(makeSim(w), std::invalid_argument);
+}

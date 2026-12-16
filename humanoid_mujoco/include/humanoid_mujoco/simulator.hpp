@@ -62,6 +62,14 @@ struct SimulatorOptions {
   // [rad/s/sqrt(s)] and [m/s^2/sqrt(s)], per physics step, from their own seeded generator (0: constant biases; the other
   // noise sequences are unchanged either way).
   double bias_gyro_walk = 0.0, bias_accel_walk = 0.0;
+  // Measured on the physical robot (2026-12-16, D-071). imu_rotation_offset [rad]: the gyro and accelerometer triads are rotated
+  // by this rotation vector against the frame of the IMU's quaternion (reading = Exp(offset)^T x value in the quaternion's
+  // frame). imu_noise_window: gyro and accelerometer noise averaged over this many samples at unchanged standard deviation
+  // (filtered sensors: noise correlated over a few ms); 1: white.
+  Eigen::Vector3d imu_rotation_offset = Eigen::Vector3d::Zero();
+  int imu_noise_window = 1;
+  double bias_dq = 0.0;             // [rad/s] constant offset per joint of the measured velocity (the robot's read 2 to 5 mrad/s at
+                                    // rest), standard deviation, drawn from the seed by its own generator
   // Plant joint-range limits (D-051 experiments): MuJoCo enforces the MJCF ranges with a SOFT constraint (solref,
   // solimp), not a rigid stop. false disables them (does the controller's recovery rely on the plant's limit reaction?).
   bool joint_limits = true;
@@ -138,9 +146,11 @@ class Simulator {
   std::mt19937_64 rng_;
   std::mt19937_64 walk_rng_;  // bias random walks (D-057)
   Eigen::Vector3d bias_gyro0_ = Eigen::Vector3d::Zero(), bias_accel0_ = Eigen::Vector3d::Zero();  // biases at reset
-  Eigen::VectorXd bias_q_;
+  Eigen::VectorXd bias_q_, bias_dq_;
   Eigen::Vector3d bias_gyro_ = Eigen::Vector3d::Zero(), bias_accel_ = Eigen::Vector3d::Zero(), bias_ori_ = Eigen::Vector3d::Zero();
   void applyBiases(common::RobotObservation& o) const;
+  void rotateImu(common::RobotObservation& o) const;
+  Eigen::Matrix<double, 6, Eigen::Dynamic> imu_white_;  // the last imu_noise_window white samples (gyro, accelerometer)
   int imu_site_ = -1, gyro_adr_ = -1, accel_adr_ = -1;
   std::FILE* log_ = nullptr;
   int log_decimation_ = 1;

@@ -79,6 +79,13 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
   }
   bias_gyro0_ = bias_gyro_;
   bias_accel0_ = bias_accel_;
+  bias_dq_.setZero(kNj);
+  {
+    std::mt19937_64 drng(opt_.seed * 0x9E3779B97F4A7C15ull + 29);  // its own: the other draws of a seed do not change
+    std::normal_distribution<double> n(0.0, 1.0);
+    for (int j = 0; j < kNj; ++j) bias_dq_(j) = opt_.bias_dq * n(drng);
+  }
+  if (opt_.imu_noise_window < 1 || opt_.imu_noise_window > 100) throw std::invalid_argument("Simulator: imu_noise_window must be 1 to 100");
   if (!(opt_.torque_scale > 0.0)) throw std::invalid_argument("Simulator: torque_scale must be > 0");
   effort_ *= opt_.torque_scale;  // the plant's actuators (the controllers keep the URDF limits)
   if (opt_.mass_scale != 1.0 || opt_.torso_com_dx != 0.0 || opt_.torso_com_dy != 0.0 || opt_.link_mass_noise > 0.0)
@@ -122,6 +129,13 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   mju_mat2Quat(o.imu.quat_wxyz.data(), &d_->site_xmat[9 * imu_site_]);
   for (int i = 0; i < 3; ++i) o.imu.gyro(i) = d_->sensordata[gyro_adr_ + i];
   o.imu.accel = Eigen::Vector3d(0, 0, -m_->opt.gravity[2]);
+  if (opt_.imu_noise_window > 1) {
+    std::normal_distribution<double> nw(0.0, 1.0);
+    imu_white_.resize(6, opt_.imu_noise_window);
+    for (Eigen::Index c = 0; c < imu_white_.cols(); ++c)
+      for (int i = 0; i < 6; ++i) imu_white_(i, c) = nw(rng_);
+  }
+  rotateImu(o);
   applyBiases(o);  // a biased sensor is biased from the start
   for (auto& slot : obs_ring_) slot = o;
   obs_count_ = obs_ring_.size();
@@ -162,12 +176,21 @@ void Simulator::step() {
   o.joints.tau = tau_;
   o.t_ns = static_cast<int64_t>(std::llround(t * 1e9));
   o.seq = ++seq_;
+  rotateImu(o);
   // Seeded measurement noise (applied once, at sampling).
   std::normal_distribution<double> n(0.0, 1.0);
   if (opt_.noise_q > 0) for (int j = 0; j < kNj; ++j) o.joints.q(j) += opt_.noise_q * n(rng_);
   if (opt_.noise_dq > 0) for (int j = 0; j < kNj; ++j) o.joints.dq(j) += opt_.noise_dq * n(rng_);
-  if (opt_.noise_gyro > 0) for (int i = 0; i < 3; ++i) o.imu.gyro(i) += opt_.noise_gyro * n(rng_);
-  if (opt_.noise_accel > 0) for (int i = 0; i < 3; ++i) o.imu.accel(i) += opt_.noise_accel * n(rng_);
+  if (opt_.imu_noise_window > 1) {
+    const Eigen::Index c = steps_ % opt_.imu_noise_window;
+    for (int i = 0; i < 6; ++i) imu_white_(i, c) = n(rng_);
+    const Eigen::Matrix<double, 6, 1> e = imu_white_.rowwise().sum() / std::sqrt(static_cast<double>(opt_.imu_noise_window));
+    o.imu.gyro += opt_.noise_gyro * e.head<3>();
+    o.imu.accel += opt_.noise_accel * e.tail<3>();
+  } else {
+    if (opt_.noise_gyro > 0) for (int i = 0; i < 3; ++i) o.imu.gyro(i) += opt_.noise_gyro * n(rng_);
+    if (opt_.noise_accel > 0) for (int i = 0; i < 3; ++i) o.imu.accel(i) += opt_.noise_accel * n(rng_);
+  }
   if (opt_.noise_orientation > 0) {
     const Eigen::Vector3d e(opt_.noise_orientation * n(rng_), opt_.noise_orientation * n(rng_), opt_.noise_orientation * n(rng_));
     const Eigen::Quaterniond qn(o.imu.quat_wxyz(0), o.imu.quat_wxyz(1), o.imu.quat_wxyz(2), o.imu.quat_wxyz(3));
@@ -190,8 +213,17 @@ void Simulator::step() {
   }
 }
 
+void Simulator::rotateImu(RobotObservation& o) const {
+  const Eigen::Vector3d& r = opt_.imu_rotation_offset;
+  if (r.squaredNorm() == 0.0) return;
+  const Eigen::Matrix3d Rt = Eigen::AngleAxisd(-r.norm(), r.normalized()).toRotationMatrix();
+  o.imu.gyro = (Rt * o.imu.gyro).eval();
+  o.imu.accel = (Rt * o.imu.accel).eval();
+}
+
 void Simulator::applyBiases(RobotObservation& o) const {
   if (bias_q_.size() == o.joints.q.size()) o.joints.q += bias_q_;
+  if (bias_dq_.size() == o.joints.dq.size()) o.joints.dq += bias_dq_;
   o.imu.gyro += bias_gyro_;
   o.imu.accel += bias_accel_;
   if (bias_ori_.squaredNorm() > 0.0) {
@@ -308,7 +340,7 @@ std::string Simulator::describe() const {
      << "), torso CoM shift (" << opt_.torso_com_dx << ", " << opt_.torso_com_dy << ") m, link mass noise " << opt_.link_mass_noise
      << ", torque scale " << opt_.torque_scale << ", biases q " << opt_.bias_q << " gyro " << opt_.bias_gyro << " accel " << opt_.bias_accel
      << " orientation " << opt_.bias_orientation << "; biases in effect (IMU frame): gyro (" << bias_gyro_.transpose() << ") rad/s, accel ("
-     << bias_accel_.transpose() << ") m/s^2, orientation (" << bias_ori_.transpose() << ") rad, joints max |" << bias_q_.cwiseAbs().maxCoeff() << "| rad";
+     << bias_accel_.transpose() << ") m/s^2, IMU triads rotated by (" << opt_.imu_rotation_offset.transpose() << ") rad, noise window " << opt_.imu_noise_window << ", joint velocities " << opt_.bias_dq << " rad/s, orientation (" << bias_ori_.transpose() << ") rad, joints max |" << bias_q_.cwiseAbs().maxCoeff() << "| rad";
   return os.str();
 }
 

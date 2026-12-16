@@ -20,6 +20,7 @@
 #include "sim_config.hpp"
 #include "state_error.hpp"
 #include "tilt_sensitivity.hpp"
+#include "actuator_use.hpp"
 #include "certifier_watch.hpp"
 #include "torque_attribution.hpp"
 
@@ -567,6 +568,7 @@ int main(int argc, char** argv) {
   };
   auto diffUs = [](const timespec& a, const timespec& b) { return 1e6 * static_cast<double>(a.tv_sec - b.tv_sec) + 1e-3 * static_cast<double>(a.tv_nsec - b.tv_nsec); };
   std::unique_ptr<apps::CertifierWatch> watcher = certify_dir.empty() ? nullptr : std::make_unique<apps::CertifierWatch>(certify_dir, robot);
+  std::unique_ptr<apps::ActuatorUse> motors = certify_dir.empty() ? nullptr : std::make_unique<apps::ActuatorUse>(robot);  // D-072
   for (long tick = 0; tick < n_ticks; ++tick) {
     const double t = static_cast<double>(tick) * dt;  // integer tick time (no accumulated round-off)
     tick_time = t;
@@ -693,6 +695,7 @@ int main(int argc, char** argv) {
     const auto& out = loop.tick(t, gt.t, obs, &st, cmd, inject_fail >= 0.0 && t >= inject_fail);
     if (realtime) ctl_us.add(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_ctl).count());
     if (watcher) watcher->watch(t, obs, cmd);
+    if (motors && !fell) motors->add(obs);
     if (sens && out.ok && t >= 2.0 && tick % sens_every == 0) sens->sample(t, ctl.wbc(), st.q, st.v, ctl.contactConfidence(), {1e-3, 5e-3, 1.5e-2});
     if (estimated) est_err.add(app_kf ? est->state() : loop.state(), gt);
     if (obs_window > 0.0 && estimator == "ekf" && t >= 1.0) {  // D-055 (after the MPC start; diagnostics, lockstep)
@@ -1184,6 +1187,7 @@ int main(int argc, char** argv) {
   }
   else std::printf("safety: DISABLED (--no-safety)\n");
   if (watcher) watcher->print();
+  if (motors) motors->print();
   std::printf("wbc: failures %ld, fallback ticks %ld | latency median %.0f us, P99 %.0f, max %.0f | max |tau|/effort %.2f | max feed-forward torque rate %.0f N m/s\n",
               s.wbc_failures, s.fallback_ticks, wbc_us.pct(0.5), wbc_us.pct(0.99), wbc_us.max(), worst_tau, max_tau_rate);
   reg_stats.print();

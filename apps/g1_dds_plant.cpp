@@ -5,7 +5,7 @@
 //                [--robot-stream]       messages as the physical robot sends them (recorded 2026-12-16, docs/HARDWARE_FINDINGS.md):
 //                                       every 0.950 ms with jitter, tick = its clock in whole milliseconds before the jitter (every
 //                                       twentieth message repeats a tick, with new data), IMU values that repeat now and then
-//                                       Without it: every --publish-ms, tick = number of the state
+//                                       Without it, or with --publish-ms: every --publish-ms, tick = number of the state
 //                [--push T0 DUR FX FY FZ] [--mode-machine 4] [--mode-pr 0] [--clock-ppm P] [--cpu C] [--mlock] [--log PREFIX]
 //                [--show-joints T0 S]   while held still: each joint in slot order moves once in S seconds, from T0 after the
 //                                       start (to rehearse g1_hw_observe --guide)
@@ -55,7 +55,7 @@ int main(int argc, char** argv) try {
   double duration = 20.0, wait_s = 30.0;
   double push[5] = {-1, 0, 0, 0, 0}, clock_ppm = 0.0, show[2] = {-1, 0};
   int cpu = -1;
-  bool lock_memory = false, robot_stream = false;
+  bool lock_memory = false, robot_stream = false, fixed_rate = false;
   std::string log_prefix;
   struct Fault {
     std::string kind;
@@ -76,7 +76,7 @@ int main(int argc, char** argv) try {
     else if (a == "--wait") wait_s = std::stod(next());
     else if (a == "--config") config = next();
     else if (a == "--set") overrides.push_back(next());
-    else if (a == "--publish-ms") publish_ms = std::stoi(next());
+    else if (a == "--publish-ms") publish_ms = std::stoi(next()), fixed_rate = true;
     else if (a == "--mode-machine") mode_machine = std::stoi(next());
     else if (a == "--mode-pr") mode_pr = std::stoi(next());
     else if (a == "--log") log_prefix = next();
@@ -98,6 +98,7 @@ int main(int argc, char** argv) try {
     else if (a == "--show-joints") many(show, 2);
     else throw std::runtime_error("unknown option " + a);
   }
+  if (fixed_rate) robot_stream = false;
   common::Config cfg = common::Config::fromFile(config);
   for (const auto& o : overrides) {
     const auto eq = o.find('=');

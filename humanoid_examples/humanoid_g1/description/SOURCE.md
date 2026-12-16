@@ -9,6 +9,9 @@
 - **License:** BSD-3-Clause, Copyright (c) 2016-2023 HangZhou YuShu TECHNOLOGY CO., LTD. ("Unitree Robotics"). The full text is in `LICENSE.unitree`.
 - **Modifications:** none. Files are byte-identical to upstream.
 
+## Second source, for limits only
+`unitree_ros_42af079/g1_23dof_rev_1_0.urdf`: https://github.com/unitreerobotics/unitree_ros at commit `42af0795621533717003885bdcbe1c88266a1ce4`, path `robots/g1_description/g1_23dof_rev_1_0.urdf`, SHA-256 `7a16cc8fc1cd053ba8ee7b03057585959336c9aee2bad720bb4d2fa980034efb`, unmodified, BSD-3-Clause. It differs from the file above in the limits of the four ankle joints (35 N m, 30 rad/s instead of 50 and 37), the pose of the lidar and the notation of materials; nothing else (D-072; `tests/humanoid_model`).
+
 ## Notes
 - **Revision.** `rev_1_0` is the revision marked "up-to-date" in the upstream README, and corresponds to `LowState.mode_machine == 4`. The physical robot's revision is **not yet verified**; see `docs/DECISIONS.md`.
 - **Meshes.**

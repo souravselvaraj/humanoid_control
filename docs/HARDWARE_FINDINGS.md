@@ -64,9 +64,34 @@ Run by the owner; robot in zero-torque mode on its support. No command was sent.
 
 **Ten minutes untouched (step 4):** 1 052.6 messages per s on a 1 000.00 Hz tick, **longest gap 2.7 ms, none over 3 ms**, no measurable drift against the laptop's clock, no fault code, 33 to 44 °C, 51.2 V. Gyro bias −3.2, 1.4, −2.0 mrad/s; heading drift −0.2 mrad/s.
 
-**Orientation against accelerometer: an offset fixed in the robot.** Over headings from 17° to 102° the direction of the accelerometer differs from the orientation's by +9 and −16 mrad in body axes, with a spread of 2.5 and 1.4 mrad; seen in the world it would spread by 3 and 7. So it is a constant of the sensor (an accelerometer bias of about +0.09 and −0.15 m/s², or a small misalignment), not a wrong vertical. It is two to three times the 0.05 m/s² used in the simulations.
+**Orientation against accelerometer: an offset fixed in the robot.** *(The explanation as an accelerometer bias at the end of this paragraph was wrong; see "Evaluation offline" below.)* Over headings from 17° to 102° the direction of the accelerometer differs from the orientation's by +9 and −16 mrad in body axes, with a spread of 2.5 and 1.4 mrad; seen in the world it would spread by 3 and 7. So it is a constant of the sensor (an accelerometer bias of about +0.09 and −0.15 m/s², or a small misalignment), not a wrong vertical. It is two to three times the 0.05 m/s² used in the simulations.
+
+## Evaluation offline (2026-12-16 evening; `scripts/sensor_study.py`, `scripts/readonly_report.py`)
+**Messages.** Sent every 0.95003 ms by the robot's clock, with jitter that does not accumulate (interval P1 to P99: 0.66 to 1.23 ms; neighbouring intervals correlate by −0.53, which is what independent jitter about a fixed schedule gives). `tick` is the same clock in whole milliseconds, taken before the jitter: 5.0 % of the messages repeat a tick, 0.015 % skip one. Every message carries new joint values. The IMU values are new in 85 % of the messages (gyro, quaternion) and 70 % (accelerometer), about 890 and 740 per second. Messages whose tick advanced: 1 000 per second, gaps P99 1.99 ms, longest 2.7 ms (10 min) and 3.2 ms (guided test).
+
+**The 18 mrad between orientation and accelerometer are a rotation between frames, not an accelerometer bias.** This corrects the statement above. Two independent comparisons agree:
+| | shift of the vertical, forward and left [mrad] |
+|---|---|
+| seen: quaternion minus accelerometer | −9, +16 |
+| 1. the quaternion's rate against the gyro (no accelerometer): the quaternion's frame is rotated by (−16, −8, +2) ± 1 to 4 mrad against the gyro's; the part a rotation cannot explain is at most 3 | −8, +16 |
+| 2. gyro and accelerometer alone (no quaternion), vertical fitted over six movements | quaternion −13, +14; accelerometer −4, −1 |
+- The raw gyro and accelerometer share one frame, and the quaternion is reported in another, 18 mrad away.
+- What remains for the accelerometer is (−0.04, −0.01) ± 0.01 m/s² horizontally, not (0.09, −0.15). Vertically −0.08 to −0.11 m/s², if gravity at the robot is 9.805 ± 0.02; a scale error of 1 % would look the same.
+- **Not decided: which of the two frames is the pelvis's.** Either the quaternion is corrected for the way the IMU is mounted and the raw values are not, or the other way round. It takes a reference outside the IMU: the robot standing on a level floor, with the leg kinematics. Simulated both ways.
+
+**Noise** is filtered, not white: gyro 4.6, 6.0, 8.0 mrad/s with a correlation over 2 to 4 ms, 0.26 to 0.63 mrad/s per √Hz below 5 Hz; accelerometer 39 to 49 mm/s², 2.4 mm/s² per √Hz. Bias stability of the gyro 0.02 to 0.03 mrad/s over 100 s: its bias of (−3.2, 1.4, −2.0) mrad/s is a constant for a run. Axes correlate by 0.3 at most.
+
+**Joint velocities have constant offsets:** up to 4.9 mrad/s, 3.1 rms over the joints, while the positions stand still to 0.1 mrad. The same per joint in all three recordings (correlation 0.95 to 0.99). Nothing like it was in the simulation.
+
+**All of this is the robot at rest with motors that were not driven: a lower bound.** A walking robot vibrates.
+
+**The estimator on the recordings** (`g1_estimator_replay`: same receiver, same 2 ms schedule, same settings as `laptop_v2`):
+- 10 min and 1 min at rest, with the soles treated as points at rest: all of 329 746 updates accepted, none gated, no numerical failure; the gyro bias is found to 0.4 mrad/s. The tilt and the accelerometer bias wander together by about 20 mrad and 0.3 m/s², as they must: without a floor only gravity tells the tilt, and the filter explains the velocity offsets of the joints as acceleration. On the ground its flat-sole measurement fixes the tilt.
+- Movements, with no contact: accepted without rejection; the velocity estimate declares itself invalid after 0.25 s, as designed.
+- **The contact model is not validated by this.** No recording with the feet on the ground exists.
 
 ## What has to happen before any command
+*(Written on 2026-12-16 afternoon. Items 1 and 2 are done, D-071; the state is in `docs/DEPLOYMENT_READINESS.md`.)*
 1. **Start condition:** count ticks that advance, not messages (1 052 per s would be refused). Then the acceptance again, with a simulated robot that sends like the real one (every 0.95 ms, tick in ms).
 2. **Estimator:** simulation with the measured biases (accelerometer 0.09 and 0.15 m/s², gyro 3 mrad/s) before they are met for real.
 3. **The certifier's limits** (owner's decision), with Unitree's motor data if they can be had.

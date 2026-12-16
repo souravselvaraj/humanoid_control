@@ -3,7 +3,8 @@
 The criteria are fixed in docs/DEPLOYMENT_ACCEPTANCE.md and only applied here.
 
 Usage: scripts/hw_sim_matrix.py OUT_DIR --deployment DIR [--only NAME,...] [--repeat 3] [--groups short,load,extended]
-                                [--control "extra arguments"] [--plant "extra arguments"] [--report-only]
+                                [--control "extra arguments"] [--plant "extra arguments"] [--sensors PROFILE] [--report-only]
+As the physical robot (D-071): --plant "--robot-stream" --sensors hardware --control-prefix scripts/start_controller.sh
 Two processes per scenario, in real time, one scenario after the other. Everything is judged from the ROBOT's logs where the
 robot can know it (scripts/hw_timing_report.py). Exit code 1 if any scenario fails.
 """
@@ -12,7 +13,7 @@ import argparse, json, os, re, signal, subprocess, sys, time
 sys.dont_write_bytecode = True
 import numpy as np
 from hw_timing_report import analyse, load
-from outage_paired import SENSORS
+import sensor_profiles
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MISSING, GAP_MS, MPC_P99_MS, TASK_SHARE = 0.005, 10.0, 16.0, 0.5   # DEPLOYMENT_ACCEPTANCE: N3, N4, N8, N6
@@ -64,6 +65,7 @@ S = [Scenario('stand', 'nominal'),
      Scenario('wrong_robot', 'refused', [], ['--mode-machine', '1', '--wait', '25']),
      Scenario('wrong_ankle_mode', 'refused', [], ['--mode-pr', '1', '--wait', '25']),
      Scenario('wrong_posture', 'refused', [], ['--set', 'standing.knee=0.8', '--set', 'standing.hip_pitch=-0.4', '--wait', '25']),
+     Scenario('unusable_rate', 'refused', [], ['--publish-ms', '3', '--wait', '25'], note='333 states per s'),
      Scenario('starts_with_motor_fault', 'refused', [], F('motor', -99, 999, 9) + ['--wait', '25']),
      # beside other work (loads of scripts/hw_stall_study.py)
      Scenario('cpu_load', 'nominal', W, noise=True, duration=20.0, group='load', load='cpu8'),
@@ -79,7 +81,7 @@ S = [Scenario('stand', 'nominal'),
 def run(s, rep, a):
     from hw_stall_study import Load, thermal, vm
     base = os.path.join(a.out, f'{s.name}_{rep}')
-    noise = sum((['--set', f'simulation.{k}={v}'] for k, v in SENSORS.items()), ['--set', f'simulation.seed={1001 + rep}']) if s.noise else []
+    noise = ['--set', f'simulation.seed={1001 + rep}'] + sensor_profiles.args(a.sensors) if s.noise else []
     plant = [f'{a.bin_dir}/g1_dds_plant', '--duration', str(s.duration), '--log', base] + list(s.plant) + noise + a.plant.split()
     control = a.control_prefix.split() + [f'{a.bin_dir}/g1_dds_control', '--deployment', a.deployment, '--duration', str(s.control_duration or s.duration + 5), '--log', base] + list(s.control) + a.control.split()
     extra = Load(s.load, False) if s.load else None
@@ -165,6 +167,7 @@ def main():
     ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps')); ap.add_argument('--only', default='')
     ap.add_argument('--groups', default='short'); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--control', default=''); ap.add_argument('--plant', default=''); ap.add_argument('--control-prefix', default='', help='the command line put before the controller, e.g. "taskset -c 0-13"')
     ap.add_argument('--report-only', action='store_true')
+    ap.add_argument('--sensors', default='acceptance', choices=sorted(sensor_profiles.PROFILES), help='sensor errors of the scenarios with noise (scripts/sensor_profiles.py)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     chosen = [s for s in S if (s.name in a.only.split(',') if a.only else s.group in a.groups.split(','))]

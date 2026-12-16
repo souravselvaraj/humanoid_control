@@ -41,3 +41,17 @@ Falling after damping is not a failure of these criteria and not a success eithe
 | `overload_during_the_run` | 16 busy loops from the 10th second | safe: R1, and D2 if it damps. **Not expected to stay nominal:** the operating condition is a laptop without other heavy programs |
 
 **Documented, not judged:** `killed` (SIGKILL). No software can end with damping then; what the robot does is the firmware's and unknown.
+
+# Second acceptance: a robot that sends like the physical one (written 2026-12-16, before its runs; D-071)
+The criteria and every threshold above stay as they are. New are the object, the simulated robot, and how a slot is counted.
+
+**Object:** `deployment/laptop_v2`, unchanged (id `b9461bdb03f7…`), with the binaries of the commit named in the result; `deployment/laptop_v3` (D-072), judged beside it for a decision by the owner.
+**Simulated robot** (`g1_dds_plant --robot-stream`): a message every 0.950 ms with jitter, the tick in whole milliseconds, repeated IMU values, as recorded on 2026-12-16.
+**Sensors** in the "noise" scenarios: profile `hardware` of `scripts/sensor_profiles.py`, that is, the noise and biases used until now plus what the robot showed: IMU frame offset of 18 mrad, filtered noise, gyro and accelerometer biases, offsets of the joint velocities. Seeds 1001 to 1003 as before.
+**Start command:** `scripts/start_controller.sh`, as in the checklist. `operator_interrupt` sends SIGINT to the launched process only, unchanged; with the former start command it failed.
+
+**Counting.** One command is due per 2 ms slot of the robot's clock, however many states it sends in it. For a robot with one state per slot that is the count used until now: all 340 earlier runs, judged again, keep their verdict. "Every Nth state missing, doubled, corrupt" means all messages of every Nth slot.
+**Added refusal:** 333 states per second (too few for the control period): never an active command, exit code 1.
+
+**Also run, judged by the same criteria:** the nominal scenarios with the former robot (one state per 2 ms, controller following the arrivals), because that schedule is still in the program; the former noise (`acceptance`) on the new stream for walking.
+

@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 using namespace hc;
@@ -102,4 +103,32 @@ TEST(HwDeploymentFiles, LaptopV1IsFrozenAndConservative) {
     EXPECT_FALSE(c.getBool(off)) << off;
   EXPECT_LE(d.robot.getDouble("task.max_vx"), 0.1);
   for (int j = 0; j < 23; ++j) EXPECT_LE(d.certifier.limits[static_cast<std::size_t>(hw::slotOf(robot().jointNames()[static_cast<std::size_t>(j)]))].tau_max, robot().limits().effort(j));
+}
+
+// D-072: laptop_v3 is laptop_v2 with the ankle limits Unitree publishes today: the same controller, no limit raised, and none above
+// the lowest figure Unitree publishes for the motor (35 N m at the ankles; the torque-speed curves of unitree_rl_lab otherwise).
+TEST(HwDeploymentFiles, LaptopV3OnlyLowersLimits) {
+  const std::string dir = std::string(HC_G1_DESCRIPTION_DIR) + "/../deployment/";
+  const model::RobotModel newer(std::string(HC_G1_DESCRIPTION_DIR) + "/unitree_ros_42af079/g1_23dof_rev_1_0.urdf");
+  const auto& l = newer.limits();
+  const hw::Deployment v2 = load(dir + "laptop_v2"), v3 = hw::loadDeployment(dir + "laptop_v3", newer.jointNames(), l.q_min, l.q_max, l.v_max, l.effort);
+  std::printf("  [deployment] laptop_v3: id %s\n", v3.id.c_str());
+  for (const char* f : {"wbc.conf", "mpc.conf"}) {
+    std::ifstream a(dir + "laptop_v2/" + f), b(dir + "laptop_v3/" + f);
+    const std::string x((std::istreambuf_iterator<char>(a)), {}), y((std::istreambuf_iterator<char>(b)), {});
+    ASSERT_FALSE(x.empty());
+    EXPECT_EQ(x, y) << f;
+  }
+  EXPECT_EQ(v2.certifier.max_torque_step, v3.certifier.max_torque_step);
+  for (const std::string& name : newer.jointNames()) {
+    const auto s = static_cast<std::size_t>(hw::slotOf(name));
+    const auto &a = v2.certifier.limits[s], &b = v3.certifier.limits[s];
+    EXPECT_LE(b.tau_max, a.tau_max) << name;
+    EXPECT_LE(b.dq_max, a.dq_max) << name;
+    EXPECT_LE(b.kp_max, a.kp_max) << name;
+    EXPECT_LE(b.kd_max, a.kd_max) << name;
+    const auto is = [&](const char* k) { return name.find(k) != std::string::npos; };
+    const float published = is("ankle") ? 35.0f : is("hip_roll") || is("knee") ? 111.0f : is("hip") || is("waist") ? 71.0f : 24.8f;
+    EXPECT_LE(b.tau_max, published) << name;
+  }
 }
