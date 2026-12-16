@@ -66,7 +66,7 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 | question | stage |
 |---|---|
 | revision (`mode_machine`), ankle mode | **PASS**: 4, PR. The version field reads 0.0; the firmware version is still to be read from Unitree's app |
-| message layout and checksum against the real firmware | **PASS**: no checksum fault in 0.9 million messages |
+| message layout and checksum against the real firmware | **PASS**: no checksum fault in 1.4 million messages |
 | names and directions of the 23 joints; encoder noise | **PASS**; zero positions checked at stops for knees, wrists, elbows and ankle roll only |
 | IMU axes, noise, bias | axes **PASS**; the accelerometer bias is two to three times the simulated one: simulation to be repeated |
 | rate, gaps and clock of `rt/lowstate` over the real network | 1 000 ticks per s, longest gap 2.7 ms in 10 min, no drift; **FAIL** of our start condition, which expects a multiple of 500 messages per s (1 052 come) |
