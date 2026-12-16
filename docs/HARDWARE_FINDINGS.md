@@ -86,7 +86,7 @@ Run by the owner; robot in zero-torque mode on its support. No command was sent.
 **All of this is the robot at rest with motors that were not driven: a lower bound.** A walking robot vibrates.
 
 **The estimator on the recordings** (`g1_estimator_replay`: same receiver, same 2 ms schedule, same settings as `laptop_v2`):
-- 10 min and 1 min at rest, with the soles treated as points at rest: all of 329 746 updates accepted, none gated, no numerical failure; the gyro bias is found to 0.4 mrad/s. The tilt and the accelerometer bias wander together by about 20 mrad and 0.3 m/s², as they must: without a floor only gravity tells the tilt, and the filter explains the velocity offsets of the joints as acceleration. On the ground its flat-sole measurement fixes the tilt.
+- 10 min and 1 min at rest, with the soles treated as points at rest: all of 329 746 updates accepted, none gated, no numerical failure; the gyro bias is found to 0.4 mrad/s. Within 30 s the estimated tilt leaves the IMU quaternion it started from and settles 14 mrad away in both directions: the same shift as in the table above, found by the controller's own estimator. The accelerometer bias moves slowly to (0.02, −0.04, −0.13) m/s² and takes 5 to 8 mrad of the tilt with it; without a floor the two cannot be told apart (MATHEMATICS §15). On the ground the flat soles fix the tilt.
 - Movements, with no contact: accepted without rejection; the velocity estimate declares itself invalid after 0.25 s, as designed.
 - **The contact model is not validated by this.** No recording with the feet on the ground exists.
 

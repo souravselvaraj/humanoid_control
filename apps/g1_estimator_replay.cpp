@@ -1,15 +1,22 @@
 // g1_estimator_replay: the controller's estimator on a raw recording of the physical robot (g1_hw_observe --raw), offline (D-071).
 // The same receiver, the same 2 ms schedule of the host's clock and the same EKF settings as g1_dds_control; no DDS, no command.
-//   g1_estimator_replay FILE.raw --deployment DIR [--assume hanging|still] [--from S] [--until S] [--csv FILE]
+//   g1_estimator_replay FILE.raw --deployment DIR [--assume hanging|still|standing] [--from S] [--until S] [--csv FILE]
 // hanging: no foot in contact: IMU propagation and the heading measurement only. The base velocity is unobservable then.
 // still:   only for a recording in which the whole robot rests: both soles are treated as points at rest in the world, which is
 //          true for a robot that hangs still. Their height and flatness are not used (the robot stands on nothing). This shows how
 //          the filter takes the real noise and biases. It does NOT validate the contact model: no recording with contact exists.
+// standing: both feet flat on a level floor, the filter exactly as the controller uses it. For a recording of the robot standing under
+//          its own controller. The legs then give a vertical that does not depend on the IMU, printed next to the IMU's two, to see
+//          which of its frames is the pelvis's (D-071); as good as the encoders' zeros (2 mrad each make 4 to 5 mrad of tilt).
 #include "estimator_config.hpp"
 #include "humanoid_common/config.hpp"
 #include "humanoid_hw/state_receiver.hpp"
 #include "humanoid_hw/tick_pacer.hpp"
 #include "humanoid_model/robot_model.hpp"
+
+#include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/joint-configuration.hpp>
+#include <pinocchio/multibody/data.hpp>
 
 #include <Eigen/Geometry>
 
@@ -51,7 +58,7 @@ int main(int argc, char** argv) try {
     else if (path.empty() && a[0] != '-') path = a;
     else throw std::runtime_error("unknown option " + a);
   }
-  if (path.empty() || dir.empty() || (assume != "hanging" && assume != "still")) throw std::runtime_error("FILE.raw --deployment DIR [--assume hanging|still]");
+  if (path.empty() || dir.empty() || (assume != "hanging" && assume != "still" && assume != "standing")) throw std::runtime_error("FILE.raw --deployment DIR [--assume hanging|still|standing]");
   const common::Config rcfg = common::Config::fromFile(dir + "/robot.conf");
   common::Config cfg = common::Config::fromFile(dir + "/wbc.conf");
   cfg.merge(common::Config::fromFile(dir + "/mpc.conf"));
@@ -80,8 +87,21 @@ int main(int argc, char** argv) try {
   while (1e-9 * static_cast<double>(t_message - t0) < from || (receiver.receive(m, t_message, received) & hw::kStateRejects))
     if (!readMessage()) throw std::runtime_error("no usable state");
   pacer.start(received.t_ns);
-  ekf.reset(Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), received);  // orientation from the IMU, as in g1_dds_control; the height does not matter here
-  const double confidence = assume == "still" ? 1.0 : 0.0;
+  Eigen::Vector3d p0 = Eigen::Vector3d::Zero();  // as in g1_dds_control: orientation from the IMU, height from the soles on z = 0
+  {
+    pinocchio::Data d(robot.model());
+    Eigen::VectorXd q = pinocchio::neutral(robot.model());
+    const auto& w = received.imu.quat_wxyz;
+    q.segment<4>(3) << w(1), w(2), w(3), w(0);  // Pinocchio (x, y, z, w)
+    q.tail(robot.kNj) = received.joints.q;
+    pinocchio::framesForwardKinematics(robot.model(), d, q);
+    p0.z() = -0.5 * (d.oMf[robot.soleFrame(model::Side::Left)].translation().z() + d.oMf[robot.soleFrame(model::Side::Right)].translation().z());
+  }
+  ekf.reset(p0, Eigen::Vector3d::Zero(), received);
+  const double confidence = assume == "hanging" ? 0.0 : 1.0;
+  pinocchio::Data data(robot.model());  // the vertical from the legs alone: the normal of the soles in base axes
+  Eigen::VectorXd q_fk = pinocchio::neutral(robot.model());
+  Eigen::Vector3d legs = Eigen::Vector3d::Zero(), imu_up = Eigen::Vector3d::Zero(), acc_up = Eigen::Vector3d::Zero(), filter_up = Eigen::Vector3d::Zero();
   long ticks = 0, repeated = 0, invalid = 0;
   double max_age = 0.0, max_dt = 0.0, t_invalid = -1.0, sum_nis = 0.0;
   std::int64_t last_used = received.t_ns;
@@ -116,6 +136,14 @@ int main(int argc, char** argv) try {
     const Eigen::Matrix3d Ri = Eigen::Quaterniond(q(0), q(1), q(2), q(3)).toRotationMatrix();
     const Eigen::Matrix3d& R = ekf.rotation();
     const Eigen::Vector2d a = tilt(R.row(2)), b = tilt(Ri.row(2));
+    if (assume == "standing") {
+      q_fk.tail(robot.kNj) = obs.joints.q;
+      pinocchio::framesForwardKinematics(robot.model(), data, q_fk);
+      for (auto side : {model::Side::Left, model::Side::Right}) legs += 0.5 * data.oMf[robot.soleFrame(side)].rotation().col(2);
+      imu_up += Ri.row(2).transpose();
+      acc_up += obs.imu.accel;  // at rest on average
+      filter_up += R.row(2).transpose();
+    }
     last_difference = a - b;
     if (ticks == 1) first_difference = last_difference;
     const double yaw = std::atan2(R(1, 0), R(0, 0)), imu_yaw = std::atan2(Ri(1, 0), Ri(0, 0));
@@ -133,6 +161,11 @@ int main(int argc, char** argv) try {
               t_invalid >= 0.0 ? (", first at " + std::to_string(t_invalid) + " s (velocity uncertainty)").c_str() : "");
   std::printf("  tilt minus the IMU quaternion's [mrad] forward, roll: first %.1f, %.1f; last %.1f, %.1f | gyro bias [mrad/s] %.2f %.2f %.2f | accelerometer bias [m/s^2] %.3f %.3f %.3f | velocity [mm/s] %.1f %.1f %.1f\n",
               1e3 * first_difference(0), 1e3 * first_difference(1), 1e3 * last_difference(0), 1e3 * last_difference(1), 1e3 * bg(0), 1e3 * bg(1), 1e3 * bg(2), ba(0), ba(1), ba(2), 1e3 * v(0), 1e3 * v(1), 1e3 * v(2));
+  if (assume == "standing") {
+    const Eigen::Vector2d l = tilt(legs), i = tilt(imu_up), a = tilt(acc_up), e = tilt(filter_up);
+    std::printf("  mean tilt [mrad] forward, roll: from the legs on a level floor %.1f, %.1f | minus it: IMU quaternion %+.1f, %+.1f, accelerometer %+.1f, %+.1f, estimator %+.1f, %+.1f\n", 1e3 * l(0), 1e3 * l(1),
+                1e3 * (i - l)(0), 1e3 * (i - l)(1), 1e3 * (a - l)(0), 1e3 * (a - l)(1), 1e3 * (e - l)(0), 1e3 * (e - l)(1));
+  }
   return 0;
 } catch (const std::exception& e) {
   std::fprintf(stderr, "%s: %s\n", argv[0], e.what());
