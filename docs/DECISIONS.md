@@ -1846,6 +1846,31 @@ Chosen on seeds 3–12 and 133 only (the barrier value μ); confirmed on the set
 **Sets:** (a) sensor axis, seeds 101–200, 60 s, 0.1 m/s; (b) sensor axis, seeds 201–300, 30 s, 0.1 m/s; (c) **untouched** seeds 501–600, 30 s, at 0.2, 0.3 and 0.4 m/s (RTI-2; gaits of D-056); (d) the ten axes, untouched seeds 501–520, 12 s, RTI-1; (e) packet faults, foot lifts, pushes and the walk matrix (ground truth and EKF), RTI-1.
 **C becomes the shipped configuration only if** on every set it has no more falls and no more stops than S, no new WBC failures, and (e) shows no new fall. Per-seed regressions are reported even if the totals pass. The gate thresholds do not change.
 
+**D-060 results (2026-12-15; binary and configuration `bench_results/d60_frozen`, commit `c726c92`; all sets run for both arms).** Walk / stop / fall, rejected plans in brackets:
+| set | S (shipped) | C (candidate) | seed by seed |
+|---|---|---|---|
+| (a) 101–200, 60 s, RTI-1 | 95 / 5 / 0 [1969] | **100 / 0 / 0** [298] | 5 better, 0 worse |
+| (a) RTI-2 | 100 / 0 / 0 [0] | 100 / 0 / 0 [0] | equal |
+| (b) 201–300, 30 s, RTI-1 | 99 / 1 / 0 [899] | **100 / 0 / 0** [113] | 1 better, 0 worse |
+| (b) RTI-2 | 100 / 0 / 0 [0] | 100 / 0 / 0 [0] | equal |
+| (c) untouched 501–600, 0.2 m/s, RTI-2 | 49 / 3 / 48 [1701] | **100 / 0 / 0** [0] | 51 better, 0 worse |
+| (c) 0.3 m/s | 6 / 16 / 78 [3423] | **100 / 0 / 0** [0] | 94 better, 0 worse |
+| (c) 0.4 m/s | 0 / 5 / 95 [5323] | **100 / 0 / 0** [2] | 100 better, 0 worse |
+| (d) ten axes, 501–520, RTI-1 | 200 / 0 / 0 [551] | 199 / **1** / 0 [568] | 0 better, 1 worse (mass axis, seed 501) |
+| (e) packet faults, 270 runs | 43 falls | **48** falls | 3 better, 8 worse, all after an escalation; no bridged run fell; outcome classes equal |
+| (e) foot lifts, recovery supervisor, 60 runs | 17 falls | 17 falls | 6 better, 6 worse |
+| (e) standing pushes, 11 | 5 stand | the same 5 | −50 N: peak CoM deviation 108 against 53 mm |
+| (e) walk matrices, truth and EKF, 20 runs | all walk | all walk | – |
+
+Largest CoM error on (a): 53 → 5 mm. WBC failures are isolated single ticks at 0.1 m/s (sets a, b: 7 for S, 10 for C in 18 million ticks); at 0.4 m/s C has 52 in 37 of 100 runs (S: 9 208).
+
+**Verdict by the rule fixed beforehand: C does not become the shipped configuration.** "No more stops than S on every set" fails by one run, "no new fall in (e)" fails, and "no new WBC failures" fails literally. The rule is not reinterpreted after the fact.
+- *The stop:* seven consecutive RTI-1 plans rejected on the stance residual, then the bounded recovery; RTI-2 walks the same case with 0 rejections.
+- *The falls after sensing loss:* the escalation is the same in both arms; the joint hold that follows collapses more often with C (8 new, 3 fixed; a paired difference within chance, p ≈ 0.23). C sways the CoM further, as the footstep plan asks. Prolonged sensing loss stays unresolved (D-052).
+- *The backward push:* either change alone, or RTI-2, can tip the same push into a different response that ends 65 mm away; the stand/fall result does not change.
+- **What is established:** with C and RTI-2 the robot walks at 0.2–0.4 m/s on noisy, biased sensors on 300 of 300 untouched runs; the shipped references do on 55.
+- **Status:** C is a validated *profile* (`mpc.foothold_input_reference`, `mpc.track_com`, `ekf.sole_flat_noise = 0.3`, `ekf.accel_noise = 0.1`), required above 0.1 m/s. Making it the default is the owner's decision.
+
 ## D-061 WBC priority structure: the torque jitter of the strict hierarchy explained, and a structure without it (2026-12-15; seed validation pending)
 Owner item 3 of 2026-12-15. Same task definitions, gains, references and demonstrations; only levels and weights change. Tools: `scripts/wbc_hierarchy_matrix.py` (closed loop, `--shadow`), `g1_sim --shadow`. The two reference controllers (`wbc_weighted.conf`, `wbc.conf`) are unchanged.
 - **The formulation is not discontinuous by itself.** On the weighted controller's state trajectory (stepping) the strict hierarchy, solving the same ticks in the shadow, has a per-tick torque-rate P99 of 317 N·m/s (weighted 204). On its own trajectory it has 11 729, and the weighted one solving those states 1 657: the strict hierarchy drives itself into states where its solution is very sensitive.

@@ -453,6 +453,39 @@ Joints are matched by name. The order happens to be identical for the G1 (the te
 
 **Centroidal momentum.** MuJoCo's `subtree_linvel` and `subtree_angmom` of the root body, filled only by `mj_subtreeVel`, give m v_G and L_G in world axes. They compare directly with Pinocchio's h_G = [m v_G; L_G].
 
+## 10a. Integrating the centroidal dynamics over a stage: what is exact (D-066)
+Over a stage the inputs are held: contact forces f_i and sole torques τ_i (world axes) and joint velocities v_j. With F = Σ f_i, a = g + F/m, T the stage length and index 0 the stage's start:
+
+**Exact in closed form**
+- v_c(t) = v_c0 + a t (CoM velocity, the linear part of h̄) and c(t) = c_0 + v_c0 t + a t²/2;
+- q_j(t) = q_j0 + v_j t;
+- the angular part ℓ = L/m, **if the loaded soles stand still during the stage** (p_i(t) = p_i0, which the stance rows ask for; a swinging foot carries no force). Inserting c(t) into mℓ̇ = Σ [(p_i − c) × f_i + τ_i] and using a × F = −m a × g:
+
+  ℓ(t) = ℓ_0 + (t/m) Σ [(p_i0 − c_0) × f_i + τ_i] − (t²/2m) v_c0 × F + (t³/6) a × g.
+
+- the base position, from the CoM: p(t) = c(t) − R(t) r(q_j(t)), with r(q_j) the CoM in the base frame (a function of the joints alone).
+
+**Numerical:** only the base rotation. The angular momentum about the CoM in base axes is Rᵀ m ℓ = I_c(q_j) ω + H_c(q_j) v_j, where I_c and H_c are the angular rows of the centroidal map at the identity base pose. Hence a linear-in-ω, time-varying equation on SO(3):
+
+  Ṙ = R [ω]ₓ,  ω(t, R) = I_c(q_j(t))⁻¹ (Rᵀ m ℓ(t) − H_c(q_j(t)) v_j),
+
+in which ℓ(t) and q_j(t) are known in advance.
+
+**Methods compared** (all give a map x_1 = Φ(x_0, u) on R⁶ × SE(3) × R²³):
+1. *Euler* (the OCP's): h̄_1 = h̄_0 + T ḣ̄_0, q_1 = q_0 ⊕ T v(x_0, u).
+2. *Midpoint*: the same vector field at x_0 ⊕ (T/2) f(x_0, u) (second order; a second evaluation of everything).
+3. *Analytic*: the closed forms above, the rotation by one Euler step R_1 = R_0 Exp(T ω_0).
+4. *Hybrid*: the closed forms, the rotation by the Lie-group midpoint rule: ω_0 = ω(0, R_0), R_m = R_0 Exp((T/2) ω_0), ω_m = ω(T/2, R_m) with ℓ(T/2) and q_j(T/2) exact, R_1 = R_0 Exp(T ω_m). One extra evaluation of I_c and H_c, none of the contact terms.
+
+**Derivatives of the hybrid step** (tangent vectors LOCAL; δθ_0 the base rotation; J_r the right Jacobian of SO(3)). With δc_0 = J_com δq and δp_i0 = J_i δq:
+- δℓ(t) = δℓ_0 + (t/m) Σ [(δp_i0 − δc_0) × f_i + (p_i0 − c_0) × δf_i + δτ_i] − (t²/2m)(δv_c0 × F + v_c0 × δF) + (t³/6m) δF × g;
+- δθ_m = Exp((T/2)ω_0)ᵀ δθ_0 + (T/2) J_r((T/2)ω_0) δω_0, with δω_0 the angular rows of the OCP's ∂v/∂(x, u);
+- δω_m = I_cm⁻¹ [m R_mᵀ δℓ_m + (m R_mᵀ ℓ_m) × δθ_m − H_cm δv_j − D_m (δq_j + (T/2) δv_j)], D_m = ∂(I_c ω_m + H_c v_j)/∂q_j at fixed ω_m, v_j (the joint columns of Pinocchio's centroidal-momentum derivative at the identity base pose);
+- δθ_1 = Exp(Tω_m)ᵀ δθ_0 + T J_r(Tω_m) δω_m;
+- R_1ᵀ δp_1 = R_1ᵀ (J_com δq + T δv_c0 + (T²/2m) δF) + r_1 × δθ_1 − (∂r/∂q_j)_1 (δq_j + T δv_j).
+
+**What this does not change:** with v_j held, no integrator keeps a stance sole exactly still over a stage; the sole's drift at the end of a stage is a property of the input parametrization and the velocity-level stance rows. It is measured, not assumed, in D-066.
+
 ## 11. Whole-body controller: weighted and strict hierarchical (`humanoid_wbc`)
 **Decision vector.** z = [a; λ; τ] ∈ R^{n_v + Σ n_λ,i + n_j}.
 - a = v̇ ∈ R²⁹ is the generalized acceleration in Pinocchio's convention: base LOCAL [v̇_B; ω̇_B], then joints.
