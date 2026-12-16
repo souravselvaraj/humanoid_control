@@ -1995,3 +1995,21 @@ Owner request of 2026-12-15: investigate consistency through planned wrench trac
 
 **Exploration** (free to look at and tune): ground truth, profile C, RTI-2, 0.1–0.4 m/s, seeds below 100.
 **Evaluation, fixed before it is run:** one candidate chosen from the exploration against the unchanged controller, profile C, RTI-2, EKF and sensor axis, untouched seeds 901–950: 0.1 m/s 30 s, 0.3 m/s 20 s, 0.4 m/s 30 s, 0.5 m/s 20 s; pushes of 10 N s at 0.1 and 0.3 m/s on ground truth, 4 directions × 8 onsets. Reported: walk/stop/fall paired by seed (regressions and improvements separately, exact tests), WBC failures, torque-rate P99, torque-prediction correlation and rms error (D-064 tools), contact-wrench error. **The candidate is recommended only if** it has no more falls and no more stops than the unchanged controller at 0.1, 0.3 and 0.4 m/s, does not survive fewer pushes, has no more WBC failures, and halves the squared torque-prediction error at 0.4 m/s.
+
+**Exploration (2026-12-15; ground truth, profile C, RTI-2, one 14 s run per speed; pushes of 10 N s at 0.3 m/s, 4 directions × 4 onsets).** Torque prediction at 0.4 m/s, stage 1 (30 ms ahead), correlation and rms error in % of the limit:
+| arm | correlation | rms | pushes of 16 | WBC failures at 0.4 |
+|---|---|---|---|---|
+| shipped (weight 0.01, no feed-forward) | 0.83 | 6.0 | 4 | 0 |
+| **acceleration feed-forward** | **0.94** | **3.7** | 6 | 2 |
+| weight 0.1 | 0.84 | 6.0 | 5 | 0 |
+| weight 0.1, feed-forward | 0.95 | 3.5 | 6 | 1 |
+| weight 0.1, plan and feedback | 0.84 | 6.0 | 4 | 0 |
+| weight 0.1, plan and feedback, feed-forward | 0.95 | 3.5 | 5 | 0 |
+| weight 1 / with feed-forward | 0.83 / 0.98, skill −0.13 / +0.73 | (2.9 / 1.4) | 4 / 4 | 1 / 0 |
+| weight 1, plan and feedback / with feed-forward | 0.96 / falls | (1.6) | 3 / 0 | 43 / 88 |
+| weight 10, plan and feedback, feed-forward | falls at 0.1 and 0.4 m/s | – | 0 | 43 |
+- The rms errors in brackets are not comparable: these runs stopped walking or fell, so the torques themselves varied less.
+- **H3 holds in the exploration:** the feed-forward alone removes about 60 % of the squared error and costs no pushes.
+- **H1 partly:** ten times the weight changes nothing; a hundred times loses the 0.4 m/s walk.
+- **H2 does not hold:** including the feedback in the wrench reference does not make a strong wrench task safe; it adds WBC failures. A possible reason, not examined: the reference then asks for wrenches outside the cones, and the pelvis feedback enters through a locked-body inertia the WBC does not use.
+- **Candidate for the evaluation:** `mpc.acceleration_feedforward = true`, nothing else.
