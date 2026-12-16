@@ -1372,3 +1372,37 @@ Sensor axis 300 s (seeds 401–420): 20 / 0 / 0, 0 rejected plans. Combined axis
 - The control thread, unpinned, ran mostly on E-cores and had 35–101 ticks over 1.5 ms per 150 000 (P99 still ≤ 1.32 ms); unpinned RTI-1 had 24 (`unpinned_v2`). Pinning the control thread to a P-core removes them (E-core arm: 0).
 
 **RTI-2 safety and disturbance re-validation** (promoted configuration, lockstep, `bench_results/reval_rti2`; RTI-1 re-run on the same binary, `bench_results/reval_rti1`, 2026-12-15): packet faults: same outcome, final mode and fall at each of the 270 runs (108 escalated, 43 falls in both); foot lifts standing identical, walking (D-051 recovery) 1/3/5/6 falls against 2/3/5/7 at 150/180/220/250 N (4 onsets better, 2 worse: 220 N onset 5, 250 N onset 4; not a significant difference); push comparison identical stand/fall outcome for every push; KF walk matrix all pass, 0 rejected plans. Against the older log `r12_packet_faults.txt` (6b64c4a) one walking onset differs for both arms: at 4.20 s the joint hold that collapses about 3 s later now ends in Damping about 0.15 s before the fall (escalation "latency" 2698–2984 ms in the sweep table). `c5ec2b6` gives the same times, so it comes from the D-050–D-052 supervisor, not from D-053 or RTI-2. Hot-package timing run: started at 58 °C (not hot), P99 14.82 ms, 0.04 % late.
+
+## Laptop deployment over DDS: end-to-end timing (2026-12-16; D-067, D-070)
+**Conditions.** Core Ultra 7 255H (6 P-, 8 E-, 2 LP-E-cores), Linux 7.1.1 PREEMPT_DYNAMIC, ordinary priority, no pinning, laptop otherwise idle, loopback DDS (CycloneDDS 0.10.2). Binaries of commit 06d0309 (`bench_results/d70/bin`, SHA256SUMS there), `deployment/laptop_v2` (RTI-1, serial MPC, weighted WBC, Euler, EKF; `laptop_v1` is the same within noise), sensor noise and biases, seed 1001, one 10 min run each; the simulated robot is a second process. Logs of both sides on one monotonic clock, `scripts/hw_timing_report.py`. Not in these numbers: a real network, the robot's firmware and motors.
+
+**Rate, counted by the robot** (commands received per 2 ms slot of the robot's clock): walking 499.95 Hz (the robot's clock was set 100 ppm slow) and standing 500.00 Hz; **missing commands 0.0003 %** each (1 of 299 000); longest gap between two commands 4.1 and 3.9 ms; none over 5 ms. |controller time − host time| ≤ 1.45 ms, drift over 10 min < 0.02 ms.
+
+| [ms], walking 0.1 m/s, 10 min | P50 | P95 | P99 | P99.9 | max |
+|---|---|---|---|---|---|
+| state sent → received (DDS) | 0.15 | 0.47 | 0.63 | 0.79 | 1.04 |
+| received → control tick starts (scheduling) | 0.02 | 0.26 | 0.35 | 0.45 | 1.98 |
+| control tick (estimator, WBC, supervisor) | 0.42 | 0.92 | 1.22 | 1.50 | 2.59 |
+| … of it the WBC | 0.35 | 0.84 | 1.12 | 1.37 | 2.52 |
+| command handed to the writer thread (scheduling) | 0.02 | 0.21 | 0.32 | 0.41 | 1.11 |
+| certification | 0.01 | 0.02 | 0.02 | 0.04 | 0.24 |
+| certified → received by the robot (DDS) | 0.20 | 0.53 | 0.66 | 0.83 | 1.41 |
+| **state sent → its command received** | **0.96** | **1.59** | **1.94** | **2.45** | **3.51** |
+| MPC: request → publication | 7.21 | 9.45 | 10.47 | 11.98 | 13.40 |
+| … waiting for the worker thread (scheduling) | 0.08 | 0.15 | 0.16 | 0.31 | 1.23 |
+| … computing | 7.13 | 9.37 | 10.40 | 11.86 | 13.29 |
+| publication → used by the control thread | 1.11 | 1.94 | 2.10 | 2.32 | 2.60 |
+
+| per 10 min | walking | standing |
+|---|---|---|
+| MPC requests over 20 ms (deadline) | 0 of 29 903 | 52 of 29 900 (0.17 %; the longest 26.6 ms) |
+| plans late / expired / rejected | 0 / 0 / 151 | 61 / 0 / 0 |
+| control ticks longer than 2 ms | 8 | 2 |
+| observations lost / overwritten before use; ticks on an old state | 0 / 10; 10 | 0 / 5; 5 |
+| WBC failures; safety transitions | 0; none | 0; none |
+
+Rejected plans (0.5 % of the requests) are the known RTI-1 behaviour (D-053); the previous plan stays in force. The same numbers for `laptop_v1`: 0.0010 and 0.0007 % missing, 0 and 27 requests over 20 ms, 138 and 0 rejected.
+
+**Sustained MPC load** (`g1_mpc_sim --realtime`, RTI-1 serial, pinned, 15 min, 44 600 requests): P50 6.1, P95 7.2, P99 7.8, P99.9 8.9, max 16.7 ms; none over 20 ms; 318 rejected plans (3 bursts of three or more); no thermal throttling, median 3.2 GHz.
+
+**Integrators and warm start:** D-066 and D-059.

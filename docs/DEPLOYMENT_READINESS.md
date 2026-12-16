@@ -1,0 +1,89 @@
+# Deployment readiness of the laptop controller (2026-12-16)
+
+**Software preparation, judged against a simulated robot on loopback. Nothing has been connected to the physical robot, and nothing here is a statement about its safety.** Criteria: `docs/DEPLOYMENT_ACCEPTANCE.md`, written before the runs. Decisions and causes: D-067, D-068, D-070.
+
+## Verdict
+- **The software is ready for the read-only session** (`docs/HARDWARE_READONLY.md`), which sends no command.
+- **It is not cleared to command a robot.** That needs the items marked PENDING below, the launch gate, and the owner's authorization for each stage (`docs/HARDWARE_COMMISSIONING.md`).
+- **Two command envelopes are on the table; the owner decides.** `laptop_v1` stops normal walking about every 6 to 25 minutes. `laptop_v2` differs in one number and does not.
+
+## What was judged
+| | |
+|---|---|
+| binaries | commit `06d0309`, `bench_results/d70/bin` (local), SHA-256: g1_dds_control `8b8ad4ab…`, g1_dds_plant `29d392a1…`, g1_hw_observe `6ef9a5d4…` |
+| configuration | `deployment/laptop_v1`, id `d821035130f6…`; `deployment/laptop_v2`, id `b9461bdb03f7…` (`certifier.conf: max_torque_step` 1.0 → 1.5, nothing else) |
+| controller | RTI-1, serial MPC, weighted WBC, Euler, bias-aware EKF, shipped references; profile C, hybrid integration, hierarchical WBC, warm start and every other option off |
+| task | standing, stepping in place, walking ≤ 0.1 m/s, sideways ≤ 0.05 m/s, turning ≤ 0.2 rad/s |
+| seeds | sensor noise (twice nominal) and biases: 1001, 1002, 1003 |
+| operating condition | laptop without other heavy programs (the controller refuses to start otherwise) |
+
+## Acceptance matrix
+PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the physical robot or a decision.
+
+| item | laptop_v1 | laptop_v2 | evidence |
+|---|---|---|---|
+| Standing, stepping, walking, sideways, turning, start and stop (7 scenarios × 3) | PASS | PASS | 500.0 Hz counted by the robot, missing commands ≤ 0.03 %, longest gap 7.4 ms (beside a stall of 5 ms made on purpose) |
+| The robot's clock 200 ppm off; 10 min at 100 ppm | PASS | PASS | no drift (< 0.02 ms over 10 min) |
+| Push of 5 N s while standing | PASS | PASS | |
+| Late, missing, corrupt, doubled observations within the bridged bounds (5 × 3); controller stall of 5 ms | PASS | PASS | |
+| Lost, frozen, corrupt, 14 ms late stream (4 × 3) | PASS | PASS | damping at the robot after at most 10.9 ms |
+| Every 3rd observation missing | PASS | PASS | supervisor acts after 0.30 s |
+| Controller stops, or stalls for 30 ms | PASS | PASS | at most 10.6 ms |
+| Invalid commands: NaN, torque, gain, position (4 × 3) | PASS | PASS | at most 2.7 ms; none reached the robot |
+| Motor fault code | PASS | PASS | at most 2.3 ms |
+| Ctrl-C, SIGTERM, closed terminal, regular end | PASS | PASS | damping is the last word |
+| Second controller on the topic | PASS | PASS | first one damps after 56 ms, second one refuses |
+| Wrong revision, wrong ankle mode, wrong posture, motor fault at the start; busy laptop | PASS | PASS | never a command |
+| Memory pressure, allocation churn | PASS | PASS | after repeating runs the test rig had spoiled, see below |
+| Overload that begins during the run | PASS (safe) | PASS (safe) | **damping: the robot falls** in 9 of 9 valid runs |
+| Half of the CPUs busy | **FAIL** | PASS | one gap of 20.9 ms in 12 runs of 20 s, see defect 2 |
+| Standing for 10 min; walking for 10 min | PASS | PASS | missing ≤ 0.001 %, longest gap 4.4 ms |
+| **Certifier leaves normal walking alone** | **FAIL** | PASS² | v1: 7 of 40 one-minute runs in lockstep stopped; over DDS 98.9 % of the bound used in 33 min |
+| MPC request to publication, P99 ≤ 16 ms | PASS | PASS | 10.5 ms walking, 8.0 ms standing (10 min) |
+| Test suite, sanitizers, compiler warnings | SUITE | SUITE | |
+| Damping after SIGKILL or a crash | PENDING | PENDING | impossible in software; depends on the firmware |
+
+² MARGIN
+
+**The pass of `laptop_v1` in the scenario matrix does not outweigh its failure in the statistics:** the matrix holds 33 minutes of normal operation, the statistics 80.
+
+**Runs that were repeated, and why.** (a) `every_one_twice` was first judged FAIL because the judge counted a state sent twice as two; the reference is now the robot's 2 ms slot, which is stricter elsewhere; same logs, no new runs. (b) `overload_during_the_run` and `allocation_churn`: 4 runs never started, because the overload of the run before was still in the 10 s average; the whole load group was repeated with a pause of 40 s. In that repetition `cpu_load` failed once for `laptop_v1`. The binary is the same, so the event belongs to the laptop and not to that configuration.
+
+## Open software defects and limits
+1. **`laptop_v1`: the certifier's torque-change bound is too tight** (above). Needs the owner's decision.
+2. **A rare hiccup of the whole laptop:** once, with half of the CPUs busy, all processes (the simulated robot's too) were late for 20 ms. Cause unknown. Not seen again in 30 min beside 2, 4 and 8 busy CPUs, nor in 40 min on an idle laptop. At ordinary priority nothing excludes it.
+3. **An overloaded laptop ends in damping.** Established cause: competition for the CPU (D-070). Real-time priority would address it; untested, privileged, the owner's decision.
+4. **MPC requests over 20 ms while standing** (0.1–0.2 %): the MPC thread lands on one of the two low-power cores. `taskset -c 0-13` before the command removes them (0 of 14 838 requests against 22 of 14 837). Late plans were used on arrival, none was lost. The acceptance runs were made without it.
+5. **Forward push of 10 N s while standing with sensor noise: falls in about half of the runs** (controller limit, D-067).
+6. **Loss of the sensors while walking always ends in a fall** (D-052, D-068).
+7. **The SDK's CycloneDDS aborts when a subscription is closed while messages arrive;** worked around by never closing one. ThreadSanitizer reports five races inside the SDK while a reader is set up, none on our data.
+8. **No launch gate** (`--hardware`, confirmation): not built on purpose; the command channel is loopback-only.
+
+## Only the physical robot can answer (PENDING)
+| question | stage |
+|---|---|
+| revision (`mode_machine`), ankle mode, firmware version | 1, read-only |
+| message layout and checksum against the real firmware | 1 |
+| names, directions and zero offsets of the 23 joints; encoder noise | 1 |
+| IMU axes, noise, bias | 1 |
+| rate, gaps and clock of `rt/lowstate` over the real network | 1 |
+| who publishes on `rt/lowcmd`, and how the robot's own controller is released | 1, then Unitree's procedure |
+| motor torque and speed limits, ankles in PR mode in particular | Unitree's data, then 2 |
+| **what the firmware does when commands stop, with a bad checksum, after a killed process** | 2, supported |
+| round-trip latency with the real network and firmware | 2 |
+| torque accuracy, friction, `tau_est` | 2, 3 |
+| emergency stop | 2, before any command |
+| sole geometry, compliance, friction | 4 |
+
+**Damping is the intended reaction for a supported robot. It is not a validated recovery strategy for a free-standing one:** in simulation the robot is on the floor about 0.4 s later.
+
+## Reproduce
+```bash
+git checkout 06d0309 && uv run --locked cmake --preset release-sdk2 && uv run --locked cmake --build --preset release-sdk2 -j 1
+D=humanoid_examples/humanoid_g1/deployment/laptop_v2
+python3 scripts/hw_sim_matrix.py OUT --deployment $D --groups short,load,extended --repeat 3     # about 1 h, idle laptop
+python3 scripts/certifier_margin.py OUT --deployment $D                                         # lockstep, about 15 min
+python3 scripts/hw_stall_study.py OUT --deployment $D --arms idle,cpu8,cpu16,cpu16+pin,cpu16+excl --repeat 4
+python3 scripts/hw_timing_report.py OUT/walk_10min_0                                            # latencies of one run
+```
+The judge used is the one of the commit that contains this file (`scripts/hw_timing_report.py` counts 2 ms slots since then).

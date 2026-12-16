@@ -42,9 +42,12 @@ def analyse(prefix, start=1.5, until=-0.5):
     c = com['receive_ns'][(com['receive_ns'] >= a) & (com['receive_ns'] < b + 2_000_000)]
     damp = com['damping'][(com['receive_ns'] >= a) & (com['receive_ns'] < b)]
     r['window_s'] = (b - a) * 1e-9
-    r['states_sent'] = len(win); r['commands_received'] = len(c); r['damping_received'] = int(damp.sum())
+    # One command is due per 2 ms slot of the robot, whether a state was sent in it or not; a state sent twice is one state.
+    planned = np.unique(win['planned_ns'])
+    states = int(round((planned[-1] - planned[0]) / np.median(np.diff(planned)))) + 1
+    r['states_sent'] = states; r['commands_received'] = len(c); r['damping_received'] = int(damp.sum())
     r['control_hz'] = len(c) / ((b - a) * 1e-9)
-    r['missing_commands'] = 1.0 - len(c) / len(win)
+    r['missing_commands'] = 1.0 - len(c) / states
     gaps = np.diff(c) * 1e-6
     r['command_interval_ms'] = stats(gaps)
     r['command_gaps_over_ms'] = {str(g): int((gaps > g).sum()) for g in (3, 5, 10)}
@@ -114,7 +117,7 @@ def analyse(prefix, start=1.5, until=-0.5):
 
 def show(r):
     f = lambda s: f"P50 {s['p50']:7.3f}  P95 {s['p95']:7.3f}  P99 {s['p99']:7.3f}  P99.9 {s['p999']:7.3f}  max {s['max']:7.3f}" if s['n'] else 'no samples'
-    print(f"window {r['window_s']:.1f} s | ROBOT'S COUNT: {r['states_sent']} states sent, {r['commands_received']} commands received = {r['control_hz']:.2f} Hz, missing {100 * r['missing_commands']:.3f} % "
+    print(f"window {r['window_s']:.1f} s | ROBOT'S COUNT: {r['states_sent']} states due, {r['commands_received']} commands received = {r['control_hz']:.2f} Hz, missing {100 * r['missing_commands']:.3f} % "
           f"| controller's own: {r['own_ticks']} ticks, skipped {100 * r['own_skipped_share']:.3f} % | {'agree' if r['counts_agree'] else 'DISAGREE'}")
     print('command gaps longer than 3 / 5 / 10 ms:', ' / '.join(str(v) for v in r['command_gaps_over_ms'].values()), '| observations:', ', '.join(f"{k.replace('_', ' ')} {v}" for k, v in r['observations'].items()))
     print('consistency:', ', '.join(f"{k.replace('_', ' ')} {v if isinstance(v, (bool, int)) else format(v, '.3f')}" for k, v in r['consistency'].items()))

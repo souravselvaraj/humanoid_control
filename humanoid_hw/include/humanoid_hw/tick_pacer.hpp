@@ -9,7 +9,7 @@
 //
 // The slot depends on the schedule, never on when the previous tick happened to run: a late state delays its own tick and no
 // other. Slots that have gone by entirely are skipped and counted, never run afterwards: there are no catch-up ticks, and two
-// ticks are never closer than period - early - late.
+// ticks are never closer than period - early - late (less the wake-up delay of the first).
 //
 // Controller time t is the schedule itself, t(k) = expected(k) - start, on the host's monotonic clock like the observations'
 // receive times. So t, the observation time and the supervisor's clock cannot drift apart: |t - now| <= late plus the

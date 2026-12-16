@@ -1836,6 +1836,19 @@ Owner item 4 of 2026-12-15. A warm start changes the bits of every plan, so the 
 
 Chosen on seeds 3–12 and 133 only (the barrier value μ); confirmed on the sets above.
 
+**D-059 latency (2026-12-16; `bench_results/lat66`, as in D-066; warm against cold start, same binary).** Request → publication P50 / P99 / P99.9 [ms], rejected plans in brackets:
+| | cold | warm |
+|---|---|---|
+| walking, sensor noise, RTI-2 pinned (5 840 requests) | 9.4 / 12.7 / 14.3 [0] | 6.0 / **9.4** / **42.4** [**14**] |
+| the same, RTI-2 serial | 12.0 / 15.3 / 19.7 [0] | 8.7 / 12.4 / 45.2 [14] |
+| the same, RTI-1 serial | 6.2 / 8.0 / 8.9 [4] | 5.1 / 7.8 / 18.1 [7] |
+| walking, no noise, RTI-1 serial (5 900) | 5.9 / **7.4** / 8.2 [10] | 5.1 / **8.5** / 10.0 [12] |
+| the same, RTI-2 pinned | 8.7 / 11.6 / 12.8 [0] | 6.0 / 9.6 / 11.3 [**20**] |
+| standing, RTI-1 serial | 4.7 / 5.9 / 7.0 [0] | 4.1 / 5.5 / 6.2 [0] |
+| standing, RTI-2 pinned | 6.3 / 8.5 / 10.1 [0] | 4.8 / 6.3 / 7.4 [0] |
+- The median falls by 13 to 36 %, but criterion 4 fails: for walking without noise the P99 of RTI-1 is *higher* with the warm start (8.5 against 7.4 ms). Rare requests take 42 to 49 ms.
+- Rejected plans go up, with RTI-2 from none to 14 and 20: criterion 3 fails on these runs already.
+
 ## D-060 Reference consistency and the estimator's sole model: candidate and protocol, fixed before the evaluation (2026-12-15)
 **Candidate C** (chosen on tuning seeds 3–12 only; no gain, no gate threshold and no solver setting changed):
 1. `mpc.foothold_input_reference = true`: the LIP input reference states its wrenches at the planned footholds.
@@ -1956,6 +1969,17 @@ Owner request of 2026-12-15, started after the D-060 validation was complete. De
 - With RTI-1 the more accurate steps cause *more* rejected plans at 0.3 m/s (1670 to 1859 against 1374): their dynamics are more nonlinear, so one SQP iteration leaves a larger defect.
 - **0.5 m/s is not a walking speed of this controller** with any integrator (22 to 34 % of the runs walk). The cause is not the integration and has not been found.
 - **Conditioning:** the hybrid's solve uses the locked rotational inertia about the CoM: condition number at most 10.5, smallest eigenvalue 0.33 kg m² over 2000 postures across the joint ranges, against 99 for the 6 × 6 centroidal block of Euler and midpoint. Both are harmless in double precision.
+
+**D-066 latency and conclusion (2026-12-16; `bench_results/lat66`, protocol of D-053: one process at a time on an otherwise idle laptop, realtime with the WBC, profile C references, sensor axis, seeds 651–653, 40 s each, arms interleaved, about 5 840 warm requests per arm; no thermal throttling).** Request → publication [ms]:
+| | Euler | midpoint | analytic | hybrid |
+|---|---|---|---|---|
+| RTI-2, pinned on 3 threads: P50 / P99 / max | 9.4 / **12.7** / 17.3 | 10.2 / **13.8** / 28.3 | 9.3 / **12.4** / 14.7 | 9.5 / **12.3** / 14.8 |
+| RTI-2, serial | 12.0 / 15.3 / 28.7 | 14.1 / 17.8 / 23.8 | 11.8 / 14.7 / 23.7 | 12.6 / 15.6 / 27.6 |
+| RTI-1, serial | 6.2 / 8.0 / 20.9 | 7.3 / 9.0 / 10.5 | 6.2 / 8.0 / 19.0 | 6.6 / 8.4 / 22.8 |
+| RTI-1, pinned | 4.9 / 6.7 / 10.1 | 5.3 / 7.1 / 17.8 | 5.0 / 6.6 / 8.2 | 5.1 / 6.8 / 8.7 |
+- **The rule, applied as written:** the analytic step is out (one stop at 0.3 m/s). Midpoint and hybrid meet every condition: no more falls and stops than Euler on A, B and C, not worse on D and E together, RTI-2 P99 in the pinned profile below 16 ms.
+- **Conclusion: Euler stays, also in profile C.** The rule says when a method *may* replace Euler; it does not make a benefit out of none. No set shows one, and with RTI-1 the more accurate steps have more rejected plans. The hybrid step is the one to take if a later change (longer horizon, larger momenta, longer stages) makes the integration error matter: the most accurate one, at no measurable cost in latency. It remains available as `mpc.integrator = hybrid`, off.
+- This closes the integration study.
 
 ## D-067 Hardware interface: architecture, dependency, and what has been checked (2026-12-15; simulation only)
 Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated against simulation before any actuation. **Nothing has been connected to a robot or a Jetson.** The owner asked for this after the numerical experiments and the freeze of a deployment configuration; the SDK-free layer was started in parallel with the last experiments. The launch gate (`--hardware --i-understand`, configuration hash, PLAN §13) is not built and waits for that freeze.

@@ -30,12 +30,12 @@ def run(job, a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--walk', type=int, default=40); ap.add_argument('--other', type=int, default=10)
-    ap.add_argument('--duration', type=float, default=60.0); ap.add_argument('--jobs', type=int, default=6); ap.add_argument('--bin', default=os.path.join(ROOT, 'build/release/apps/g1_mpc_sim')); ap.add_argument('--report-only', action='store_true')
+    ap.add_argument('--first-seed', type=int, default=1101); ap.add_argument('--duration', type=float, default=60.0); ap.add_argument('--jobs', type=int, default=6); ap.add_argument('--bin', default=os.path.join(ROOT, 'build/release/apps/g1_mpc_sim')); ap.add_argument('--report-only', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True); path = os.path.join(a.out, 'runs.json')
     if not a.report_only:
         sweep_jobs.yield_to_desktop()
-        jobs = [(t, 1101 + s) for t in TASKS for s in range(a.walk if t == 'walk' else a.other)]
+        jobs = [(t, a.first_seed + s) for t in TASKS for s in range(a.walk if t == 'walk' else a.other)]
         with cf.ThreadPoolExecutor(sweep_jobs.limit(a.jobs)) as ex: rows = list(ex.map(lambda j: run(j, a), jobs))
         json.dump(rows, open(path, 'w'))
     rows = json.load(open(path))

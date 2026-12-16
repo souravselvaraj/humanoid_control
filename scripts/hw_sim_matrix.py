@@ -97,7 +97,9 @@ def run(s, rep, a):
         p.wait(timeout=s.duration + 90); c.wait(timeout=60)
         if second: second.wait(timeout=60)
     v1 = vm()
-    if extra: extra.stop()
+    if extra:
+        extra.stop()
+        if 'cpu16' in (s.load, (s.act or ('', ''))[1]): time.sleep(40)  # the next start looks at the CPU pressure of the last 10 s
     info = dict(act_ns=act_ns, control_exit=c.returncode, second_exit=second.returncode if second else None, seed=1001 + rep if s.noise else None, plant=plant, control=control,
                 major_faults_system=v1['pgmajfault'] - v0['pgmajfault'], temp=thermal([3]).get('temp_x86_pkg_temp'))
     json.dump(info, open(base + '.run.json', 'w'), indent=1)
