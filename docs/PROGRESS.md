@@ -445,4 +445,4 @@ An independent source review raised ten findings. Each was reproduced or verifie
 | (6) Commissioning | read-only session with raw recording, replay and guided joint check, rehearsed; checklist by stage with its own authorizations | 30b9ea7 | – |
 | (1) Latency | per stage over DDS and for the MPC alone; no deadline missed walking for 10 min, 0.1–0.2 % late (none lost) while standing, caused by the low-power cores | 5e6314c | BENCHMARKS |
 | (7) Integrators | closed: midpoint and hybrid meet the rule, no benefit, Euler stays | 5e6314c | D-066 |
-| (7) QP warm start | closed: **rejected** by its fixed rule (more rejected plans on all four seed sets, rare requests of 42 to 49 ms) although the median falls by 13 to 36 % | this commit | D-059 |
+| (7) QP warm start | closed: **rejected** by its fixed rule (more rejected plans on all four seed sets, rare requests of 42 to 49 ms) although the median falls by 13 to 36 % | 312bcf4 | D-059 |
