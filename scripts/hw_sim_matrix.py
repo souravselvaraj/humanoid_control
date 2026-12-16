@@ -3,12 +3,13 @@
 
 Usage: scripts/hw_sim_matrix.py OUT_DIR [--bin-dir build/release-sdk2/apps] [--only NAME,...] [--repeat 1]
 Two processes per scenario (g1_dds_plant, g1_dds_control), in real time, one scenario after the other. Expected:
-  nominal   the plant ends upright and never receives damping
+  nominal   the plant ends upright and never receives damping, the task is done, the supervisor stays nominal, and at most
+            0.5 % of the control periods are skipped
   damped    the plant receives damping within the given time after the fault begins (falling afterwards is not a failure of
             the link: nobody claims that damping keeps a robot standing)
   refused   the controller never sends a command other than damping
 """
-import argparse, os, re, signal, subprocess, time
+import argparse, csv, os, re, signal, subprocess, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = sum((['--set', s] for s in ('mpc.foothold_input_reference=true', 'mpc.track_com=true', 'ekf.sole_flat_noise=0.3', 'ekf.accel_noise=0.1')), [])
@@ -32,6 +33,13 @@ S = [('stand', [], [], 'nominal', None),
      ('operator_interrupt', [], ['--vx', '0.1'], 'damped', (5.0, 3.0)),  # SIGINT about 8 s after the start
      ('torque_envelope_10pct', [], ['--torque-fraction', '0.1'], 'damped', (0.0, 0.1)),
      ('wrong_robot', ['--mode-machine', '1', '--wait', '8'], [], 'refused', None)]
+
+
+def skipped_share(path, duration):
+    """Share of the 2 ms control periods without a control tick while the simulated robot was running."""
+    if not os.path.exists(path): return 1.0
+    t = [float(r['t']) for r in csv.DictReader(open(path)) if 0.1 < float(r['t']) < duration - 0.5]
+    return 1.0 - (len(t) - 1) / max(1, round((t[-1] - t[0]) / 0.002)) if len(t) > 1 else 1.0
 
 
 def nominal_until_end(control_log, duration):
@@ -71,12 +79,15 @@ def main():
             walked = float(x.group(1)) if x else 0.0
             vx = float(control[control.index('--vx') + 1]) if '--vx' in control else 0.0
             # nominal includes doing the task: at least half of the commanded distance after the first 4 s, supervisor never past Degraded
-            if expect == 'nominal': ok = released and not fell and not damp and walked >= 0.5 * vx * (a.duration - 4.0) and nominal_until_end(tc, a.duration)
+            skipped = skipped_share(base + '.csv', a.duration)
+            if expect == 'nominal': ok = released and not fell and not damp and walked >= 0.5 * vx * (a.duration - 4.0) and nominal_until_end(tc, a.duration) and skipped <= 0.005
             elif expect == 'damped': ok = bool(damp) and 0.0 <= float(damp.group(1)) - when[0] <= when[1]
             else: ok = not released
             if bad and int(bad.group(1)): ok = False
             failed += not ok
-            print(f"{'ok  ' if ok else 'FAIL'} {name:22s} expected {expect:8s} | {'released' if released else 'never released':14s} | x {x.group(1) if x else '-':>7s} m | "
+            if expect == 'nominal': name_ = f'{name} ({100 * skipped:.2f} % of ticks skipped)'
+            else: name_ = name
+            print(f"{'ok  ' if ok else 'FAIL'} {name_:48s} expected {expect:8s} | {'released' if released else 'never released':14s} | x {x.group(1) if x else '-':>7s} m | "
                   f"{'fell at ' + fell.group(1) if fell else 'upright' if released else '-':14s} | damping {damp.group(1) + ' s' if damp else 'none':9s} | certifier: {cert.group(4) if cert else tc.strip().splitlines()[-1][:110]}", flush=True)
             time.sleep(0.5)
     print(f'{failed} scenario(s) not as expected')

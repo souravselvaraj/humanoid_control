@@ -51,7 +51,7 @@ class Samples {
     }
     std::sort(v_.begin(), v_.end());
     auto at = [&](double p) { return v_[static_cast<std::size_t>(p * static_cast<double>(v_.size() - 1))]; };
-    std::printf("%s [%s]: median %.3f, P99 %.3f, P99.9 %.3f, max %.3f (%zu samples%s)\n", name, unit, at(0.5), at(0.99), at(0.999), v_.back(), v_.size(),
+    std::printf("%s [%s]: P50 %.3f, P95 %.3f, P99 %.3f, P99.9 %.3f, max %.3f (%zu samples%s)\n", name, unit, at(0.5), at(0.95), at(0.99), at(0.999), v_.back(), v_.size(),
                 dropped_ ? ", more not stored" : "");
   }
 

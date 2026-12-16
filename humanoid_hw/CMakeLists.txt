@@ -9,7 +9,7 @@ target_link_libraries(humanoid_hw PUBLIC humanoid_common PRIVATE humanoid_warnin
 # motor-command code, so a program that links only it cannot command motors; the command channel refuses everything but the loopback interface.
 if(HC_WITH_SDK2)
   include(${CMAKE_SOURCE_DIR}/cmake/UnitreeSdk2.cmake)
-  add_library(humanoid_hw_observer src/low_state_observer.cpp)
+  add_library(humanoid_hw_observer src/low_state_observer.cpp src/publisher_watch.cpp)
   target_link_libraries(humanoid_hw_observer PUBLIC humanoid_hw PRIVATE unitree_sdk2 humanoid_warnings)
   add_library(humanoid_hw_command src/dds_robot_io.cpp src/low_cmd_channel.cpp)
   target_link_libraries(humanoid_hw_command PUBLIC humanoid_hw_observer PRIVATE unitree_sdk2 humanoid_warnings)

@@ -1,12 +1,16 @@
 // g1_dds_control: the MPC + WBC controller over Unitree's DDS topics (M12), against g1_dds_plant. LOOPBACK ONLY: the command
 // channel refuses every other interface and the robot's domain; there is no hardware option (PLAN §13, D-067).
-//   g1_dds_control [--domain 77] [--duration 20] [--vx V --vy V --wz V] [--walk-at 2] [--wbc-config F] [--mpc-config F]
-//                  [--config simulation.conf] [--set section.key=value ...] [--cpu-rt C] [--cpu-mpc C] [--cpu-writer C]
-//                  [--torque-fraction 1.0] [--kill-at T] [--stall-at T MS] [--csv FILE] [--envelope FILE]
-//   g1_dds_control --deployment DIR [--duration S] [--vx ...]   a frozen configuration (humanoid_hw/deployment.hpp): verified
-//                  against its manifest, no configuration file or override accepted
+//   g1_dds_control --deployment DIR [task] [run]     a frozen configuration (humanoid_hw/deployment.hpp): verified against its
+//                                                    manifest, no configuration file or override accepted
+//   g1_dds_control [--wbc-config F] [--mpc-config F] [--config simulation.conf] [--set section.key=value ...]
+//                  [--torque-fraction 1.0] [task] [run]
+// task: [--vx V --vy V --wz V | --step] [--walk-at T] [--stop-at T]   stands until walk-at, stops walking at stop-at
+// run:  [--domain 77] [--duration 20] [--cpu-rt C] [--cpu-mpc C] [--cpu-writer C] [--mlock] [--log PREFIX] [--envelope FILE]
+//       faults, for tests: [--kill-at T] [--stall-at T MS] [--inject nan|torque|gain|position T]
+// --log writes PREFIX.ticks.csv, .mpc.csv, .states.csv, .wire.csv after the run (scripts/hw_timing_report.py reads them).
 // No simulator is linked and no ground truth exists here: the estimator starts from the encoders and the IMU (position from
-// the standing feet on z = 0, zero velocity). Time is the host's monotonic clock from the first control tick.
+// the standing feet on z = 0, zero velocity). One clock: controller time, observation times and the supervisor's clock all
+// count from the first slot of the arrival schedule (humanoid_hw/tick_pacer.hpp) on the host's monotonic clock.
 #include "dds_common.hpp"
 #include "estimator_config.hpp"
 #include "humanoid_common/config.hpp"
@@ -15,17 +19,22 @@
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_hw/dds_robot_io.hpp"
 #include "humanoid_hw/deployment.hpp"
+#include "humanoid_hw/tick_pacer.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "safety_app.hpp"
 
 #include <pinocchio/algorithm/frames.hpp>
 
 #include <pthread.h>
+#include <sys/mman.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -34,22 +43,27 @@
 using namespace hc;
 
 namespace {
-struct TickRow {  // --csv, written after the run
-  double t = 0, lateness_us = 0, age_ms = 0, work_us = 0, tilt = 0, height = 0, torque_ratio = 0;
+struct TickRow {  // --log, written after the run
+  hw::TickPacer::Tick tick;
+  double now = 0, wake_us = 0, work_us = 0, wbc_us = 0, tilt = 0, height = 0, torque_ratio = 0;
+  std::int64_t start_ns = 0, done_ns = 0;
+  hw::StateRecord state;
+  std::uint64_t new_states = 0, command = 0;  // new_states: usable states received since the last tick (0: none new, 1, more: overwritten)
   int mode = 0, armed = 0, wbc_ok = 0;
   unsigned supervisor_faults = 0, certifier_faults = 0;
   long late_policies = 0, rejected_policies = 0;
+  hw::ThreadCounters thread;
 };
 volatile std::sig_atomic_t interrupted = 0;  // SIGINT, SIGTERM: leave the loop; DdsRobotIO then ends with damping
 }  // namespace
 
 int main(int argc, char** argv) try {
   const std::string dir = HC_G1_CONFIG_DIR;
-  std::string wbc_config = dir + "/wbc_weighted.conf", mpc_config = dir + "/mpc.conf", robot_config = dir + "/simulation.conf", csv_path, envelope_path, deployment_dir;
+  std::string wbc_config = dir + "/wbc_weighted.conf", mpc_config = dir + "/mpc.conf", robot_config = dir + "/simulation.conf", log_prefix, envelope_path, deployment_dir, inject;
   std::vector<std::string> overrides;
   int domain = 77, cpu_rt = -1, cpu_mpc = -1, cpu_writer = -1;
-  double duration = 20.0, vx = 0.0, vy = 0.0, wz = 0.0, torque_fraction = 1.0, kill_at = -1.0, stall_at = -1.0, stall_ms = 0.0;
-  bool walk = false, configured = false;  // configured: a configuration file or an override was given
+  double duration = 20.0, vx = 0.0, vy = 0.0, wz = 0.0, torque_fraction = 1.0, kill_at = -1.0, stall_at = -1.0, stall_ms = 0.0, inject_at = -1.0, walk_at = 0.0, stop_at = -1.0;
+  bool walk = false, step = false, lock_memory = false, configured = false;  // configured: a configuration file or an override was given
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -67,7 +81,12 @@ int main(int argc, char** argv) try {
     else if (a == "--set") overrides.push_back(next()), configured = true;
     else if (a == "--deployment") deployment_dir = next();
     else if (a == "--envelope") envelope_path = next();
-    else if (a == "--csv") csv_path = next();
+    else if (a == "--log") log_prefix = next();
+    else if (a == "--step") step = true;
+    else if (a == "--walk-at") walk_at = std::stod(next());
+    else if (a == "--stop-at") stop_at = std::stod(next());
+    else if (a == "--mlock") lock_memory = true;
+    else if (a == "--inject") inject = next(), inject_at = std::stod(next());
     else if (a == "--cpu-rt") cpu_rt = std::stoi(next());
     else if (a == "--cpu-mpc") cpu_mpc = std::stoi(next());
     else if (a == "--cpu-writer") cpu_writer = std::stoi(next());
@@ -111,7 +130,8 @@ int main(int argc, char** argv) try {
   ctl.use_policy_feedforward = cfg.getBool("mpc.use_policy_feedforward", true);
   ctl.setWorkerCpu(cpu_mpc);
   ctl.setScheduler(controllers::MpcScheduler::Realtime);
-  ctl.setGait(walk ? planning::GaitMode::Walk : planning::GaitMode::Stand, vx, vy, wz);
+  const planning::GaitMode moving = walk ? planning::GaitMode::Walk : step ? planning::GaitMode::StepInPlace : planning::GaitMode::Stand;
+  ctl.setGait(walk_at > 0.0 ? planning::GaitMode::Stand : moving, vx, vy, wz);
   estimation::ErrorStateEkf ekf(robot, ekfSettings(cfg));
   safety::SafetySupervisor supervisor(lim.effort, lim.q_min, lim.q_max, lim.v_max, safetySettings(cfg));
   controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, &ekf, &supervisor, robot.model().nq, robot.model().nv, robot.kNj);
@@ -121,6 +141,7 @@ int main(int argc, char** argv) try {
   hw::DdsRobotIOSettings io_settings;
   io_settings.domain = domain;
   io_settings.writer_cpu = cpu_writer;
+  if (!log_prefix.empty()) io_settings.record = static_cast<std::size_t>(1200.0 * (duration + 30.0));
   const std::vector<int> slots = hw::slotsOf(robot.jointNames());
   for (std::size_t j = 0; j < slots.size(); ++j) {
     const auto i = static_cast<Eigen::Index>(j);
@@ -170,21 +191,32 @@ int main(int argc, char** argv) try {
     init.q(2) = -0.5 * (left + right);
   }
   ctl.initialize(init);
-  io.read(obs);
-  const std::int64_t t0 = hw::monotonicNs() + 4000000;  // the first tick
-  obs.t_ns -= t0;
-  ekf.reset(init.q.head<3>(), Eigen::Vector3d::Zero(), obs);
-
+  // The pacing assumes one state per 2 ms, or a multiple of that rate.
+  {
+    const double rate = 1e3 / io.link().timing.mean_interval_ms, multiple = std::max(1.0, std::round(rate / 500.0));
+    if (std::abs(rate / (500.0 * multiple) - 1.0) > 0.02) {
+      std::printf("the robot sends %.1f states per s; a multiple of 500 is needed, refusing to start\n", rate);
+      return 1;
+    }
+  }
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
   const auto n_ticks = static_cast<long>(std::lround(duration / 0.002));
   const auto capacity = static_cast<std::size_t>(n_ticks) + 16;
-  apps::Samples age(capacity), work(capacity), late(capacity), arrival(capacity);
-  long overruns = 0, ticks = 0, dead_ticks = 0, seen_policies = 0;
+  apps::Samples age(capacity), wake(capacity), work(capacity), wbc_time(capacity), consistency(capacity), period(capacity), mpc_wait(capacity), mpc_solve(capacity),
+      mpc_total(capacity), mpc_pickup(capacity);
+  long overruns = 0, ticks = 0, dead_ticks = 0;
+  std::uint64_t seen_request = 0;
+  struct MpcRow {
+    controllers::MpcWbcStatus::RequestTiming timing;
+    int arrival = 0;
+  };
+  std::vector<MpcRow> mpc_rows;
+  mpc_rows.reserve(capacity / 10 + 16);
   double t_not_armed = -1.0, t_supervisor = -1.0;
   std::vector<TickRow> rows;
   rows.reserve(capacity);
-  long missed = 0, without_state = 0;
+  long skipped = 0, without_state = 0, late_states = 0, overwritten = 0;
   Eigen::VectorXd tau(robot.kNj), tau_before(robot.kNj);
   struct Peaks {  // --envelope: what nominal operation asks of each joint, as the certifier sees it
     Eigen::VectorXd torque, step, feedforward, velocity, kp, kd, beyond;
@@ -193,48 +225,81 @@ int main(int argc, char** argv) try {
   peak.beyond.setConstant(robot.kNj, -1e9);
   const Eigen::VectorXd no_limit = Eigen::VectorXd::Constant(robot.kNj, 1e9);
   bool have_before = false;
-  // Tick pacing: on the first state that arrives 1.5 to 3 ms after the previous tick; without one, at 3 ms (the link's
-  // problem then reaches the supervisor). Controller time counts 2 ms periods of a clock that slowly follows the arrivals:
-  // whole periods that went by are skipped, never run back to back on a clock that lags the observations.
-  std::int64_t previous = hw::monotonicNs(), tick_clock = 0;  // tick_clock: the estimated host time of tick 0
-  long k = -1;
   std::signal(SIGINT, [](int) { interrupted = 1; });
   std::signal(SIGTERM, [](int) { interrupted = 1; });
+  if (lock_memory) {  // unprivileged up to RLIMIT_MEMLOCK; everything of this run is allocated by now
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) throw std::runtime_error(std::string("mlockall: ") + std::strerror(errno) + " (ulimit -l?)");
+    std::printf("# memory locked\n");
+  }
+  // Start-up either arms or ends here, loudly. Nothing is sent before the first write().
   io.requestArm();
+  for (start = hw::monotonicNs(); !io.writerStatus().armed;) {
+    if (interrupted || hw::monotonicNs() - start > 3000000000) {
+      io.requestDisarm();
+      for (const hw::Publisher& p : io.commandPublishers())
+        if (!p.own) std::printf("rt/lowcmd is published by %s, participant %s\n", p.process.empty() ? "an unnamed process" : p.process.c_str(), p.participant.c_str());
+      std::printf("not armed: %s\n", io.foreignPublishers() > 0 ? "another publisher on rt/lowcmd" : interrupted ? "interrupted" : "no fresh, upright state of the expected robot");
+      return 1;
+    }
+    apps::sleepUntil(hw::monotonicNs() + 2000000);
+  }
+  // Estimator and schedule start together from the newest state.
+  io.read(obs);
+  hw::TickPacer pacer;
+  pacer.start(obs.t_ns);
+  const std::int64_t epoch = obs.t_ns + pacer.settings().period_ns;  // host time of slot 0: t = 0
+  std::uint64_t used_seq = obs.seq;
+  obs.t_ns -= epoch;
+  ekf.reset(init.q.head<3>(), Eigen::Vector3d::Zero(), obs);
+  std::int64_t previous = 0;
   while (!interrupted) {
-    const bool on_state = io.waitForState(previous + 1500000, previous + 3000000);
-    if (stall_at >= 0.0 && k >= std::lround(stall_at / 0.002)) {
+    const std::int64_t accept = pacer.acceptFrom(), until = pacer.waitUntil();
+    const bool got = io.waitForState(accept, until);
+    if (stall_at >= 0.0 && 1e-9 * static_cast<double>(hw::monotonicNs() - epoch) >= stall_at) {
       apps::sleepUntil(hw::monotonicNs() + static_cast<std::int64_t>(1e6 * stall_ms));
       stall_at = -1.0;
     }
-    const std::int64_t start_ns = hw::monotonicNs();
-    if (k < 0) {
-      k = 0;
-      tick_clock = start_ns;
-    } else {
-      const std::int64_t error = start_ns - (tick_clock + (k + 1) * 2000000);
-      const long skipped = std::max(0L, std::lround(static_cast<double>(error) / 2e6));
-      k += 1 + skipped;
-      missed += skipped;
-      tick_clock += (error - skipped * 2000000) / 50;
-      late.add(1e-3 * static_cast<double>(start_ns - previous) - 2000.0);
+    if (!io.read(obs)) break;  // cannot happen: states were received before
+    TickRow row;
+    row.start_ns = hw::monotonicNs();
+    row.state = io.stateInfo();
+    row.new_states = obs.seq - used_seq;
+    used_seq = obs.seq;
+    row.tick = pacer.begin(row.start_ns, obs.t_ns, row.new_states > 0);
+    const double t = row.tick.t;
+    if (row.tick.k >= n_ticks || (kill_at >= 0.0 && t >= kill_at)) break;
+    if (ticks > 0) period.add(1e-6 * static_cast<double>(row.start_ns - previous));
+    previous = row.start_ns;
+    row.wake_us = 1e-3 * static_cast<double>(row.start_ns - (got ? std::max(accept, obs.t_ns) : until));
+    skipped += row.tick.skipped;
+    without_state += row.new_states == 0;
+    late_states += row.new_states > 0 && !row.tick.on_time;
+    if (row.new_states > 1) overwritten += static_cast<long>(row.new_states) - 1;
+    wake.add(row.wake_us);
+    age.add(1e-6 * static_cast<double>(row.start_ns - obs.t_ns));
+    obs.t_ns -= epoch;
+    row.now = 1e-9 * static_cast<double>(row.start_ns - epoch);
+    consistency.add(1e3 * std::abs(t - row.now));
+    if (walk_at > 0.0 && t >= walk_at) ctl.setGait(moving, vx, vy, wz), walk_at = 0.0;
+    if (stop_at >= 0.0 && t >= stop_at) ctl.setGait(planning::GaitMode::Stand), stop_at = -1.0;
+    const wbc::WbcOutput& out = loop.tick(t, row.now, obs, nullptr, cmd);
+    if (inject_at >= 0.0 && t >= inject_at) {  // after the supervisor: only the certifier stands between this and the robot
+      const Eigen::Index knee = 3;
+      if (inject == "nan") cmd.tau_ff(knee) = std::nan("");
+      else if (inject == "torque") cmd.tau_ff(knee) = 2.0 * lim.effort(knee);
+      else if (inject == "gain") cmd.kp(knee) = 5000.0;
+      else if (inject == "position") cmd.q_des(knee) = 10.0, cmd.kp(knee) = 1.0;
+      else throw std::runtime_error("--inject expects nan, torque, gain or position");
+      inject_at = -1.0;
     }
-    const double lateness = 1e-3 * static_cast<double>(start_ns - previous) - 2000.0;
-    previous = start_ns;
-    if (k >= n_ticks) break;
-    if (!on_state) ++without_state;
-    const double t = 0.002 * static_cast<double>(k);
-    if (kill_at >= 0.0 && t >= kill_at) break;
-    const std::int64_t t_read = hw::monotonicNs();
-    if (!io.read(obs)) continue;
-    age.add(1e-6 * static_cast<double>(t_read - obs.t_ns));
-    obs.t_ns -= t0;
-    const double now = 1e-9 * static_cast<double>(t_read - t0);
-    loop.tick(t, now, obs, nullptr, cmd);
     io.write(cmd);
-    const std::int64_t done = hw::monotonicNs();
-    work.add(1e-3 * static_cast<double>(done - t_read));
-    if (done > start_ns + 2000000) ++overruns;
+    row.done_ns = hw::monotonicNs();
+    row.work_us = 1e-3 * static_cast<double>(row.done_ns - row.start_ns);
+    row.wbc_us = out.total_us;
+    row.command = io.lastCommand();
+    work.add(row.work_us);
+    wbc_time.add(row.wbc_us);
+    if (row.done_ns > row.start_ns + 2000000) ++overruns;
     ++ticks;
     common::motorTorque(cmd, obs.joints.q, obs.joints.dq, no_limit, tau);
     if (io.writerStatus().armed && supervisor.status().mode <= safety::Mode::Degraded) {
@@ -251,33 +316,80 @@ int main(int argc, char** argv) try {
     } else {
       have_before = false;
     }
-    if (!csv_path.empty()) {
-      const auto& q = loop.state().q;
-      rows.push_back({t, lateness, 1e-6 * static_cast<double>(t_read - t0 - obs.t_ns), 1e-3 * static_cast<double>(done - t_read),
-                      std::acos(std::clamp(1.0 - 2.0 * (q(3) * q(3) + q(4) * q(4)), -1.0, 1.0)), q(2), (tau.array() / lim.effort.array()).abs().maxCoeff(),
-                      static_cast<int>(supervisor.status().mode), io.writerStatus().armed, ctl.status().wbc_ok, supervisor.status().faults,
-                      io.writerStatus().last_faults, ctl.status().policies_late, ctl.status().policies_rejected});
-    }
     const auto& s = ctl.status();
-    const long policies = s.policies_on_time + s.policies_late;
-    if (policies != seen_policies) arrival.add(1e3 * s.last_arrival_age);
-    seen_policies = policies;
-    if (t_supervisor < 0.0 && supervisor.status().mode >= safety::Mode::Fallback) t_supervisor = t;
     const bool armed = io.writerStatus().armed;
-    if (k > 10 && !armed && t_not_armed < 0.0) t_not_armed = t;
-    if (k > 10 && !armed && ++dead_ticks > 500) break;  // 1 s of damping: over
+    if (s.last_request.seq != seen_request) {  // an MPC result was collected in this tick
+      seen_request = s.last_request.seq;
+      const auto& q = s.last_request;
+      mpc_wait.add(1e-6 * static_cast<double>(q.worker_start_ns - q.request_ns));
+      mpc_solve.add(1e-6 * static_cast<double>(q.solve_done_ns - q.worker_start_ns));
+      mpc_total.add(1e-6 * static_cast<double>(q.output_published_ns - q.request_ns));
+      mpc_pickup.add(1e-6 * static_cast<double>(q.received_ns - q.output_published_ns));
+      if (mpc_rows.size() < mpc_rows.capacity()) mpc_rows.push_back({q, static_cast<int>(s.last_arrival)});
+    }
+    if (!log_prefix.empty() && rows.size() < rows.capacity()) {
+      const auto& q = loop.state().q;
+      row.tilt = std::acos(std::clamp(1.0 - 2.0 * (q(3) * q(3) + q(4) * q(4)), -1.0, 1.0));
+      row.height = q(2);
+      row.torque_ratio = (tau.array() / lim.effort.array()).abs().maxCoeff();
+      row.mode = static_cast<int>(supervisor.status().mode);
+      row.armed = armed;
+      row.wbc_ok = s.wbc_ok;
+      row.supervisor_faults = supervisor.status().faults;
+      row.certifier_faults = io.writerStatus().last_faults;
+      row.late_policies = s.policies_late;
+      row.rejected_policies = s.policies_rejected;
+      row.thread = hw::threadCounters();
+      rows.push_back(row);
+    }
+    if (t_supervisor < 0.0 && supervisor.status().mode >= safety::Mode::Fallback) t_supervisor = t;
+    if (!armed && t_not_armed < 0.0) t_not_armed = t;
+    if (!armed && ++dead_ticks > 500) break;  // 1 s of damping: over
   }
   if (kill_at >= 0.0) {
     std::printf("# control thread stopped at %.3f s\n", kill_at);
     apps::sleepUntil(hw::monotonicNs() + 1000000000);  // the writer is on its own
   }
-  if (!csv_path.empty()) {
-    std::FILE* f = std::fopen(csv_path.c_str(), "w");
-    if (!f) throw std::runtime_error("cannot write " + csv_path);
-    std::fprintf(f, "t,lateness_us,age_ms,work_us,tilt,height,torque_ratio,mode,armed,wbc_ok,supervisor_faults,certifier_faults,late,rejected\n");
-    for (const TickRow& x : rows)
-      std::fprintf(f, "%.3f,%.0f,%.3f,%.0f,%.4f,%.4f,%.3f,%d,%d,%d,0x%x,0x%x,%ld,%ld\n", x.t, x.lateness_us, x.age_ms, x.work_us, x.tilt, x.height, x.torque_ratio, x.mode,
-                   x.armed, x.wbc_ok, x.supervisor_faults, x.certifier_faults, x.late_policies, x.rejected_policies);
+  const hw::LinkStatus link = io.link();
+  io.stop();  // damping is the last word; the logs are ours now
+  const hw::WriterStatus w = io.writerStatus();
+  if (!log_prefix.empty()) {
+    auto open = [&](const char* suffix, const char* header) {
+      std::FILE* f = std::fopen((log_prefix + suffix).c_str(), "w");
+      if (!f) throw std::runtime_error("cannot write " + log_prefix + suffix);
+      std::fprintf(f, "%s\n", header);
+      return f;
+    };
+    auto ns = [](std::int64_t x) { return static_cast<long long>(x); };
+    std::FILE* f = open(".ticks.csv", "k,t,now,skipped,on_time,behind_ms,start_ns,done_ns,wake_us,work_us,wbc_us,seq,new_states,robot_tick,receive_ns,sent_ns,command,tilt,height,"
+                                      "torque_ratio,mode,armed,wbc_ok,supervisor_faults,certifier_faults,late,rejected,majflt,minflt,nivcsw");
+    for (const TickRow& x : rows) {
+      std::int64_t sent = 0;
+      apps::readStamp(x.state.reserve, sent);
+      std::fprintf(f, "%ld,%.6f,%.6f,%ld,%d,%.3f,%lld,%lld,%.1f,%.1f,%.1f,%llu,%llu,%u,%lld,%lld,%llu,%.4f,%.4f,%.3f,%d,%d,%d,0x%x,0x%x,%ld,%ld,%ld,%ld,%ld\n", x.tick.k, x.tick.t, x.now,
+                   x.tick.skipped, x.tick.on_time, x.tick.behind_ms, ns(x.start_ns), ns(x.done_ns), x.wake_us, x.work_us, x.wbc_us,
+                   static_cast<unsigned long long>(x.state.seq), static_cast<unsigned long long>(x.new_states), x.state.tick, ns(x.state.receive_ns), ns(sent),
+                   static_cast<unsigned long long>(x.command), x.tilt, x.height, x.torque_ratio, x.mode, x.armed, x.wbc_ok, x.supervisor_faults, x.certifier_faults, x.late_policies,
+                   x.rejected_policies, x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches);
+    }
+    std::fclose(f);
+    f = open(".mpc.csv", "seq,arrival,request_ns,request_published_ns,worker_start_ns,solve_done_ns,output_published_ns,received_ns");
+    for (const MpcRow& x : mpc_rows)
+      std::fprintf(f, "%llu,%d,%lld,%lld,%lld,%lld,%lld,%lld\n", static_cast<unsigned long long>(x.timing.seq), x.arrival, ns(x.timing.request_ns), ns(x.timing.request_published_ns),
+                   ns(x.timing.worker_start_ns), ns(x.timing.solve_done_ns), ns(x.timing.output_published_ns), ns(x.timing.received_ns));
+    std::fclose(f);
+    f = open(".states.csv", "receive_ns,sent_ns,robot_tick,seq,faults,majflt,minflt,nivcsw");
+    for (const hw::StateRecord& x : io.stateLog()) {
+      std::int64_t sent = 0;
+      apps::readStamp(x.reserve, sent);
+      std::fprintf(f, "%lld,%lld,%u,%llu,0x%x,%ld,%ld,%ld\n", ns(x.receive_ns), ns(sent), x.tick, static_cast<unsigned long long>(x.seq), x.faults, x.thread.major_faults,
+                   x.thread.minor_faults, x.thread.involuntary_switches);
+    }
+    std::fclose(f);
+    f = open(".wire.csv", "command,stamp_ns,taken_ns,certified_ns,sent_ns,faults,damping,majflt,minflt,nivcsw");
+    for (const hw::WireRecord& x : io.wireLog())
+      std::fprintf(f, "%llu,%lld,%lld,%lld,%lld,0x%x,%d,%ld,%ld,%ld\n", static_cast<unsigned long long>(x.seq), ns(x.stamp_ns), ns(x.taken_ns), ns(x.certified_ns), ns(x.sent_ns), x.faults,
+                   x.damping, x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches);
     std::fclose(f);
   }
   if (!envelope_path.empty()) {
@@ -289,8 +401,6 @@ int main(int argc, char** argv) try {
                    peak.feedforward(i), peak.velocity(i), peak.kp(i), peak.kd(i), peak.beyond(i));
     std::fclose(f);
   }
-  const hw::WriterStatus w = io.writerStatus();
-  const hw::LinkStatus link = io.link();
   const auto& s = ctl.status();
   std::printf("control result: %ld ticks | base at x %.3f y %.3f z %.3f m (estimate) | steps %d | commands certified %ld, damped %ld", ticks, loop.state().q(0),
               loop.state().q(1), loop.state().q(2), s.steps, w.certified, w.damped);
@@ -298,14 +408,22 @@ int main(int argc, char** argv) try {
   std::printf(" (%s)\n", hw::describeCommandFaults(w.latched_faults).c_str());
   printSafety(supervisor);
   if (t_supervisor >= 0.0) std::printf("supervisor left nominal operation at %.3f s\n", t_supervisor);
-  std::printf("mpc: policies on time %ld, late %ld, expired %ld, rejected %ld | WBC failures %ld | control ticks that overran 2 ms: %ld, skipped %ld, without a new state %ld\n", s.policies_on_time,
-              s.policies_late, s.policies_expired, s.policies_rejected, s.wbc_failures, overruns, missed, without_state);
-  std::printf("link: %ld states received, %ld rejected, %ld ticks skipped, longest gap %.2f ms\n", link.timing.received, link.timing.rejected, link.timing.skipped_ticks,
-              link.timing.max_interval_ms);
-  age.print("age of the observation when read", "ms");
-  work.print("control tick (read to write)", "us");
-  late.print("control period minus 2 ms", "us");
-  arrival.print("policy arrival after its state", "ms");
+  std::printf("mpc: policies on time %ld, late %ld, expired %ld, rejected %ld | WBC failures %ld\n", s.policies_on_time, s.policies_late, s.policies_expired, s.policies_rejected,
+              s.wbc_failures);
+  std::printf("control periods: %ld ticks, skipped %ld (%.3f %%), longer than 2 ms %ld | states: lost on the way %ld, rejected %ld, overwritten before use %ld, ticks on an old state %ld, "
+              "on a late one %ld\n", ticks, skipped, 100.0 * static_cast<double>(skipped) / std::max(1.0, static_cast<double>(ticks + skipped)), overruns, link.timing.skipped_ticks,
+              link.timing.rejected, overwritten, without_state, late_states);
+  std::printf("link: %ld states received, longest gap %.2f ms\n", link.timing.received, link.timing.max_interval_ms);
+  period.print("time between ticks", "ms");
+  consistency.print("|controller time - host time|", "ms");
+  age.print("age of the state at its tick", "ms");
+  wake.print("wake-up delay of the control thread", "us");
+  work.print("control tick, read to write", "us");
+  wbc_time.print("WBC", "us");
+  mpc_total.print("MPC, request to publication", "ms");
+  mpc_wait.print("  of it waiting for the worker", "ms");
+  mpc_solve.print("  of it computing", "ms");
+  mpc_pickup.print("MPC, publication to use by the control thread", "ms");
   std::printf("write() to the return of the DDS write: longest %.0f us\n", 1e-3 * static_cast<double>(w.max_write_to_wire_ns));
   return t_not_armed >= 0.0 ? 3 : 0;
 } catch (const std::exception& e) {

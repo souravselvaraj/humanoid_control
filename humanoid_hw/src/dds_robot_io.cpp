@@ -2,6 +2,7 @@
 
 #include <pthread.h>
 #include <sched.h>
+#include <sys/resource.h>
 #include <time.h>
 
 #include <algorithm>
@@ -19,10 +20,33 @@ common::RobotObservation sized(std::size_t joints) {
 }
 }  // namespace
 
+ThreadCounters threadCounters() {
+  rusage u{};
+  getrusage(RUSAGE_THREAD, &u);
+  return {u.ru_majflt, u.ru_minflt, u.ru_nivcsw};
+}
+
 DdsRobotIO::DdsRobotIO(const std::vector<std::string>& joints, const Eigen::VectorXd& q_min, const Eigen::VectorXd& q_max, const DdsRobotIOSettings& settings)
-    : joints_(joints), slots_(slotsOf(joints)), s_(settings), receiver_(joints, q_min, q_max, settings.receiver), received_(sized(joints.size())), observations_(received_), certifier_(settings.certifier) {
+    : joints_(joints), slots_(slotsOf(joints)), s_(settings), receiver_(joints, q_min, q_max, settings.receiver), received_(sized(joints.size())), observations_(StateForControl{received_, {}}), certifier_(settings.certifier) {
   requireSimulationChannel(s_.domain, s_.interface);
   if (sem_init(&wake_, 0, 0) != 0 || sem_init(&state_wake_, 0, 0) != 0) throw std::runtime_error("DdsRobotIO: sem_init failed");
+  state_log_.reserve(s_.record);
+  wire_log_.reserve(s_.record);
+  if (s_.refuse_conflicts) {  // looks before this process publishes anything, and keeps looking
+    watch_ = std::make_unique<PublisherWatch>(s_.domain, s_.interface);
+    watch_thread_ = std::thread([this] {
+      while (run_.load(std::memory_order_acquire)) {
+        int n = 0;
+        try {
+          for (const Publisher& p : watch_->publishers("rt/lowcmd")) n += !p.own;
+        } catch (const std::exception&) {
+          n = 1;  // cannot tell: treated as a conflict
+        }
+        foreign_.store(n, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    });
+  }
   channel_ = std::make_unique<LowCmdChannel>(s_.domain, s_.interface, certifier_);
   writer_ = std::thread([this] { writerLoop(); });
   if (s_.writer_cpu >= 0) {
@@ -34,19 +58,27 @@ DdsRobotIO::DdsRobotIO(const std::vector<std::string>& joints, const Eigen::Vect
   observer_ = std::make_unique<LowStateObserver>(s_.domain, s_.interface, [this](const LowStateImage& m, std::int64_t t) { onState(m, t); });
 }
 
-DdsRobotIO::~DdsRobotIO() {
-  observer_.reset();  // no more callbacks
-  run_.store(false, std::memory_order_release);
+void DdsRobotIO::stop() {
+  if (!run_.exchange(false, std::memory_order_acq_rel)) return;
   sem_post(&wake_);
-  if (writer_.joinable()) writer_.join();
+  if (writer_.joinable()) writer_.join();  // ends with damping
+  observer_.reset();  // no more callbacks
+  if (watch_thread_.joinable()) watch_thread_.join();
+}
+
+DdsRobotIO::~DdsRobotIO() {
+  stop();
   sem_destroy(&wake_);
   sem_destroy(&state_wake_);
 }
 
 void DdsRobotIO::onState(const LowStateImage& image, std::int64_t receive_ns) {
   const std::uint32_t faults = receiver_.receive(image, receive_ns, received_);
-  if (!(faults & kStateRejects)) {
-    observations_.back() = received_;
+  const bool usable = !(faults & kStateRejects);
+  StateRecord record{receive_ns, usable ? received_.seq : 0, image.tick, faults, image.reserve, {}};
+  if (usable) {
+    observations_.back().observation = received_;
+    observations_.back().record = record;
     observations_.publish();
     sem_post(&state_wake_);
   }
@@ -55,12 +87,17 @@ void DdsRobotIO::onState(const LowStateImage& image, std::int64_t receive_ns) {
   states_.publish();
   link_.back() = {faults, receiver_.timing()};
   link_.publish();
+  if (state_log_.size() < state_log_.capacity()) {
+    record.thread = threadCounters();
+    state_log_.push_back(record);
+  }
 }
 
 bool DdsRobotIO::read(common::RobotObservation& observation) {
   have_observation_ = observations_.update() || have_observation_;
   if (!have_observation_) return false;
-  observation = observations_.front();
+  observation = observations_.front().observation;
+  info_ = observations_.front().record;
   return true;
 }
 
@@ -70,7 +107,7 @@ bool DdsRobotIO::waitForState(std::int64_t after_ns, std::int64_t until_ns) {
     while (sem_trywait(&state_wake_) == 0) {  // wake-ups for states already taken
     }
     have_observation_ = observations_.update() || have_observation_;
-    if (have_observation_ && observations_.front().t_ns > after_ns) return true;
+    if (have_observation_ && observations_.front().observation.t_ns >= after_ns) return true;
     if (sem_clockwait(&state_wake_, CLOCK_MONOTONIC, &until) != 0 && errno != EINTR) return false;
   }
 }
@@ -111,14 +148,23 @@ void DdsRobotIO::writerLoop() {
     new_command = commands_.update();
     if (states_.update()) certifier_.observe(states_.front().image, states_.front().receive_ns);
     const std::int64_t now = monotonicNs();
-    if (disarm_request_.exchange(false, std::memory_order_acq_rel)) certifier_.disarm();
-    if (arm_request_.exchange(false, std::memory_order_acq_rel)) certifier_.arm(now);
+    const int foreign = s_.refuse_conflicts ? foreign_.load(std::memory_order_acquire) : 0;
+    if (foreign > 0) certifier_.disarm(kCmdConflict);
+    if (disarm_request_.exchange(false, std::memory_order_acq_rel)) {
+      arm_request_.store(false, std::memory_order_relaxed);
+      certifier_.disarm();
+    }
+    // Arming waits until the watch has looked at least once and found nobody else (foreign == 0).
+    if (foreign == 0 && arm_request_.load(std::memory_order_acquire) && certifier_.arm(now)) arm_request_.store(false, std::memory_order_relaxed);
     started = started || new_command;
     const CommandForWriter& c = commands_.front();
     // Between commands there is nothing to say until the last one is too old; then the certifier turns it into damping.
     if (started && (new_command || 1e-9 * static_cast<double>(now - c.stamp.t_ns) > s_.certifier.max_command_age_s)) {
       LowCmdImage out = c.image;
-      const Certificate r = channel_->send(out, c.stamp, now);
+      std::int64_t certified_ns = 0;
+      const Certificate r = channel_->send(out, c.stamp, now, &certified_ns);
+      if (wire_log_.size() < wire_log_.capacity())
+        wire_log_.push_back({c.stamp.seq, c.stamp.t_ns, now, certified_ns, monotonicNs(), r.faults, CommandCertifier::isDamping(out), threadCounters()});
       last_faults_.store(r.faults, std::memory_order_relaxed);
       if (r.passed) certified_.fetch_add(1, std::memory_order_relaxed);
       else damped_.fetch_add(1, std::memory_order_relaxed);

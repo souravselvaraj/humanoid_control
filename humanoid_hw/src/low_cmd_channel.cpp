@@ -31,9 +31,10 @@ LowCmdChannel::LowCmdChannel(int domain, const std::string& interface, CommandCe
 }
 // DDS entities are never closed while the process lives (see LowStateObserver's destructor).
 LowCmdChannel::~LowCmdChannel() { (void)impl_.release(); }
-Certificate LowCmdChannel::send(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns) {
+Certificate LowCmdChannel::send(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns, std::int64_t* certified_ns) {
   cmd.crc = crcOf(cmd);
   const Certificate c = certifier_.certify(cmd, stamp, now_ns);
+  if (certified_ns != nullptr) *certified_ns = monotonicNs();
   toSdk(cmd, impl_->message);
   impl_->publisher->Write(impl_->message);
   return c;

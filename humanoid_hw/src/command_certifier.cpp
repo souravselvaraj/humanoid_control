@@ -12,7 +12,7 @@ std::string describeCommandFaults(std::uint32_t mask) {
       {kCmdCrc, "checksum"}, {kCmdHeader, "header (mode_machine, mode_pr)"}, {kCmdNonFinite, "non-finite value"}, {kCmdSlot, "motor slot"},
       {kCmdPosition, "position target"}, {kCmdVelocity, "velocity target"}, {kCmdGain, "gain"}, {kCmdFeedforward, "feed-forward torque"},
       {kCmdTorque, "predicted torque"}, {kCmdTorqueStep, "torque step"}, {kCmdStateStale, "state missing or old"}, {kCmdStale, "command old, repeated or late"},
-      {kCmdTilt, "base tilt"}, {kCmdNotArmed, "not armed"}, {kCmdReserved, "reserved field not zero"}};
+      {kCmdTilt, "base tilt"}, {kCmdNotArmed, "not armed"}, {kCmdReserved, "reserved field not zero"}, {kCmdConflict, "another publisher of commands"}};
   std::string out;
   for (const auto& [bit, name] : names)
     if (mask & bit) out += (out.empty() ? "" : ", ") + std::string(name);

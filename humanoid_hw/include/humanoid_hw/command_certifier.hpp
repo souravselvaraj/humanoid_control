@@ -32,6 +32,7 @@ enum CommandFault : std::uint32_t {
   kCmdStale = 1u << 11,        // the command itself is old, from the future, repeated, or too long after the previous one
   kCmdTilt = 1u << 12,         // the measured base tilt is beyond the limit
   kCmdNotArmed = 1u << 13,     // anything but damping requested while not armed
+  kCmdConflict = 1u << 15,     // another publisher on the command topic (raised by the owner of the certifier, see disarm)
   kCmdReserved = 1u << 14      // a padding or reserved field is not zero (padding is not transmitted: the checksum would not match)
 };
 std::string describeCommandFaults(std::uint32_t mask);
@@ -82,7 +83,10 @@ class CommandCertifier {
 
   // Operator actions. Arming needs a fresh, upright state; it clears the latched faults.
   bool arm(std::int64_t now_ns);
-  void disarm() { armed_ = false; }
+  void disarm(std::uint32_t reason = 0) {  // reason: latched fault bits
+    armed_ = false;
+    latched_ |= reason;
+  }
   bool armed() const { return armed_; }
   std::uint32_t latchedFaults() const { return latched_; }
   long rejected() const { return rejected_; }

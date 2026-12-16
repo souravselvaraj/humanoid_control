@@ -4,6 +4,8 @@
 #include "humanoid_hw/dds_robot_io.hpp"
 #include "humanoid_hw/low_cmd_channel.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
+#include "humanoid_hw/publisher_watch.hpp"
+#include "humanoid_hw/tick_pacer.hpp"
 #include "humanoid_hw/wire.hpp"
 
 #include <unitree/idl/hg/LowCmd_.hpp>
@@ -244,6 +246,7 @@ TEST(HwDds, RobotIoEndsInDampingWhenEitherSideDies) {
   });
   DdsRobotIOSettings settings;
   settings.domain = kDomain;
+  settings.record = 5000;
   for (int slot : slots) settings.certifier.limits[static_cast<std::size_t>(slot)] = {true, -2.0f, 2.0f, 10.0f, 20.0f, 60.0f, 3.0f};
   const Eigen::VectorXd q_min = Eigen::VectorXd::Constant(4, -2.0), q_max = Eigen::VectorXd::Constant(4, 2.0);
   auto owner = std::make_unique<DdsRobotIO>(joints, q_min, q_max, settings);
@@ -251,14 +254,27 @@ TEST(HwDds, RobotIoEndsInDampingWhenEitherSideDies) {
   EXPECT_EQ(io.jointNames(), joints);
 
   std::atomic<bool> control{true};
-  std::atomic<long> reads{0};
+  std::atomic<long> reads{0}, skipped{0}, repeated{0};
   std::thread controller([&] {
     hc::common::RobotObservation obs;
     hc::common::MotorCommand cmd;
     cmd.resize(4);
-    auto next = std::chrono::steady_clock::now();
+    // Paced as in g1_dds_control: on the arrival of states (TickPacer, waitForState).
+    while (run && !io.read(obs)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    TickPacer pacer;
+    pacer.start(obs.t_ns);
+    std::uint64_t used = obs.seq;
     while (run) {
-      if (control && io.read(obs)) {
+      io.waitForState(pacer.acceptFrom(), pacer.waitUntil());
+      if (!io.read(obs)) continue;
+      const TickPacer::Tick tick = pacer.begin(monotonicNs(), obs.t_ns, obs.seq > used);
+      if (control && !silent && !frozen && !corrupt) {
+        skipped += tick.skipped;
+        repeated += obs.seq == used;
+      }
+      EXPECT_EQ(io.stateInfo().seq, obs.seq);
+      used = obs.seq;
+      if (control) {
         ++reads;
         cmd.q_des = obs.joints.q;
         cmd.kp.setConstant(20.0);
@@ -266,7 +282,6 @@ TEST(HwDds, RobotIoEndsInDampingWhenEitherSideDies) {
         cmd.tau_ff << 1.0, 2.0, 3.0, 4.0;
         io.write(cmd);
       }
-      std::this_thread::sleep_until(next += std::chrono::milliseconds(2));
     }
   });
   auto last = [&] {
@@ -318,14 +333,27 @@ TEST(HwDds, RobotIoEndsInDampingWhenEitherSideDies) {
   std::printf("  [link] %ld commands certified, %ld damped | write() to the wire: last %.0f us, max %.0f us | states received %ld\n", w.certified, w.damped,
               1e-3 * static_cast<double>(w.last_write_to_wire_ns), 1e-3 * static_cast<double>(w.max_write_to_wire_ns), io.link().timing.received);
   EXPECT_EQ(bad_checksums, 0);
+  EXPECT_EQ(io.foreignPublishers(), 0);  // our own writer on rt/lowcmd is recognized as ours
+  int own = 0;
+  for (const Publisher& p : io.commandPublishers()) own += p.own;
+  EXPECT_GE(own, 1);  // the round-trip test's channel in this process is never closed
+  std::printf("  [link] control periods skipped %ld, ticks on an old state %ld of %ld\n", skipped.load(), repeated.load(), reads.load());
   // The end of the program, in the middle of normal operation: the robot's last command is damping.
   ASSERT_TRUE(flowing());
   control = false;
   std::this_thread::sleep_for(std::chrono::milliseconds(4));  // the control thread's last write is through
   ASSERT_TRUE(flowing());
-  owner.reset();
+  io.stop();
   EXPECT_TRUE(waitFor(damping, 1.0));
+  ASSERT_FALSE(io.stateLog().empty());
+  ASSERT_FALSE(io.wireLog().empty());
+  for (const WireRecord& x : io.wireLog()) {
+    EXPECT_LE(x.stamp_ns, x.taken_ns);
+    EXPECT_LE(x.taken_ns, x.certified_ns);
+    EXPECT_LE(x.certified_ns, x.sent_ns);
+  }
   run = false;
   publisher.join();
-  controller.join();
+  controller.join();  // before the object it uses goes
+  owner.reset();
 }

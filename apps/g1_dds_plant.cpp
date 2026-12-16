@@ -2,36 +2,57 @@
 // rt/lowstate, obeys rt/lowcmd. Loopback only. Not a model of the firmware: what that does with a bad checksum or when
 // commands stop is unknown; here a bad checksum is ignored and the last command is held.
 //   g1_dds_plant [--domain 77] [--duration 20] [--config simulation.conf] [--set simulation.key=value ...] [--publish-ms 2]
-//                [--push T0 DUR FX FY FZ] [--silence T0 DUR] [--freeze T0 DUR] [--corrupt T0 DUR] [--mode-machine 4] [--csv FILE]
+//                [--push T0 DUR FX FY FZ] [--mode-machine 4] [--clock-ppm P] [--cpu C] [--mlock] [--log PREFIX]
+//                [--fault KIND T0 DUR PARAM] ...   on the published states, from T0 for DUR seconds:
+//                    silence 0      none sent                     freeze 0       the same message again and again
+//                    drop N         every Nth one missing         duplicate N    every Nth one sent twice
+//                    corrupt N      every Nth checksum wrong      delay MS       sent MS later, in order
 // The robot is held still in the standing posture (physics paused, states published) until the first command that is not
-// damping; times count from that release.
+// damping; times count from that release. --clock-ppm: the robot's clock runs this much slower than the host's (its 2 ms last
+// longer). An independent witness of the controller: it counts the commands that arrive per state it sent, and --log writes
+// PREFIX.published.csv and PREFIX.commands.csv.
 #include "dds_common.hpp"
 #include "humanoid_common/config.hpp"
 #include "humanoid_common/triple_buffer.hpp"
 #include "humanoid_hw/command_certifier.hpp"
+#include "humanoid_hw/dds_robot_io.hpp"
 #include "humanoid_hw/low_cmd_channel.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "sim_config.hpp"
 
+#include <pthread.h>
+#include <sys/mman.h>
+
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace hc;
 
 int main(int argc, char** argv) try {
-  std::string config = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", csv_path;
+  std::string config = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf";
   std::vector<std::string> overrides;
   int domain = 77, mode_machine = hw::kModeMachine23DofRev10, publish_ms = 2;
   double duration = 20.0, wait_s = 30.0;
-  double push[5] = {-1, 0, 0, 0, 0}, silence[2] = {-1, 0}, freeze[2] = {-1, 0}, corrupt[2] = {-1, 0};
+  double push[5] = {-1, 0, 0, 0, 0}, clock_ppm = 0.0;
+  int cpu = -1;
+  bool lock_memory = false;
+  std::string log_prefix;
+  struct Fault {
+    std::string kind;
+    double t0 = 0, duration = 0, param = 0;
+  };
+  std::vector<Fault> faults;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -48,11 +69,21 @@ int main(int argc, char** argv) try {
     else if (a == "--set") overrides.push_back(next());
     else if (a == "--publish-ms") publish_ms = std::stoi(next());
     else if (a == "--mode-machine") mode_machine = std::stoi(next());
-    else if (a == "--csv") csv_path = next();
+    else if (a == "--log") log_prefix = next();
+    else if (a == "--clock-ppm") clock_ppm = std::stod(next());
+    else if (a == "--cpu") cpu = std::stoi(next());
+    else if (a == "--mlock") lock_memory = true;
+    else if (a == "--fault") {
+      Fault f;
+      f.kind = next();
+      f.t0 = std::stod(next());
+      f.duration = std::stod(next());
+      f.param = std::stod(next());
+      if (f.kind != "silence" && f.kind != "freeze" && f.kind != "drop" && f.kind != "duplicate" && f.kind != "corrupt" && f.kind != "delay")
+        throw std::runtime_error("unknown --fault kind " + f.kind);
+      faults.push_back(f);
+    }
     else if (a == "--push") many(push, 5);
-    else if (a == "--silence") many(silence, 2);
-    else if (a == "--freeze") many(freeze, 2);
-    else if (a == "--corrupt") many(corrupt, 2);
     else throw std::runtime_error("unknown option " + a);
   }
   common::Config cfg = common::Config::fromFile(config);
@@ -77,8 +108,22 @@ int main(int argc, char** argv) try {
   common::TripleBuffer<Received> commands;
   std::atomic<long> received{0}, bad_checksum{0};
   const auto capacity = static_cast<std::size_t>(1000.0 * duration) + 1000;
-  apps::Samples command_interval(capacity), reaction(capacity), lateness(capacity);
+  apps::Samples command_interval(capacity), reaction(capacity), lateness(capacity), publish_late(capacity);
   std::int64_t last_command = 0;
+  struct Published {
+    std::uint32_t tick = 0;
+    double t = 0;
+    std::int64_t planned_ns = 0, sent_ns = 0, done_ns = 0;
+    hw::ThreadCounters thread;
+  };
+  std::vector<Published> published_log;
+  std::vector<std::pair<std::int64_t, int>> command_log;  // receive time, damping
+  if (!log_prefix.empty()) {
+    published_log.reserve(capacity);
+    command_log.reserve(2 * capacity);
+  }
+  std::atomic<int> commands_since_state{0};
+  long per_state[3] = {0, 0, 0};  // states followed by no, one, more commands before the next state
   std::atomic<std::int64_t> last_state{0};
   std::atomic<bool> released{false};
   auto channel = std::make_unique<hw::SimulatedRobotChannel>(domain, "lo", [&](const hw::LowCmdImage& c, std::int64_t t) {  // SDK thread
@@ -87,6 +132,8 @@ int main(int argc, char** argv) try {
       ++bad_checksum;
       return;
     }
+    ++commands_since_state;
+    if (released && command_log.size() < command_log.capacity()) command_log.emplace_back(t, hw::CommandCertifier::isDamping(c));
     if (released) {
       if (last_command != 0) command_interval.add(1e-6 * static_cast<double>(t - last_command));
       reaction.add(1e-6 * static_cast<double>(t - last_state.load()));
@@ -95,11 +142,23 @@ int main(int argc, char** argv) try {
     commands.back() = {c, t};
     commands.publish();
   });
-  std::FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
-  if (csv) std::fprintf(csv, "t,x,y,z,tilt,command_age_ms,damping\n");
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
-  auto within = [](const double* w, double t) { return w[0] >= 0.0 && t >= w[0] && t < w[0] + w[1]; };
+  auto fault = [&](const char* kind, double at) -> const Fault* {  // the active fault of this kind
+    for (const Fault& f : faults)
+      if (f.kind == kind && at >= f.t0 && at < f.t0 + f.duration) return &f;
+    return nullptr;
+  };
+  auto every = [](const Fault* f, long count) { return f != nullptr && count % std::max(1L, std::lround(f->param)) == 0; };
+  if (cpu >= 0) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(static_cast<std::size_t>(cpu), &set);
+    if (pthread_setaffinity_np(pthread_self(), sizeof set, &set) != 0) throw std::runtime_error("cannot pin the plant");
+  }
+  if (lock_memory && mlockall(MCL_CURRENT | MCL_FUTURE) != 0) throw std::runtime_error("mlockall failed (ulimit -l)");
+  const auto step_ns = static_cast<std::int64_t>(std::llround(1e6 * (1.0 + 1e-6 * clock_ppm)));
+  std::deque<std::pair<std::int64_t, hw::LowStateImage>> delayed;  // due time, message
   std::printf("# plant: %s\n# waiting for a command (domain %d, lo)\n", sim.describe().c_str(), domain);
   std::fflush(stdout);
 
@@ -126,7 +185,7 @@ int main(int argc, char** argv) try {
     if (released && have_command) {
       t = sim.time();
       Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
-      if (within(push, t)) w.head<3>() << push[2], push[3], push[4];
+      if (push[0] >= 0.0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
       sim.setExternalWrench("pelvis", w);
       sim.setCommand(cmd);
       sim.step();
@@ -134,23 +193,39 @@ int main(int argc, char** argv) try {
     }
     if (step % publish_ms == 0) {
       const common::RobotObservation& o = sim.observe();
-      if (!within(freeze, t)) {
+      const long count = step / publish_ms;
+      if (!fault("freeze", t)) {
         ++tick;
         state.version = {0, 0};
         state.tick = tick;
         hw::packState(o, slots, static_cast<std::uint8_t>(mode_machine), state);
       }
-      if (!within(silence, t)) {
+      if (released) ++per_state[std::min(2, commands_since_state.exchange(0))];
+      else commands_since_state = 0;
+      const std::int64_t planned = next;
+      auto send = [&](hw::LowStateImage& m) {  // stamped when it really leaves
         const std::int64_t now = hw::monotonicNs();
-        state.reserve = apps::stampReserve(now);
+        m.reserve = apps::stampReserve(now);
         last_state.store(now);
-        if (within(corrupt, t)) {  // the checksum of another message: what a damaged packet looks like
-          hw::LowStateImage bad = state;
-          bad.crc = hw::crcOf(state) ^ 1u;
-          channel->publishRaw(bad);
+        if (every(fault("corrupt", t), count)) {  // a damaged packet: the checksum does not fit
+          m.crc = hw::crcOf(m) ^ 1u;
+          channel->publishRaw(m);
         } else {
-          channel->publish(state);
+          channel->publish(m);
         }
+        publish_late.add(1e-3 * static_cast<double>(now - planned));
+        if (published_log.size() < published_log.capacity()) published_log.push_back({m.tick, t, planned, now, hw::monotonicNs(), hw::threadCounters()});
+      };
+      const Fault* late = fault("delay", t);
+      if (late != nullptr) delayed.emplace_back(next + static_cast<std::int64_t>(1e6 * late->param), state);
+      else if (!fault("silence", t) && !every(fault("drop", t), count)) {
+        delayed.clear();  // overtaken
+        send(state);
+        if (every(fault("duplicate", t), count)) send(state);
+      }
+      while (!delayed.empty() && delayed.front().first <= next) {
+        send(delayed.front().second);
+        delayed.pop_front();
       }
       if (released) {
         const auto g = sim.groundTruth();
@@ -160,8 +235,6 @@ int main(int argc, char** argv) try {
           fell = true;
           t_fall = t;
         }
-        if (csv)
-          std::fprintf(csv, "%.3f,%.5f,%.5f,%.5f,%.5f,%.3f,%d\n", t, g.q(0), g.q(1), g.q(2), tilt, 1e-6 * static_cast<double>(hw::monotonicNs() - commands.front().ns), damping);
       }
     }
     if (released && t >= duration - 1e-9) break;
@@ -169,7 +242,7 @@ int main(int argc, char** argv) try {
       std::printf("no command within %.0f s\n", wait_s);
       return 1;
     }
-    next += 1000000;
+    next += step_ns;
     const double late = apps::sleepUntil(next);
     if (released) lateness.add(late);
     if (late > 1000.0) ++overruns;
@@ -182,10 +255,27 @@ int main(int argc, char** argv) try {
               t_damping >= 0.0 ? "damping received first at " : "no damping received");
   if (t_damping >= 0.0) std::printf("%.3f s", t_damping);
   std::printf("\ncommands received %ld, with a bad checksum %ld | steps that started more than 1 ms late %ld\n", received.load(), bad_checksum.load(), overruns);
+  const long states = per_state[0] + per_state[1] + per_state[2];
+  std::printf("commands per state sent: none %ld (%.3f %%), one %ld, more %ld | robot clock %+.0f ppm\n", per_state[0],
+              100.0 * static_cast<double>(per_state[0]) / std::max(1.0, static_cast<double>(states)), per_state[1], per_state[2], clock_ppm);
   command_interval.print("interval between commands", "ms");
+  publish_late.print("state sent after its planned time", "us");
   reaction.print("command after the newest state was sent", "ms");
   lateness.print("plant step lateness", "us");
-  if (csv) std::fclose(csv);
+  if (!log_prefix.empty()) {
+    std::FILE* f = std::fopen((log_prefix + ".published.csv").c_str(), "w");
+    if (!f) throw std::runtime_error("cannot write " + log_prefix + ".published.csv");
+    std::fprintf(f, "robot_tick,t,planned_ns,sent_ns,done_ns,majflt,minflt,nivcsw\n");
+    for (const Published& x : published_log)
+      std::fprintf(f, "%u,%.3f,%lld,%lld,%lld,%ld,%ld,%ld\n", x.tick, x.t, static_cast<long long>(x.planned_ns), static_cast<long long>(x.sent_ns), static_cast<long long>(x.done_ns),
+                   x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches);
+    std::fclose(f);
+    f = std::fopen((log_prefix + ".commands.csv").c_str(), "w");
+    if (!f) throw std::runtime_error("cannot write " + log_prefix + ".commands.csv");
+    std::fprintf(f, "receive_ns,damping\n");
+    for (const auto& [ns, damped] : command_log) std::fprintf(f, "%lld,%d\n", static_cast<long long>(ns), damped);
+    std::fclose(f);
+  }
   return fell ? 3 : 0;
 } catch (const std::exception& e) {
   std::fprintf(stderr, "%s: %s\n", argv[0], e.what());

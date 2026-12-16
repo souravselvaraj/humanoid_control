@@ -1,11 +1,12 @@
 // g1_hw_observe: read-only look at a G1's rt/lowstate (M12, PLAN §13 step 4). It links no motor-command code.
 //   g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--csv FILE] [--mode-machine 4]
 // Reports what must be known before anything else is attempted: robot revision and ankle mode, checksum validity, tick rate
-// and gaps, joint map plausibility (every joint inside the model's range), orientation, motor fault codes, temperatures.
+// and gaps, who publishes states and who could command the motors (DDS discovery), joint map plausibility (every joint inside the model's range), orientation, motor fault codes, temperatures.
 // Subscribing sends no motor command, but DDS discovery does announce this computer on the named network.
 #include "dds_common.hpp"
 #include "humanoid_common/triple_buffer.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
+#include "humanoid_hw/publisher_watch.hpp"
 #include "humanoid_hw/state_receiver.hpp"
 #include "humanoid_model/robot_model.hpp"
 
@@ -64,6 +65,7 @@ int main(int argc, char** argv) try {
   }
   const auto capacity = static_cast<std::size_t>(1100.0 * seconds) + 100;
   apps::Samples interval_ms(capacity), latency_us(capacity);
+  hw::PublisherWatch watch(domain, interface);
   std::int64_t last_ns = 0;
   long seen = 0;
   {
@@ -103,6 +105,12 @@ int main(int argc, char** argv) try {
   }  // the subscription ends here: the callback no longer runs
   latest.update();
   if (csv) std::fclose(csv);
+  const auto commanders = watch.publishers("rt/lowcmd"), reporters = watch.publishers("rt/lowstate");
+  std::printf("\npublishers on rt/lowstate: %zu, on rt/lowcmd: %zu%s\n", reporters.size(), commanders.size(), commanders.empty() ? "" : "  <- somebody can command the motors now");
+  for (const auto* list : {&reporters, &commanders})
+    for (const hw::Publisher& p : *list)
+      std::printf("  %s: %s, participant %s, type %s\n", list == &commanders ? "rt/lowcmd " : "rt/lowstate", p.process.empty() ? "unnamed process" : p.process.c_str(), p.participant.c_str(),
+                  p.type.c_str());
   if (seen == 0) return 1;
   const Received& r = latest.front();
   std::printf("\nfirmware version field: %u.%u | mode_machine %u (expected %d) | mode_pr %u (0: PR, serial ankles)\n", r.image.version[0], r.image.version[1],

@@ -24,7 +24,8 @@ class LowCmdChannel {
 
   // Seals (checksum), certifies and publishes; what goes out is `cmd` or, on any fault, damping. Returns the certificate.
   // One thread (the certifier's); may allocate and block: never the control thread (DdsRobotIO has a writer thread).
-  Certificate send(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns);
+  // certified_ns: when certification was done, before the DDS write (optional, for timing records).
+  Certificate send(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns, std::int64_t* certified_ns = nullptr);
 
  private:
   struct Impl;

@@ -16,11 +16,14 @@
 #include "humanoid_hw/command_certifier.hpp"
 #include "humanoid_hw/low_cmd_channel.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
+#include "humanoid_hw/publisher_watch.hpp"
 #include "humanoid_hw/state_receiver.hpp"
 
 #include <semaphore.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -36,6 +39,32 @@ struct DdsRobotIOSettings {
   StateReceiverSettings receiver;
   int writer_cpu = -1;           // pin the writer thread (own thread only); -1: not pinned
   double writer_timeout_s = 0.002;  // how often an idle writer looks at the command's age
+  // Commands from anyone else on the command topic (PublisherWatch, 10 Hz): never arm, and disarm for good (kCmdConflict).
+  bool refuse_conflicts = true;
+  std::size_t record = 0;           // keep the timing of this many messages each way (preallocated; stateLog, wireLog)
+};
+
+// What the operating system did to a thread up to a moment: memory stalls and preemptions (getrusage, RUSAGE_THREAD).
+struct ThreadCounters {
+  long major_faults = 0, minor_faults = 0, involuntary_switches = 0;
+};
+ThreadCounters threadCounters();
+
+// One received state: who sent it when is in tick and reserve (a simulated robot stamps reserve; see apps/dds_common.hpp).
+struct StateRecord {
+  std::int64_t receive_ns = 0;
+  std::uint64_t seq = 0;          // of the observation made from it; 0: rejected
+  std::uint32_t tick = 0, faults = 0;
+  std::array<std::uint32_t, 4> reserve{};
+  ThreadCounters thread;          // the receive thread
+};
+// One command: computed (write()), taken by the writer, certified and handed to DDS.
+struct WireRecord {
+  std::uint64_t seq = 0;
+  std::int64_t stamp_ns = 0, taken_ns = 0, certified_ns = 0, sent_ns = 0;
+  std::uint32_t faults = 0;
+  bool damping = false;
+  ThreadCounters thread;          // the writer thread
 };
 
 // Snapshot of the link as the receive thread last saw it.
@@ -62,11 +91,22 @@ class DdsRobotIO final : public common::RobotIO {
   // Control thread: sleeps until a usable state received after after_ns is there (true) or until until_ns (false). This is
   // how a control tick is paced: the robot and this computer have separate clocks, and a tick on its own 2 ms timer drifts
   // through the arrival time, where jitter makes it read some states twice and miss others on a healthy link (D-067).
+  // (TickPacer decides after_ns and until_ns.)
   bool waitForState(std::int64_t after_ns, std::int64_t until_ns);
+  // The state behind the last read(): its message's record (thread counters excluded).
+  const StateRecord& stateInfo() const { return info_; }
+  std::uint64_t lastCommand() const { return seq_; }  // sequence number of the last write()
+  // Ends with damping, stops the writer. Afterwards the logs may be read. The destructor calls it.
+  void stop();
+  const std::vector<StateRecord>& stateLog() const { return state_log_; }  // after stop()
+  const std::vector<WireRecord>& wireLog() const { return wire_log_; }     // after stop()
+  std::vector<Publisher> commandPublishers() { return watch_ ? watch_->publishers("rt/lowcmd") : std::vector<Publisher>{}; }  // allocates
+  int foreignPublishers() const { return foreign_.load(std::memory_order_relaxed); }  // -1: not looked yet
   void write(const common::MotorCommand& command) override;
   const std::vector<std::string>& jointNames() const override { return joints_; }
 
   // Operator action: the writer arms the certifier at its next turn if the state allows it. Poll writerStatus().armed.
+  // The request stands until it succeeds or is withdrawn by requestDisarm().
   void requestArm() { arm_request_.store(true, std::memory_order_release); }
   void requestDisarm() { disarm_request_.store(true, std::memory_order_release); }
   const LinkStatus& link() {  // control thread
@@ -80,6 +120,10 @@ class DdsRobotIO final : public common::RobotIO {
     LowStateImage image;
     std::int64_t receive_ns = 0;
   };
+  struct StateForControl {
+    common::RobotObservation observation;
+    StateRecord record;
+  };
   struct CommandForWriter {
     LowCmdImage image;
     CommandStamp stamp;
@@ -92,7 +136,10 @@ class DdsRobotIO final : public common::RobotIO {
   DdsRobotIOSettings s_;
   StateReceiver receiver_;             // receive thread
   common::RobotObservation received_;  // receive thread
-  common::TripleBuffer<common::RobotObservation> observations_;
+  common::TripleBuffer<StateForControl> observations_;
+  StateRecord info_;                   // control thread
+  std::vector<StateRecord> state_log_;  // receive thread until stop()
+  std::vector<WireRecord> wire_log_;    // writer thread until stop()
   common::TripleBuffer<StateForWriter> states_;
   common::TripleBuffer<LinkStatus> link_;
   common::TripleBuffer<CommandForWriter> commands_;
@@ -107,7 +154,9 @@ class DdsRobotIO final : public common::RobotIO {
   std::atomic<std::int64_t> last_wire_ns_{0}, max_wire_ns_{0};
   std::unique_ptr<LowCmdChannel> channel_;
   std::unique_ptr<LowStateObserver> observer_;
-  std::thread writer_;
+  std::thread writer_, watch_thread_;
+  std::atomic<int> foreign_{-1};
+  std::unique_ptr<PublisherWatch> watch_;
 };
 
 }  // namespace hc::hw
