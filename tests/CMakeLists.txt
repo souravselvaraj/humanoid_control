@@ -156,3 +156,13 @@ if(HC_WITH_MUJOCO)
   target_link_libraries(test_realtime PRIVATE humanoid_controllers humanoid_mujoco humanoid_safety Threads::Threads)
   target_compile_definitions(test_realtime PRIVATE HC_G1_MESH_DIR="${HC_G1_MESH_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}")
 endif()
+
+# humanoid_hw: the SDK-free part of the hardware interface (M12): images, checksum, decoding, command certification.
+humanoid_add_test(test_hw_wire humanoid_hw/test_hw_wire.cpp)
+target_link_libraries(test_hw_wire PRIVATE humanoid_hw humanoid_model)
+
+# The DDS side over loopback, against a simulated robot (needs the Unitree SDK2).
+if(HC_WITH_SDK2)
+  humanoid_add_serial_test(test_hw_dds humanoid_hw/test_hw_dds.cpp)
+  target_link_libraries(test_hw_dds PRIVATE humanoid_hw_command humanoid_hw_observer)
+endif()

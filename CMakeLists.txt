@@ -13,6 +13,7 @@ option(HC_BUILD_TESTS "Build unit and smoke tests" ON)
 option(HC_BUILD_BENCHMARKS "Build microbenchmarks" ON)
 option(HC_WITH_MUJOCO "Build MuJoCo-dependent components (simulation only)" ON)
 option(HC_WITH_CUDA "Build optional CUDA components" OFF)
+option(HC_WITH_SDK2 "Build the Unitree SDK2 hardware interface (M12; needs unitree_sdk2 in /usr/local)" OFF)
 
 # NOTE: no -march=native. libpinocchio is a prebuilt wheel compiled for the baseline ISA; Eigen
 # fixed-size members in pinocchio::Model/Data change alignment with vectorization flags, so mixing
@@ -52,6 +53,7 @@ add_subdirectory(humanoid_estimation)
 add_subdirectory(humanoid_safety)
 add_subdirectory(humanoid_wbc)
 add_subdirectory(humanoid_controllers)
+add_subdirectory(humanoid_hw)
 if(HC_WITH_MUJOCO)
   add_subdirectory(humanoid_mujoco)
   add_subdirectory(apps)

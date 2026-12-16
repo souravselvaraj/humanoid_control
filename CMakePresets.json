@@ -51,6 +51,16 @@
         "HC_BUILD_BENCHMARKS": "OFF",
         "CMAKE_CROSSCOMPILING_EMULATOR": "setarch;x86_64;-R"
       }
+    },
+    {
+      "name": "release-sdk2",
+      "displayName": "Release with the Unitree SDK2 interface (M12; needs unitree_sdk2 in /usr/local)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/release-sdk2",
+      "cacheVariables": {
+        "HC_WITH_SDK2": "ON",
+        "HC_BUILD_BENCHMARKS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -73,6 +83,10 @@
         "test_triple_buffer",
         "test_realtime"
       ]
+    },
+    {
+      "name": "release-sdk2",
+      "configurePreset": "release-sdk2"
     }
   ],
   "testPresets": [
@@ -110,6 +124,13 @@
       },
       "environment": {
         "TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1 suppressions=${sourceDir}/tests/tsan.supp"
+      }
+    },
+    {
+      "name": "release-sdk2",
+      "configurePreset": "release-sdk2",
+      "output": {
+        "outputOnFailure": true
       }
     }
   ]
