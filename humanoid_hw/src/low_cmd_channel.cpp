@@ -36,7 +36,7 @@ Certificate LowCmdChannel::send(LowCmdImage& cmd, const CommandStamp& stamp, std
   const Certificate c = certifier_.certify(cmd, stamp, now_ns);
   if (certified_ns != nullptr) *certified_ns = monotonicNs();
   toSdk(cmd, impl_->message);
-  impl_->publisher->Write(impl_->message);
+  if (!impl_->publisher->Write(impl_->message)) ++write_failures_;
   return c;
 }
 

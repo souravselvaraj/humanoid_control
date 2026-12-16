@@ -10,6 +10,7 @@ Arms are LOAD[+pin][+excl][+lock], interleaved per repetition:
           startsN       N loops of 0.1 s simulations: almost only model compilation (all cores) and allocation
           allocN        N processes that map, touch and free 400 MB in a loop
           fillMB        memory held until only MB are available
+          heatS         all CPUs busy for S seconds before the run, nothing during it
           squeezePCT    the controller's own cgroup limited to PCT % of its usual memory (MemoryHigh, unprivileged)
   +pin    control thread, MPC worker, writer on CPUs 3, 4, 5; the simulated robot on CPU 1
   +excl   the load may not use CPUs 1, 3, 4, 5
@@ -54,14 +55,14 @@ class Load:
         self.cpus = sorted(set(range(os.cpu_count())) - (PINNED if exclude else set()))
         m = re.fullmatch(r'([a-z]+)(\d+)', kind)
         self.name, self.n = (m.group(1), int(m.group(2))) if m else (kind, 0)
-        count = {'idle': 0, 'fill': 1, 'squeeze': 0}.get(self.name, self.n)
+        count = {'idle': 0, 'fill': 1, 'squeeze': 0, 'heat': os.cpu_count()}.get(self.name, self.n)
         for i in range(count):
             t = threading.Thread(target=self._loop, args=(i,), daemon=True); t.start(); self.threads.append(t)
 
     def _command(self, i):
         sim = lambda seconds: [SIM, '--gait', 'walk', '--vx', '0.1', '--estimator', 'ekf', '--duration', str(seconds), '--set', f'simulation.seed={i + 1}']
         me = [sys.executable, '-B', os.path.abspath(__file__), '--child']
-        return {'cpu': me + ['spin'], 'sims': sim(10), 'longsims': sim(600), 'starts': sim(0.1), 'alloc': me + ['churn'], 'fill': me + ['fill', str(self.n)]}[self.name]
+        return {'cpu': me + ['spin'], 'heat': me + ['spin'], 'sims': sim(10), 'longsims': sim(600), 'starts': sim(0.1), 'alloc': me + ['churn'], 'fill': me + ['fill', str(self.n)]}[self.name]
 
     def _loop(self, i):
         time.sleep(0.15 * i)
@@ -111,14 +112,17 @@ def run(arm, rep, a):
     parts = arm.split('+'); load_name, flags = parts[0], set(parts[1:])
     base = os.path.join(a.out, f'{arm}_{rep}')
     load = Load(load_name, 'excl' in flags)
-    time.sleep(a.warm if load_name != 'idle' else 1.0)
+    if load.name == 'heat':
+        time.sleep(load.n); load.stop()
+    time.sleep(a.warm if load_name != 'idle' and load.name != 'heat' else 0.5)
     noise = sum((['--set', f'simulation.{k}={v}'] for k, v in SENSORS.items()), ['--set', f'simulation.seed={900 + rep}'])
     plant = [f'{B}/g1_dds_plant', '--duration', str(a.duration), '--log', base] + noise + (['--cpu', '1'] if 'pin' in flags else [])
-    control = [f'{B}/g1_dds_control', '--deployment', DEPLOYMENT, '--vx', '0.1', '--duration', str(a.duration + 5), '--log', base]
+    control = [f'{B}/g1_dds_control', '--deployment', a.deployment, '--vx', '0.1', '--duration', str(a.duration + 5), '--log', base]
     if 'pin' in flags: control += ['--cpu-rt', '3', '--cpu-mpc', '4', '--cpu-writer', '5']
     if 'lock' in flags: control += ['--mlock']
     if load_name.startswith('squeeze'):
         control = ['systemd-run', '--user', '--scope', '-q', '-p', f'MemoryHigh={int(load_name[7:]) * a.rss // 100}M'] + control
+    start_temp = thermal([3]).get('temp_x86_pkg_temp')
     before, vm0, low, guarded = thermal([3, 4, 5]), vm(), [10 ** 6], False
     with open(base + '.plant.txt', 'w') as fp, open(base + '.control.txt', 'w') as fc:
         p = subprocess.Popen(plant, stdout=fp, stderr=fp, cwd=ROOT); c = subprocess.Popen(control, stdout=fc, stderr=fc, cwd=ROOT)
@@ -132,7 +136,7 @@ def run(arm, rep, a):
     vm1, after = vm(), thermal([3, 4, 5])
     load.stop()
     pt, ct = open(base + '.plant.txt').read(), open(base + '.control.txt').read()
-    r = dict(arm=arm, rep=rep, upright='plant result: upright' in pt, damping='no damping received' not in pt, min_available_mb=min(low[1:] or low), guarded=guarded, control_hwm_mb=rss,
+    r = dict(arm=arm, rep=rep, start_temp=start_temp, upright='plant result: upright' in pt, damping='no damping received' not in pt, min_available_mb=min(low[1:] or low), guarded=guarded, control_hwm_mb=rss,
              swap_in=vm1['pswpin'] - vm0['pswpin'], swap_out=vm1['pswpout'] - vm0['pswpout'], major_faults_system=vm1['pgmajfault'] - vm0['pgmajfault'],
              direct_reclaim=sum(vm1.get(k, 0) - vm0.get(k, 0) for k in ('allocstall_normal', 'allocstall_movable')), compact_stall=vm1.get('compact_stall', 0) - vm0.get('compact_stall', 0),
              psi_ms={k[4:-3]: round((vm1[k] - vm0[k]) / 1000) for k in vm0 if k.startswith('psi')}, temp=after.get('temp_x86_pkg_temp'), throttle_ms=after['pkg_throttle_ms'] - before['pkg_throttle_ms'])
@@ -158,7 +162,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == '--child': return child(*sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--arms', default='idle'); ap.add_argument('--repeat', type=int, default=4); ap.add_argument('--duration', type=float, default=20.0)
-    ap.add_argument('--seconds-warm', dest='warm', type=float, default=3.0); ap.add_argument('--rss', type=int, default=200, help='usual peak memory of the controller [MB] for squeezePCT'); ap.add_argument('--report-only', action='store_true')
+    ap.add_argument('--seconds-warm', dest='warm', type=float, default=3.0); ap.add_argument('--rss', type=int, default=200, help='usual peak memory of the controller [MB] for squeezePCT'); ap.add_argument('--deployment', default=DEPLOYMENT); ap.add_argument('--report-only', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     path = os.path.join(a.out, 'runs.jsonl')

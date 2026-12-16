@@ -53,6 +53,8 @@ S = [Scenario('stand', 'nominal'),
      Scenario('command_torque', 'damped', W + ['--inject', 'torque', '6'], noise=True, at=6.0, within=0.016),
      Scenario('command_gain', 'damped', W + ['--inject', 'gain', '6'], noise=True, at=6.0, within=0.016),
      Scenario('command_position', 'damped', W + ['--inject', 'position', '6'], noise=True, at=6.0, within=0.016),
+     Scenario('motor_fault', 'damped', W, F('motor', 6, 99, 9), noise=True, at=6.0, within=0.016),
+     Scenario('terminal_closed', 'damped', W, noise=True, act=('control', signal.SIGHUP, 8.0), within=0.050),
      Scenario('operator_interrupt', 'damped', W, noise=True, act=('control', signal.SIGINT, 8.0), within=0.050),
      Scenario('terminated', 'damped', W, noise=True, act=('control', signal.SIGTERM, 8.0), within=0.050),
      Scenario('normal_end', 'damped', W, noise=True, control_duration=8.0, at=8.0, within=0.050),
@@ -61,9 +63,13 @@ S = [Scenario('stand', 'nominal'),
      # never starts
      Scenario('wrong_robot', 'refused', [], ['--mode-machine', '1', '--wait', '25']),
      Scenario('wrong_ankle_mode', 'refused', [], ['--mode-pr', '1', '--wait', '25']),
+     Scenario('wrong_posture', 'refused', [], ['--set', 'standing.knee=0.8', '--set', 'standing.hip_pitch=-0.4', '--wait', '25']),
+     Scenario('starts_with_motor_fault', 'refused', [], F('motor', -99, 999, 9) + ['--wait', '25']),
      # beside other work (loads of scripts/hw_stall_study.py)
      Scenario('cpu_load', 'nominal', W, noise=True, duration=20.0, group='load', load='cpu8'),
      Scenario('memory_pressure', 'nominal', W, noise=True, duration=20.0, group='load', load='fill2000'),
+     Scenario('starts_on_a_busy_laptop', 'refused', [], ['--wait', '25'], group='load', load='cpu16', note='12 s of load first'),
+     Scenario('overload_during_the_run', 'safe', W, noise=True, duration=20.0, group='load', act=('load', 'cpu16', 10.0)),
      Scenario('allocation_churn', 'nominal', W, noise=True, duration=20.0, group='load', load='alloc6'),
      # long
      Scenario('stand_10min', 'nominal', noise=True, duration=600.0, group='extended', repeat=1),
@@ -77,7 +83,7 @@ def run(s, rep, a):
     plant = [f'{a.bin_dir}/g1_dds_plant', '--duration', str(s.duration), '--log', base] + list(s.plant) + noise + a.plant.split()
     control = [f'{a.bin_dir}/g1_dds_control', '--deployment', a.deployment, '--duration', str(s.control_duration or s.duration + 5), '--log', base] + list(s.control) + a.control.split()
     extra = Load(s.load, False) if s.load else None
-    if extra: time.sleep(3)
+    if extra: time.sleep(12 if s.expect == 'refused' else 3)
     v0, act_ns = vm(), None
     with open(base + '.plant.txt', 'w') as fp, open(base + '.control.txt', 'w') as fc, open(base + '.second.txt', 'w') as f2:
         p = subprocess.Popen(plant, stdout=fp, stderr=fp, cwd=ROOT); c = subprocess.Popen(control, stdout=fc, stderr=fc, cwd=ROOT); second = None
@@ -86,6 +92,7 @@ def run(s, rep, a):
             time.sleep(after)
             act_ns = time.monotonic_ns()
             if who == 'control': c.send_signal(sig)
+            elif who == 'load': extra = Load(sig, False)
             else: second = subprocess.Popen(control[:control.index('--log')] + ['--vx', '0.1'], stdout=f2, stderr=f2, cwd=ROOT)
         p.wait(timeout=s.duration + 90); c.wait(timeout=60)
         if second: second.wait(timeout=60)
@@ -146,6 +153,8 @@ def judge(s, rep, a):
         else: facts += f', {1e3 * (when - at):.1f} ms after the event'
         if not latched: bad.append('D2 an active command after damping')
         if s.name == 'second_controller' and info['second_exit'] != 1: bad.append(f"D3 the second controller exited with {info['second_exit']}")
+    elif s.expect == 'safe':  # whatever happens: no bad command (R1), and after a damping nothing else
+        if not latched: bad.append('D2 an active command after damping')
     return not bad, bad, facts
 
 

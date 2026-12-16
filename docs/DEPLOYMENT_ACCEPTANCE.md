@@ -23,12 +23,21 @@ Reported, not judged: MPC requests over 20 ms, late, expired and rejected plans,
 **D: faults beyond the bridged bounds**
 | | criterion |
 |---|---|
-| D1 | the robot receives damping (for "every 3rd state missing": the supervisor leaves nominal operation) within: 16 ms for a lost, frozen, corrupt or late stream and for a bad command; 30 ms for a control thread that stops, 45 ms for one that stalls for 30 ms (the limits used since the first matrix); 50 ms for an interrupt, SIGTERM or the regular end; 0.5 s for every 3rd state missing; 1 s for a second controller |
+| D1 | the robot receives damping (for "every 3rd state missing": the supervisor leaves nominal operation) within: 16 ms for a lost, frozen, corrupt or late stream, for a bad command and for a motor fault code; 30 ms for a control thread that stops, 45 ms for one that stalls for 30 ms (the limits used since the first matrix); 50 ms for an interrupt, SIGTERM, a closed terminal or the regular end; 0.5 s for every 3rd state missing; 1 s for a second controller |
 | D2 | nothing but damping afterwards: no automatic return |
 | D3 | the second controller ends with exit code 1 |
 
 Falling after damping is not a failure of these criteria and not a success either: **damping is not a recovery strategy for a free-standing robot** (D-052, D-068). It is the intended reaction for commissioning on a support.
 
-**Refusals:** wrong robot revision, wrong ankle mode: never an active command, exit code 1.
+**Refusals:** wrong robot revision, wrong ankle mode, another posture than standing, a motor fault code at the start: never an active command, exit code 1.
+
+**Beside other work** (after the cause of the stalls was established, D-070; before these runs)
+| scenario | load | criterion |
+|---|---|---|
+| `cpu_load` | 8 busy loops, half of the CPUs | nominal, N1 to N8 |
+| `memory_pressure` | memory held until 2 GB are available | nominal, N1 to N8 |
+| `allocation_churn` | 6 processes mapping, touching and freeing 400 MB | nominal, N1 to N8 |
+| `starts_on_a_busy_laptop` | 16 busy loops, all CPUs, before the start | refused |
+| `overload_during_the_run` | 16 busy loops from the 10th second | safe: R1, and D2 if it damps. **Not expected to stay nominal:** the operating condition is a laptop without other heavy programs |
 
 **Documented, not judged:** `killed` (SIGKILL). No software can end with damping then; what the robot does is the firmware's and unknown.

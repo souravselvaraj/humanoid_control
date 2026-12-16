@@ -54,6 +54,9 @@ struct TickRow {  // --log, written after the run
   long late_policies = 0, rejected_policies = 0;
   hw::ThreadCounters thread;
 };
+// Start conditions [rad, rad, rad/s]: what the acceptance runs start from, with room for their sensor noise and biases.
+constexpr double kStartPosture = 0.10, kStartTilt = 0.10, kStartVelocity = 0.5;
+constexpr double kMaxCpuPressure = 2.0;  // [%]
 volatile std::sig_atomic_t interrupted = 0;  // SIGINT, SIGTERM: leave the loop; DdsRobotIO then ends with damping
 }  // namespace
 
@@ -189,6 +192,17 @@ int main(int argc, char** argv) try {
       return 1;
     }
     init.q(2) = -0.5 * (left + right);
+    // Only the standing posture has been tested as a start: upright, still, joints near it, no motor fault.
+    Eigen::Index worst = 0;
+    const double off = (obs.joints.q - q_nominal.tail(robot.kNj)).cwiseAbs().maxCoeff(&worst), moving_joint = obs.joints.dq.cwiseAbs().maxCoeff();
+    const double tilt = std::acos(std::clamp(1.0 - 2.0 * (init.q(3) * init.q(3) + init.q(4) * init.q(4)), -1.0, 1.0));
+    const char* why = off > kStartPosture ? "not in the standing posture" : tilt > kStartTilt ? "not upright" : moving_joint > kStartVelocity ? "joints are moving"
+                      : (io.link().faults & hw::kStateMotorFault) ? "a motor reports a fault code" : nullptr;
+    if (why != nullptr) {
+      std::printf("%s (largest joint offset %.3f rad at %s, tilt %.3f rad, fastest joint %.2f rad/s), refusing to start\n", why, off,
+                  robot.jointNames()[static_cast<std::size_t>(worst)].c_str(), tilt, moving_joint);
+      return 1;
+    }
   }
   ctl.initialize(init);
   // The pacing needs one state per 2 ms, or a multiple of that rate. Judged on half a second of the stream, because the first
@@ -235,9 +249,23 @@ int main(int argc, char** argv) try {
   bool have_before = false;
   std::signal(SIGINT, [](int) { interrupted = 1; });
   std::signal(SIGTERM, [](int) { interrupted = 1; });
+  std::signal(SIGHUP, [](int) { interrupted = 1; });  // the terminal was closed
+  std::signal(SIGPIPE, SIG_IGN);                      // ... or whoever read our output
   if (lock_memory) {  // unprivileged up to RLIMIT_MEMLOCK; everything of this run is allocated by now
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) throw std::runtime_error(std::string("mlockall: ") + std::strerror(errno) + " (ulimit -l?)");
     std::printf("# memory locked\n");
+  }
+  // A busy laptop preempts the controller for longer than the robot waits (D-070): not started at all then. The kernel's CPU
+  // pressure: share of the last 10 s in which some task waited for a CPU. Measured: idle 0.3 %, half of the CPUs busy 0.1 %
+  // (both fine), all CPUs busy 5 to 15 % (the robot falls).
+  if (std::FILE* f = std::fopen("/proc/pressure/cpu", "r")) {
+    double waiting = 0.0;
+    const bool known = std::fscanf(f, "some avg10=%lf", &waiting) == 1;
+    std::fclose(f);
+    if (known && waiting > kMaxCpuPressure) {
+      std::printf("the laptop is busy: tasks waited for a CPU during %.1f %% of the last 10 s (at most %.1f %%); close other programs, refusing to start\n", waiting, kMaxCpuPressure);
+      return 1;
+    }
   }
   // Start-up either arms or ends here, loudly. Nothing is sent before the first write().
   io.requestArm();
@@ -353,6 +381,11 @@ int main(int argc, char** argv) try {
     if (t_supervisor < 0.0 && supervisor.status().mode >= safety::Mode::Fallback) t_supervisor = t;
     if (!armed && t_not_armed < 0.0) t_not_armed = t;
     if (!armed && ++dead_ticks > 500) break;  // 1 s of damping: over
+    const std::int64_t sent = io.writerStatus().last_sent_ns;
+    if (ticks > 50 && row.done_ns - sent > 50000000) {  // the writer hangs: nothing reaches the robot any more, say so and end
+      std::printf("the writer thread has not sent anything for %.0f ms\n", 1e-6 * static_cast<double>(row.done_ns - sent));
+      break;
+    }
   }
   if (kill_at >= 0.0) {
     std::printf("# control thread stopped at %.3f s\n", kill_at);
@@ -432,7 +465,7 @@ int main(int argc, char** argv) try {
   mpc_wait.print("  of it waiting for the worker", "ms");
   mpc_solve.print("  of it computing", "ms");
   mpc_pickup.print("MPC, publication to use by the control thread", "ms");
-  std::printf("write() to the return of the DDS write: longest %.0f us\n", 1e-3 * static_cast<double>(w.max_write_to_wire_ns));
+  std::printf("write() to the return of the DDS write: longest %.0f us | writes refused by DDS %ld\n", 1e-3 * static_cast<double>(w.max_write_to_wire_ns), w.write_failures);
   return t_not_armed >= 0.0 ? 3 : 0;
 } catch (const std::exception& e) {
   std::fprintf(stderr, "%s: %s\n", argv[0], e.what());

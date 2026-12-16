@@ -9,6 +9,7 @@
 //                    silence 0      none sent                     freeze 0       the same message again and again
 //                    drop N         every Nth one missing         duplicate N    every Nth one sent twice
 //                    corrupt N      every Nth checksum wrong      delay MS       sent MS later, in order
+//                    motor SLOT     that motor reports a fault code
 // The robot is held still in the standing posture (physics paused, states published) until the first command that is not
 // damping; times count from that release. --clock-ppm: the robot's clock runs this much slower than the host's (its 2 ms last
 // longer). An independent witness of the controller: it counts the commands that arrive per state it sent, and --log writes
@@ -82,7 +83,7 @@ int main(int argc, char** argv) try {
       f.t0 = std::stod(next());
       f.duration = std::stod(next());
       f.param = std::stod(next());
-      if (f.kind != "silence" && f.kind != "freeze" && f.kind != "drop" && f.kind != "duplicate" && f.kind != "corrupt" && f.kind != "delay")
+      if (f.kind != "silence" && f.kind != "freeze" && f.kind != "drop" && f.kind != "duplicate" && f.kind != "corrupt" && f.kind != "delay" && f.kind != "motor")
         throw std::runtime_error("unknown --fault kind " + f.kind);
       faults.push_back(f);
     }
@@ -214,6 +215,8 @@ int main(int argc, char** argv) try {
         state.tick = tick;
         hw::packState(o, slots, static_cast<std::uint8_t>(mode_machine), state);
         state.mode_pr = static_cast<std::uint8_t>(mode_pr);
+        for (auto& m : state.motor) m.motorstate = 0;
+        if (const Fault* f = fault("motor", t)) state.motor.at(static_cast<std::size_t>(f->param)).motorstate = 1;
         if (!released && show[0] >= 0.0) {  // a hand moves one joint: out and back in the middle half of its time
           const double since = 1e-3 * static_cast<double>(step) - show[0], in = std::fmod(std::max(0.0, since), show[1]) / show[1];
           const auto j = static_cast<std::size_t>(std::max(0.0, since) / show[1]);

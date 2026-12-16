@@ -374,6 +374,22 @@ TEST(HwCertifier, StaleStateTiltTimingAndTorqueSteps) {
     cmd = hold(s);
     EXPECT_EQ(certifyAt(c, cmd, 27 * kMs).faults, static_cast<std::uint32_t>(kCmdStale));
   }
+  {  // a motor reports a fault code: damping, and no arming while it lasts
+    CommandCertifier c(envelope());
+    armed(c, s);
+    LowStateImage f = standing(2000);
+    f.motor[4].motorstate = 3;
+    f.crc = crcOf(f);
+    EXPECT_TRUE(c.observe(f, 2 * kMs));
+    LowCmdImage cmd = hold(s);
+    EXPECT_EQ(certifyAt(c, cmd, 3 * kMs).faults, static_cast<std::uint32_t>(kCmdRobotFault));
+    EXPECT_FALSE(c.arm(4 * kMs));
+    f = standing(2001);
+    f.motor[13].motorstate = 3;  // a slot this robot does not have
+    f.crc = crcOf(f);
+    EXPECT_TRUE(c.observe(f, 5 * kMs));
+    EXPECT_TRUE(c.arm(6 * kMs));
+  }
   {  // 35 degrees of tilt
     CommandCertifier c(envelope());
     armed(c, s);

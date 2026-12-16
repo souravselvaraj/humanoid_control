@@ -12,7 +12,7 @@ std::string describeCommandFaults(std::uint32_t mask) {
       {kCmdCrc, "checksum"}, {kCmdHeader, "header (mode_machine, mode_pr)"}, {kCmdNonFinite, "non-finite value"}, {kCmdSlot, "motor slot"},
       {kCmdPosition, "position target"}, {kCmdVelocity, "velocity target"}, {kCmdGain, "gain"}, {kCmdFeedforward, "feed-forward torque"},
       {kCmdTorque, "predicted torque"}, {kCmdTorqueStep, "torque step"}, {kCmdStateStale, "state missing or old"}, {kCmdStale, "command old, repeated or late"},
-      {kCmdTilt, "base tilt"}, {kCmdNotArmed, "not armed"}, {kCmdReserved, "reserved field not zero"}, {kCmdConflict, "another publisher of commands"}};
+      {kCmdTilt, "base tilt"}, {kCmdNotArmed, "not armed"}, {kCmdReserved, "reserved field not zero"}, {kCmdConflict, "another publisher of commands"}, {kCmdRobotFault, "motor fault code"}};
   std::string out;
   for (const auto& [bit, name] : names)
     if (mask & bit) out += (out.empty() ? "" : ", ") + std::string(name);
@@ -42,6 +42,8 @@ bool CommandCertifier::observe(const LowStateImage& state, std::int64_t receive_
     const std::uint32_t step = state.tick - state_.tick;  // modulo 2^32
     if (step == 0 || (step > 0x80000000u && armed_)) return false;
   }
+  robot_fault_ = false;
+  for (std::size_t i = 0; i < kSlots; ++i) robot_fault_ = robot_fault_ || (s_.limits[i].used && state.motor[i].motorstate != 0);
   state_ = state;
   state_ns_ = receive_ns;
   have_state_ = true;
@@ -98,6 +100,7 @@ std::uint32_t CommandCertifier::check(const LowCmdImage& c, const CommandStamp& 
                                          1e-9 * static_cast<double>(stamp.t_ns - last_.t_ns) <= s_.max_command_gap_s);
     if (!current || !follows) fault(kCmdStale, -1);
     if (have_state_ && !(tilt() <= s_.max_tilt_rad)) fault(kCmdTilt, -1);
+    if (robot_fault_) fault(kCmdRobotFault, -1);
   }
   for (int i = 0; i < kSlots; ++i) {
     const auto k = static_cast<std::size_t>(i);
@@ -161,7 +164,7 @@ Certificate CommandCertifier::certify(LowCmdImage& cmd, const CommandStamp& stam
 }
 
 bool CommandCertifier::arm(std::int64_t now_ns) {
-  if (!stateFresh(now_ns) || !(tilt() <= s_.max_tilt_rad)) return false;
+  if (!stateFresh(now_ns) || !(tilt() <= s_.max_tilt_rad) || robot_fault_) return false;
   armed_ = true;
   latched_ = 0;
   have_last_ = false;

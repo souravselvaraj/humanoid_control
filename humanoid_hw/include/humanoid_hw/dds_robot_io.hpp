@@ -80,6 +80,8 @@ struct WriterStatus {
   long certified = 0, damped = 0;
   bool armed = false;
   std::int64_t last_write_to_wire_ns = 0, max_write_to_wire_ns = 0;  // write() to the return of the DDS write
+  std::int64_t last_sent_ns = 0;  // when the writer last finished sending (0: nothing yet): its own sign of life
+  long write_failures = 0;        // DDS refused the message
 };
 
 class DdsRobotIO final : public common::RobotIO {
@@ -153,7 +155,8 @@ class DdsRobotIO final : public common::RobotIO {
   std::atomic<bool> run_{true}, arm_request_{false}, disarm_request_{false}, armed_{false};
   std::atomic<std::uint32_t> last_faults_{0}, latched_faults_{0};
   std::atomic<long> certified_{0}, damped_{0};
-  std::atomic<std::int64_t> last_wire_ns_{0}, max_wire_ns_{0};
+  std::atomic<std::int64_t> last_wire_ns_{0}, max_wire_ns_{0}, last_sent_ns_{0};
+  std::atomic<long> write_failures_{0};
   std::unique_ptr<LowCmdChannel> channel_;
   std::unique_ptr<LowStateObserver> observer_;
   std::thread writer_, watch_thread_;

@@ -205,6 +205,11 @@ TEST(HwDds, RoundTripOverLoopback) {
   EXPECT_FALSE(r0.passed);
   EXPECT_TRUE(CommandCertifier::isDamping(c0));
   ASSERT_TRUE(certifier.observe(sent, monotonicNs()));
+  EXPECT_FALSE(certifier.arm(monotonicNs()));  // the pattern fills the motors' fault codes too
+  for (MotorStateImage& m : sent.motor) m.motorstate = 0;
+  sent.tick += 1;
+  sent.crc = crcOf(sent);
+  ASSERT_TRUE(certifier.observe(sent, monotonicNs()));
   ASSERT_TRUE(certifier.arm(monotonicNs()));
   auto [r1, c1] = exchange(hold());
   EXPECT_TRUE(r1.passed) << describeCommandFaults(r1.faults);

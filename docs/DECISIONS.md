@@ -1997,7 +1997,7 @@ Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated ag
 
 **Pushes over DDS.** A forward push of 10 N s while standing, with sensor noise and biases, felled 3 of 5 runs over DDS. It is the controller's own limit, not the link's: in lockstep simulation without any delay the same seeds and five more give 5 falls in 10 (0 in 10 for a lateral push), and 4, 1 and 1 in 10 with 1, 2 and 3 ms of delay each way. The single noise-free push in the scenario matrix says little about robustness.
 
-**Scheduling stalls on a busy laptop (open).** With eight simulations running beside it and no pinning, 8 of 22 nominal runs over DDS ended in damping: in each one a thread stalled until the newest state was more than 10 ms old. With four simulations beside it none of 24 did. Ordinary priority is therefore not enough unless the machine is otherwise idle; real-time priority needs a privileged setting (owner's approval) and has not been tried.
+**Scheduling stalls on a busy laptop:** ~~with eight simulations beside it, 8 of 22 nominal runs ended in damping; real-time priority needed~~ The observation stands, the explanation was a guess; the cause is established in D-070.
 
 **Open design question (owner):** the certifier answers a lost link with damping at once and latches. The safety supervisor alone would hold the joints from double support, which in simulation keeps the robot standing in some cases (D-052, D-068). Damping is the conservative choice on a gantry and makes a free-standing robot fall; it is not a recovery strategy.
 
@@ -2028,3 +2028,32 @@ The full record is in this file on the branch. Tried: the plan's pelvis and join
 - **Exploration only:** a stronger wrench task (weight 0.1 to 1, plan alone) predicts slightly better without visible cost; with the feedback in the reference it causes WBC failures; weight 10 falls.
 - **A tool error, corrected:** `scripts/torque_attribution.py` compared controllers on different time windows; it now reports all windows as well.
 - **Conclusion so far:** plan and WBC can be made to agree better, but nothing tried improves what the robot does.
+
+## D-070 Deployment preparation: the cause of the stalls, a defect of laptop_v1, and the interface review (2026-12-16)
+Owner request of 2026-12-16: a reliable laptop deployment before any further research. Acceptance criteria: `docs/DEPLOYMENT_ACCEPTANCE.md` (fixed before the runs); state: `docs/DEPLOYMENT_READINESS.md`.
+
+**Stalls: cause established by varying one kind of load at a time** (`scripts/hw_stall_study.py`; walking at 0.1 m/s over DDS, 20 s runs, interleaved; delays attributed to a stage and a thread from the logs of both sides; `bench_results/d67/stall_screen`, `stall_cause`):
+| load beside the controller | runs ending in damping | missing commands | CPU pressure¹ |
+|---|---|---|---|
+| none; machine heated for 60 s before | 0 of 11 | ≤ 0.01 % | 0.2 % |
+| memory filled to 1.8 GB available; the controller's memory squeezed to 60 % | 0 of 5 | ≤ 0.03 % | 0.2 % |
+| 6 processes allocating 400 MB in a loop; 8 simulations restarted in a loop | 2 of 6, both by laptop_v1's torque-step defect (below), not by a delay | 0 % before | 0.2–0.4 % |
+| 8 busy loops (half the CPUs) | 0 of 3 | ≤ 0.06 % | 0.1 % |
+| 4 loops of simulation starts (model compilation on all cores) | 1 of 7 | 1.9–2.8 % | 3–6 % |
+| **16 busy loops (all CPUs)** | **5 of 7** | 1–89 % | 5–15 % |
+| … with the controller's memory locked (`mlockall`) | 3 of 4 | 4–89 % | 8–16 % |
+| … with control, MPC and writer threads pinned | 4 of 4 | 4–98 % | 7–15 % |
+| … with the load kept off CPUs 1, 3, 4, 5 | 1 of 4 | 0.5–21 % | – |
+| … pinned, and the load kept off those CPUs | 0 of 4 | 0.9–1.6 % | – |
+
+¹ share of the run in which some task waited for a CPU (`/proc/pressure/cpu`, some).
+- **It is competition for the CPU as soon as there are as many busy threads as cores.** Of the long control ticks under 16 loops 99 % coincide with a preemption; not one delay of any run coincides with a major page fault.
+- **It is not memory, swapping or heat,** which had been my suspicion: the laptop swaps heavily (compressed swap, swappiness 180), but the controller uses 89 MB and keeps it. Locking memory changes nothing; `--mlock` exists and is not needed.
+- **Pinning alone makes it worse:** a pinned thread cannot leave a CPU that the load uses too.
+- **Remedy without privileges:** the controller does not start while tasks wait for a CPU more than 2 % of the last 10 s, and the operating condition is a laptop without other heavy programs. An overload that begins later ends in damping by the watchdogs.
+- **Real-time priority** would address exactly this cause (the controller could not be preempted by ordinary tasks). It needs a privileged setting (`RLIMIT_RTPRIO`), is untested, and is the owner's decision; it is not needed for a laptop that does nothing else.
+
+**laptop_v1 stops normal walking.** Its certifier allows a joint's predicted torque to change by at most 1.0 times the joint's limit between two commands. In lockstep simulation with the certifier watching (`scripts/certifier_margin.py`, 80 one-minute runs of its own tasks) that is exceeded in 7 of 40 walking runs, by 1.00 to 1.04 times, at the ankle roll and waist yaw joints; never in stepping, sideways, turning or standing (10 runs each). The torques themselves stay below 0.88 of their limits. The value came from a peak of 0.89 in 27 short runs, which is too little for a rare event.
+- `laptop_v1` is not changed (it is frozen) and is judged as it is. `laptop_v2` differs in this one number (1.5) and is judged beside it. **Widening a command envelope is the owner's decision.**
+
+**Interface review, gaps found and closed:** a closed terminal or output pipe ended the controller without damping (SIGHUP, SIGPIPE); a writer thread hanging inside DDS went unnoticed; refused DDS writes were ignored; motor fault codes were only reported (now: no arming, and damping while one is active); any upright posture was accepted at the start (now: standing posture within 0.10 rad, tilt below 0.10 rad, joints still, no fault code); the rate of the state stream was judged on its first messages, which can arrive in a burst.

@@ -32,6 +32,7 @@ enum CommandFault : std::uint32_t {
   kCmdStale = 1u << 11,        // the command itself is old, from the future, repeated, or too long after the previous one
   kCmdTilt = 1u << 12,         // the measured base tilt is beyond the limit
   kCmdNotArmed = 1u << 13,     // anything but damping requested while not armed
+  kCmdRobotFault = 1u << 16,   // a motor of the robot reports a fault code (LowState.motorstate, meaning undocumented)
   kCmdConflict = 1u << 15,     // another publisher on the command topic (raised by the owner of the certifier, see disarm)
   kCmdReserved = 1u << 14      // a padding or reserved field is not zero (padding is not transmitted: the checksum would not match)
 };
@@ -108,7 +109,7 @@ class CommandCertifier {
   LowStateImage state_;
   std::int64_t state_ns_ = 0;
   CommandStamp last_;  // of the previous certified non-damping command since arming
-  bool have_state_ = false, have_last_ = false, armed_ = false;
+  bool have_state_ = false, have_last_ = false, armed_ = false, robot_fault_ = false;
   std::array<double, kSlots> torque_{};
   std::uint32_t latched_ = 0;
   long rejected_ = 0, certified_ = 0;

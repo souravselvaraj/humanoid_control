@@ -167,6 +167,8 @@ void DdsRobotIO::writerLoop() {
         wire_log_.push_back({c.stamp.seq, c.stamp.t_ns, now, certified_ns, monotonicNs(), r.faults, CommandCertifier::isDamping(out), r.slot, r.torque_slot, r.step_slot, r.max_torque_ratio, r.max_step_ratio,
                              threadCounters()});
       last_faults_.store(r.faults, std::memory_order_relaxed);
+      last_sent_ns_.store(monotonicNs(), std::memory_order_relaxed);
+      write_failures_.store(channel_->writeFailures(), std::memory_order_relaxed);
       if (r.passed) certified_.fetch_add(1, std::memory_order_relaxed);
       else damped_.fetch_add(1, std::memory_order_relaxed);
       if (new_command) {
@@ -189,6 +191,8 @@ WriterStatus DdsRobotIO::writerStatus() const {
   w.armed = armed_.load(std::memory_order_relaxed);
   w.last_write_to_wire_ns = last_wire_ns_.load(std::memory_order_relaxed);
   w.max_write_to_wire_ns = max_wire_ns_.load(std::memory_order_relaxed);
+  w.last_sent_ns = last_sent_ns_.load(std::memory_order_relaxed);
+  w.write_failures = write_failures_.load(std::memory_order_relaxed);
   return w;
 }
 
