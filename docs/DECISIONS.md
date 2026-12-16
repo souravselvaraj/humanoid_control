@@ -2014,3 +2014,19 @@ Owner request of 2026-12-15: investigate consistency through planned wrench trac
 - **Wrench weight with the plan alone:** 10 to 100 times the weight improves the prediction a little at both speeds (14 % less squared error at 0.4 m/s with weight 1) and costs no pushes in this small sample. H1 (a cost in push survival) is not seen.
 - **Feedback in the wrench reference:** no better prediction, higher torque rates, and WBC failures at weight 1. H2 is not supported. Not examined: whether the reference then leaves the wrench cones.
 - **Candidate for the evaluation:** `mpc.acceleration_feedforward = true`, nothing else; chosen on the uncorrected table. The evaluation was already running when the error was found and is completed as fixed, its criterion unchanged; the prediction is judged on all windows.
+
+**Evaluation (2026-12-15; binary and configuration `bench_results/d69_frozen`, results `bench_results/d69_val`; 400 walking, 128 push and 20 prediction runs).** Unchanged controller against `mpc.acceleration_feedforward = true`:
+| | unchanged | feed-forward | paired |
+|---|---|---|---|
+| 0.1, 0.3, 0.4 m/s, seeds 901–950 (walk/stop/fall) | 50/0/0 each | 50/0/0 each | no difference |
+| 0.5 m/s (stress) | 12/4/34 | **0**/10/40 | **12 regressions, 0 improvements, p = 0.0005** |
+| pushes of 10 N s at 0.1 m/s, of 32 | 22 | 19 | 3 regressions, 0 improvements |
+| pushes at 0.3 m/s, of 32 | 12 | 13 | 1 regression, 2 improvements |
+| WBC failures at 0.4 m/s (50 runs) | 27 | 34 | |
+| torque prediction at 0.4 m/s, 30 ms / 110 ms ahead: squared error relative to the unchanged controller (5 seeds) | 1 | 0.80–0.87 / 1.01–1.14 | |
+| the same at 0.1 m/s | 1 | **1.55–1.66** / 1.49–1.54 | |
+| torque-rate P99 at 0.1 m/s | 7.4–8.2 kN m/s | 9.8–11.0 | |
+- **Verdict by the rule fixed beforehand: not recommended.** It survives fewer pushes at 0.1 m/s, has more WBC failures, and lowers the squared prediction error at 0.4 m/s by 13 to 20 % instead of half. At 0.5 m/s it is clearly worse. Hypothesis H3 is refuted.
+- **Likely reason, not tested:** the plan's accelerations are differences of stage velocities. At 0.1 m/s they are small and carry mostly the plan's own roughness; they change at every stage and every replanning, which the higher torque rates show.
+- **What stands:** tracking the planned wrenches with 10 to 100 times the weight, plan alone, improved the prediction slightly in the exploration without visible cost. It has not been evaluated on untouched seeds, and a 14 % smaller error is not by itself a reason to change the controller.
+- **Answer to the owner's question so far:** the disagreement between plan and WBC can be reduced, but none of the ways tried improves the behaviour of the robot, and two of them worsen it. The WBC's freedom to choose other contact wrenches is part of what makes it robust. Nothing from this branch is proposed for `main`.
