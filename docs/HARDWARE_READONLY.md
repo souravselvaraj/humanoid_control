@@ -6,7 +6,12 @@ PLAN §13 step 4. **Nobody has done this yet. It needs the owner's explicit auth
 
 ## Before
 1. Robot on a support arrangement approved by the lab, emergency stop at hand and its function known to everyone present, nobody in its reach. Its own controller in the state Unitree prescribes for moving the limbs by hand (motors without torque). How to get there is Unitree's procedure, not this project's.
-2. Laptop connected to the robot's network. The address configuration is the owner's; no script here changes a network setting. `ip -br addr` shows the interface name (IFACE below); it needs an unused address in the robot's network (192.168.123.0/24 by PLAN §2; its onboard computer is said to be .164). An active firewall (`systemctl is-active ufw`) has to let the robot's messages in on that interface, otherwise the tool reports "no message on rt/lowstate".
+2. Laptop connected to the robot's network. The address configuration is the owner's; no script here changes a network setting. `ip -br addr` shows the interface name (IFACE below); it needs an unused address in the robot's network (192.168.123.0/24 by PLAN §2; its onboard computer is said to be .164). With NetworkManager, use a profile of its own; an address added by `ip addr add` is deleted when the automatic configuration of the same adapter times out after 45 s:
+   ```bash
+   nmcli connection add type ethernet ifname IFACE con-name g1-robot ipv4.method manual ipv4.addresses 192.168.123.222/24 ipv4.never-default yes ipv6.method disabled connection.autoconnect no
+   nmcli connection up g1-robot            # afterwards: nmcli connection down g1-robot
+   ```
+   An active firewall (`systemctl is-active ufw`) has to let the robot's messages in on that interface, otherwise the tool reports "no message on rt/lowstate".
 3. Build and rehearse on loopback. Every line must succeed before the robot is involved:
    ```bash
    cd ~/humanoid_control && git status --short && git log --oneline -1        # clean; write the commit down
