@@ -2107,3 +2107,19 @@ Owner request of 2026-12-16: hardware-calibrated preparation on the baseline `la
 - **Criteria,** those of N1, N5 and N6 in `docs/DEPLOYMENT_ACCEPTANCE.md`: no fall, the supervisor nominal at the end, the task done. Every run has to pass. Stops by the certifier are reported per profile.
 - **Beyond the measured values,** reported and not judged: encoder zero offsets of 5, 10 and 15 mrad (standard deviation per joint), because the zeros of most joints are unchecked and the ankle rolls went 13 to 24 mrad beyond the model's range; standing and walking, 20 seeds each.
 
+### Message stream and control schedule
+**Measured** (`docs/HARDWARE_FINDINGS.md`): 1 052.6 messages per second, 1 000 with a new tick, gaps between those up to 3.2 ms. The program expected one state per 2 ms, or a multiple of that rate, and would have refused to start.
+
+**Counting ticks instead of messages would have removed the refusal but not the problem.** The recorded arrival times, replayed through the existing `TickPacer`, which starts a control tick on the arrival of a state:
+| control ticks on the recorded stream (10 min at rest / 9 min guided test) | following the arrivals (until now) | own clock (now) |
+|---|---|---|
+| time between ticks, P1 to P99 | 1.0 to 3.1 ms | 2.00 ms |
+| longest | 3.5 ms | 2.00 ms, plus the wake-up delay |
+| ticks without a state of their own slot | 0.7 / 0.8 % | 0.06 / 0.07 % |
+| age of the state used: median, P99, largest | 0, 0, 2.5 ms | 0.5, 1.7, 2.5 ms |
+
+**Decision.** `choosePacing` picks the schedule from the *usable* states per second, those whose tick advanced and that passed every check: one per 2 ms (± 2 %): follow the arrivals, as decided in D-067, whose reason (two clocks drifting through each other) holds for such a stream; 900 per second or more: ticks every 2 ms of the laptop's clock on the newest state; anything else: no start. The price is a state 0.5 ms older in the median. No filter, limit or watchdog changed: a message that repeats a tick is still rejected, states keep their receive time, the watchdogs still act at 10 ms.
+- **Not chosen:** using the messages that repeat a tick. They do carry new data, but then "the tick does not advance" would no longer show a frozen sender.
+- **The simulated robot** sends the same way with `--robot-stream`; recorded with the same read-only program: 1 052.5 messages per second, 5.00 % repeated and 0.016 % skipped ticks (robot: 5.01 and 0.015), interval P1 to P99 0.50 to 1.40 ms (robot: 0.66 to 1.23; the loopback adds its own jitter).
+- Unchanged to the last bit: lockstep simulation with the options that existed before (56 of 59 columns; the other three are measured computing times and differ between any two runs).
+
