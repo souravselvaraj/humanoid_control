@@ -1963,6 +1963,17 @@ Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated ag
 - Loopback DDS: messages arrive byte for byte. A control thread that stops, a state stream that stops, repeats one message or loses its orientation: damping on the robot's side after 10–12 ms (limit 10 ms), and it stays.
 - 200 000 corrupted commands with valid checksums: 47 975 harmless ones passed, the others became damping, none left the envelope.
 
+**The controller over DDS against a simulated robot** (two processes, real time, loopback; `g1_dds_plant`, `g1_dds_control`, `scripts/hw_sim_matrix.py`). The controller program links no simulator and has no ground truth: the estimator starts from the encoders and the IMU with the soles on z = 0. 14 scenarios behave as expected: standing and walking at 0.1 m/s with and without sensor noise, 0.3 m/s with profile C and RTI-2, a 10 N s push, a 6 ms gap in the states; damping within 8–10 ms for a state stream that stops, freezes or is corrupt and for a control thread that stops or stalls for 30 ms; a torque envelope that is too small stops the robot; another `mode_machine` never starts. Unitree's Python SDK, listening in a third process, found no checksum error in 5 103 states and 5 721 commands (`scripts/hw_python_listener.py`).
+
+*Found by running in real time, and fixed:*
+- **Two clocks.** The robot publishes at 500 Hz on its clock, the controller ticked at 500 Hz on its own. When the phases meet, jitter makes the tick read some states twice and miss others: every second packet counted as bad, and after 50 in half a second the supervisor declared a healthy link lost and held the joints. The tick now runs on the arrival of a state (1.5 to 3 ms after the previous one). The supervisor's limits are unchanged. This would have happened on the robot.
+- **A race in the writer thread:** the clock was read before the newest command was taken, so a command written in between looked as if it came from the future and was refused, with damping as the result.
+- **Missed ticks were run back to back** with the controller's time lagging the observations; they are now skipped.
+- **The SDK's CycloneDDS aborts now and then when a subscription is closed while messages arrive** (assertion in `EntityDelegate::prevent_callbacks`). Subscriptions are silenced, never closed, until the process ends.
+- *The first version of the matrix passed a walking run in which the robot stood still;* walking scenarios now also require half the commanded distance and a supervisor that stays in nominal operation.
+
+**Open design question (owner):** the certifier answers a lost link with damping at once and latches. The safety supervisor alone would hold the joints from double support, which in simulation keeps the robot standing in some cases (D-052, D-068). Damping is the conservative choice on a gantry and makes a free-standing robot fall; it is not a recovery strategy.
+
 **Not known, not assumed:** whether the firmware checks the checksum and what it does on a mismatch; what it does when commands stop; the unit and rate of `tick`; the robot's revision (`mode_machine`); ankle torque limits in PR mode; `tau_est` quality. The certifier's torque envelope is a fraction of the URDF's limits because the motors' own limits are not known.
 
 ## D-068 Sensor outages, paired seed by seed: protocol fixed before the runs (2026-12-15)

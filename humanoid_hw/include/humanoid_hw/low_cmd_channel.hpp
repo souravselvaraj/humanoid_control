@@ -40,7 +40,8 @@ class SimulatedRobotChannel {
   ~SimulatedRobotChannel();
   SimulatedRobotChannel(const SimulatedRobotChannel&) = delete;
   SimulatedRobotChannel& operator=(const SimulatedRobotChannel&) = delete;
-  bool publish(LowStateImage& state);  // seals and sends
+  bool publish(LowStateImage& state);           // seals and sends
+  bool publishRaw(const LowStateImage& state);  // as it is, whatever its checksum (fault injection)
 
  private:
   struct Impl;

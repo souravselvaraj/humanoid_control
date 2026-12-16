@@ -7,6 +7,7 @@
 #include <unitree/robot/channel/channel_publisher.hpp>
 #include <unitree/robot/channel/channel_subscriber.hpp>
 
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -28,9 +29,8 @@ LowCmdChannel::LowCmdChannel(int domain, const std::string& interface, CommandCe
   impl_->publisher = std::make_unique<unitree::robot::ChannelPublisher<SdkLowCmd>>(topic);
   impl_->publisher->InitChannel();
 }
-LowCmdChannel::~LowCmdChannel() {
-  if (impl_ && impl_->publisher) impl_->publisher->CloseChannel();
-}
+// DDS entities are never closed while the process lives (see LowStateObserver's destructor).
+LowCmdChannel::~LowCmdChannel() { (void)impl_.release(); }
 Certificate LowCmdChannel::send(LowCmdImage& cmd, const CommandStamp& stamp, std::int64_t now_ns) {
   cmd.crc = crcOf(cmd);
   const Certificate c = certifier_.certify(cmd, stamp, now_ns);
@@ -40,6 +40,8 @@ Certificate LowCmdChannel::send(LowCmdImage& cmd, const CommandStamp& stamp, std
 }
 
 struct SimulatedRobotChannel::Impl {
+  std::mutex mutex;
+  bool closed = false;
   CommandHandler handler;
   LowCmdImage command;
   SdkLowState message;
@@ -57,17 +59,25 @@ SimulatedRobotChannel::SimulatedRobotChannel(int domain, const std::string& inte
   p->subscriber->InitChannel(
       [p](const void* message) {
         const std::int64_t now = monotonicNs();
+        const std::lock_guard<std::mutex> lock(p->mutex);
+        if (p->closed) return;
         toImage(*static_cast<const SdkLowCmd*>(message), p->command);
         if (p->handler) p->handler(p->command, now);
       },
       1);
 }
 SimulatedRobotChannel::~SimulatedRobotChannel() {
-  if (impl_ && impl_->subscriber) impl_->subscriber->CloseChannel();
-  if (impl_ && impl_->publisher) impl_->publisher->CloseChannel();
+  {
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->closed = true;
+  }
+  (void)impl_.release();
 }
 bool SimulatedRobotChannel::publish(LowStateImage& state) {
   state.crc = crcOf(state);
+  return publishRaw(state);
+}
+bool SimulatedRobotChannel::publishRaw(const LowStateImage& state) {
   toSdk(state, impl_->message);
   return impl_->publisher->Write(impl_->message);
 }

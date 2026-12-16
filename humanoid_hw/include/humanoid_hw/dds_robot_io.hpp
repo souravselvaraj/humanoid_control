@@ -59,6 +59,10 @@ class DdsRobotIO final : public common::RobotIO {
   DdsRobotIO& operator=(const DdsRobotIO&) = delete;
 
   bool read(common::RobotObservation& observation) override;
+  // Control thread: sleeps until a usable state received after after_ns is there (true) or until until_ns (false). This is
+  // how a control tick is paced: the robot and this computer have separate clocks, and a tick on its own 2 ms timer drifts
+  // through the arrival time, where jitter makes it read some states twice and miss others on a healthy link (D-067).
+  bool waitForState(std::int64_t after_ns, std::int64_t until_ns);
   void write(const common::MotorCommand& command) override;
   const std::vector<std::string>& jointNames() const override { return joints_; }
 
@@ -95,7 +99,8 @@ class DdsRobotIO final : public common::RobotIO {
   std::uint64_t seq_ = 0;       // control thread
   bool have_observation_ = false;
   CommandCertifier certifier_;  // writer thread
-  sem_t wake_;
+  sem_t wake_;        // posted by write(), awaited by the writer
+  sem_t state_wake_;  // posted by the receive thread for each usable state, awaited by the control thread
   std::atomic<bool> run_{true}, arm_request_{false}, disarm_request_{false}, armed_{false};
   std::atomic<std::uint32_t> last_faults_{0}, latched_faults_{0};
   std::atomic<long> certified_{0}, damped_{0};

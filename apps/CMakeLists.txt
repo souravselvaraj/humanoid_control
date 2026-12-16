@@ -10,3 +10,17 @@ target_compile_definitions(g1_mpc_sim PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DES
                                               HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
 find_package(Threads REQUIRED)
 target_link_libraries(g1_mpc_sim PRIVATE Threads::Threads)
+
+# M12 (HC_WITH_SDK2). g1_hw_observe links no motor-command code; g1_dds_control links no simulator; commands stay on loopback.
+if(HC_WITH_SDK2)
+  add_executable(g1_hw_observe g1_hw_observe.cpp)
+  target_link_libraries(g1_hw_observe PRIVATE humanoid_hw_observer humanoid_model humanoid_common humanoid_warnings)
+  add_executable(g1_dds_plant g1_dds_plant.cpp)
+  target_link_libraries(g1_dds_plant PRIVATE humanoid_hw_command humanoid_mujoco humanoid_model humanoid_common humanoid_warnings)
+  add_executable(g1_dds_control g1_dds_control.cpp)
+  target_link_libraries(g1_dds_control PRIVATE humanoid_hw_command humanoid_controllers humanoid_estimation humanoid_safety humanoid_model humanoid_common
+                                               humanoid_warnings Threads::Threads)
+  foreach(t g1_hw_observe g1_dds_plant g1_dds_control)
+    target_compile_definitions(${t} PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DESCRIPTION_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}" HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
+  endforeach()
+endif()

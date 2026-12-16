@@ -21,7 +21,7 @@ common::RobotObservation sized(std::size_t joints) {
 DdsRobotIO::DdsRobotIO(const std::vector<std::string>& joints, const Eigen::VectorXd& q_min, const Eigen::VectorXd& q_max, const DdsRobotIOSettings& settings)
     : joints_(joints), slots_(slotsOf(joints)), s_(settings), receiver_(joints, q_min, q_max, settings.receiver), received_(sized(joints.size())), observations_(received_), certifier_(settings.certifier) {
   requireSimulationChannel(s_.domain, s_.interface);
-  if (sem_init(&wake_, 0, 0) != 0) throw std::runtime_error("DdsRobotIO: sem_init failed");
+  if (sem_init(&wake_, 0, 0) != 0 || sem_init(&state_wake_, 0, 0) != 0) throw std::runtime_error("DdsRobotIO: sem_init failed");
   channel_ = std::make_unique<LowCmdChannel>(s_.domain, s_.interface, certifier_);
   writer_ = std::thread([this] { writerLoop(); });
   if (s_.writer_cpu >= 0) {
@@ -39,6 +39,7 @@ DdsRobotIO::~DdsRobotIO() {
   sem_post(&wake_);
   if (writer_.joinable()) writer_.join();
   sem_destroy(&wake_);
+  sem_destroy(&state_wake_);
 }
 
 void DdsRobotIO::onState(const LowStateImage& image, std::int64_t receive_ns) {
@@ -46,6 +47,7 @@ void DdsRobotIO::onState(const LowStateImage& image, std::int64_t receive_ns) {
   if (!(faults & kStateRejects)) {
     observations_.back() = received_;
     observations_.publish();
+    sem_post(&state_wake_);
   }
   states_.back().image = image;  // unfiltered: the certifier judges it by itself
   states_.back().receive_ns = receive_ns;
@@ -59,6 +61,17 @@ bool DdsRobotIO::read(common::RobotObservation& observation) {
   if (!have_observation_) return false;
   observation = observations_.front();
   return true;
+}
+
+bool DdsRobotIO::waitForState(std::int64_t after_ns, std::int64_t until_ns) {
+  const timespec until{static_cast<time_t>(until_ns / 1000000000), static_cast<long>(until_ns % 1000000000)};
+  while (true) {
+    while (sem_trywait(&state_wake_) == 0) {  // wake-ups for states already taken
+    }
+    have_observation_ = observations_.update() || have_observation_;
+    if (have_observation_ && observations_.front().t_ns > after_ns) return true;
+    if (sem_clockwait(&state_wake_, CLOCK_MONOTONIC, &until) != 0 && errno != EINTR) return false;
+  }
 }
 
 void DdsRobotIO::write(const common::MotorCommand& command) {
@@ -95,11 +108,13 @@ void DdsRobotIO::writerLoop() {
     while (sem_trywait(&wake_) == 0) {  // several wake-ups, one turn: the newest command counts
     }
     if (!run_.load(std::memory_order_acquire)) return;
+    // The clock is read after both hand-overs: a command or state taken later than `now` would look as if it came from the
+    // future and be refused.
+    new_command = commands_.update();
     if (states_.update()) certifier_.observe(states_.front().image, states_.front().receive_ns);
     const std::int64_t now = monotonicNs();
     if (disarm_request_.exchange(false, std::memory_order_acq_rel)) certifier_.disarm();
     if (arm_request_.exchange(false, std::memory_order_acq_rel)) certifier_.arm(now);
-    new_command = commands_.update();
     started = started || new_command;
     const CommandForWriter& c = commands_.front();
     // Between commands there is nothing to say until the last one is too old; then the certifier turns it into damping.
