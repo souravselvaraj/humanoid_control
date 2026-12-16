@@ -89,7 +89,9 @@ class CommandCertifier {
   long certified() const { return certified_; }
 
   LowCmdImage dampingCommand() const;
-  static bool isDamping(const LowCmdImage& c);  // kp = 0, tau = 0, dq* = 0 on every slot
+  // Damping, the one command that is always allowed: kp = 0, tau = 0, dq* = 0 on every slot, and kd > 0 on every enabled
+  // one. All zeros is not damping: it lets the robot collapse undamped.
+  static bool isDamping(const LowCmdImage& c);
 
  private:
   std::uint32_t check(const LowCmdImage& c, const CommandStamp& stamp, std::int64_t now_ns, Certificate& out);

@@ -43,6 +43,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps')); ap.add_argument('--only', default='')
     ap.add_argument('--repeat', type=int, default=1); ap.add_argument('--duration', type=float, default=15.0); ap.add_argument('--control', default='', help='extra arguments for g1_dds_control')
+    ap.add_argument('--control-prefix', default='', help='e.g. "systemd-run --user --scope -q -p CPUWeight=10000"')
+    ap.add_argument('--plant-prefix', default='', help='e.g. "taskset -c 1": the simulated robot has its own computer in reality')
     ap.add_argument('--deployment', default='', help='run a frozen configuration: the scenarios that override nothing')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -55,8 +57,8 @@ def main():
         for k in range(a.repeat):
             base = os.path.join(a.out, f'{name}_{k}')
             with open(base + '.plant.txt', 'w') as fp, open(base + '.control.txt', 'w') as fc:
-                p = subprocess.Popen([f'{a.bin_dir}/g1_dds_plant', '--duration', str(a.duration)] + plant, stdout=fp, stderr=fp, cwd=ROOT)
-                c = subprocess.Popen([f'{a.bin_dir}/g1_dds_control', '--duration', str(a.duration + 5), '--csv', base + '.csv'] + control + a.control.split(), stdout=fc, stderr=fc, cwd=ROOT)
+                p = subprocess.Popen(a.plant_prefix.split() + [f'{a.bin_dir}/g1_dds_plant', '--duration', str(a.duration)] + plant, stdout=fp, stderr=fp, cwd=ROOT)
+                c = subprocess.Popen(a.control_prefix.split() + [f'{a.bin_dir}/g1_dds_control', '--duration', str(a.duration + 5), '--csv', base + '.csv'] + control + a.control.split(), stdout=fc, stderr=fc, cwd=ROOT)
                 if name == 'operator_interrupt':
                     time.sleep(8)
                     c.send_signal(signal.SIGINT)

@@ -76,7 +76,7 @@ LowCmdImage CommandCertifier::dampingCommand() const {
 
 bool CommandCertifier::isDamping(const LowCmdImage& c) {
   for (const MotorCmdImage& m : c.motor)
-    if (m.kp != 0.0f || m.tau != 0.0f || m.dq != 0.0f) return false;
+    if (m.kp != 0.0f || m.tau != 0.0f || m.dq != 0.0f || (m.mode != 0 && !(m.kd > 0.0f))) return false;
   return true;
 }
 

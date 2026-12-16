@@ -243,10 +243,14 @@ TEST(HwCertifier, PassesAPlausibleHoldAndOnlyWhenArmed) {
   r = certifyAt(c, cmd, 4 * kMs);
   EXPECT_TRUE(r.passed) << describeCommandFaults(r.faults);
   EXPECT_EQ(std::memcmp(&cmd, &sent, sizeof cmd), 0);  // unchanged, byte for byte
-  // Damping never needs arming or a state.
+  // Damping never needs arming or a state. A limp command (all gains and torques zero) is not damping.
   CommandCertifier d(envelope());
   LowCmdImage damp = d.dampingCommand();
   EXPECT_TRUE(certifyAt(d, damp, kMs).passed);
+  LowCmdImage limp = hold(s, 0.0f, 0.0f);
+  EXPECT_EQ(certifyAt(d, limp, 2 * kMs).faults, static_cast<std::uint32_t>(kCmdNotArmed | kCmdStateStale));
+  EXPECT_TRUE(CommandCertifier::isDamping(limp));  // replaced
+  EXPECT_GT(limp.motor[3].kd, 0.0f);
 }
 
 // Each way a command can be wrong, alone. It is replaced by damping, the fault is latched, and the certifier stays disarmed
