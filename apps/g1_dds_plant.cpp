@@ -120,16 +120,7 @@ int main(int argc, char** argv) try {
         std::fflush(stdout);
       }
       if (released && damping && t_damping < 0.0) t_damping = sim.time();
-      for (std::size_t j = 0; j < slots.size(); ++j) {
-        const auto& m = c.motor[static_cast<std::size_t>(slots[j])];
-        const auto i = static_cast<Eigen::Index>(j);
-        const double on = m.mode == 1 ? 1.0 : 0.0;
-        cmd.q_des(i) = static_cast<double>(m.q);
-        cmd.dq_des(i) = static_cast<double>(m.dq);
-        cmd.kp(i) = on * static_cast<double>(m.kp);
-        cmd.kd(i) = on * static_cast<double>(m.kd);
-        cmd.tau_ff(i) = on * static_cast<double>(m.tau);
-      }
+      hw::unpackCommand(c, slots, cmd);
       have_command = true;
     }
     if (released && have_command) {
@@ -146,21 +137,8 @@ int main(int argc, char** argv) try {
       if (!within(freeze, t)) {
         ++tick;
         state.version = {0, 0};
-        state.mode_machine = static_cast<std::uint8_t>(mode_machine);
         state.tick = tick;
-        for (int k = 0; k < 4; ++k) state.imu.quaternion[static_cast<std::size_t>(k)] = static_cast<float>(o.imu.quat_wxyz(k));
-        for (int k = 0; k < 3; ++k) {
-          state.imu.gyroscope[static_cast<std::size_t>(k)] = static_cast<float>(o.imu.gyro(k));
-          state.imu.accelerometer[static_cast<std::size_t>(k)] = static_cast<float>(o.imu.accel(k));
-        }
-        for (std::size_t j = 0; j < slots.size(); ++j) {
-          auto& m = state.motor[static_cast<std::size_t>(slots[j])];
-          const auto i = static_cast<Eigen::Index>(j);
-          m.mode = 1;
-          m.q = static_cast<float>(o.joints.q(i));
-          m.dq = static_cast<float>(o.joints.dq(i));
-          m.tau_est = static_cast<float>(o.joints.tau(i));
-        }
+        hw::packState(o, slots, static_cast<std::uint8_t>(mode_machine), state);
       }
       if (!within(silence, t)) {
         const std::int64_t now = hw::monotonicNs();

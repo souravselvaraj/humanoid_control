@@ -77,18 +77,7 @@ bool DdsRobotIO::waitForState(std::int64_t after_ns, std::int64_t until_ns) {
 
 void DdsRobotIO::write(const common::MotorCommand& command) {
   CommandForWriter& c = commands_.back();
-  c.image = LowCmdImage{};
-  c.image.mode_machine = s_.certifier.mode_machine;
-  for (std::size_t j = 0; j < slots_.size(); ++j) {
-    MotorCmdImage& m = c.image.motor[static_cast<std::size_t>(slots_[j])];
-    const auto i = static_cast<Eigen::Index>(j);
-    m.mode = 1;
-    m.q = static_cast<float>(command.q_des(i));
-    m.dq = static_cast<float>(command.dq_des(i));
-    m.tau = static_cast<float>(command.tau_ff(i));
-    m.kp = static_cast<float>(command.kp(i));
-    m.kd = static_cast<float>(command.kd(i));
-  }
+  packCommand(command, slots_, s_.certifier.mode_machine, c.image);
   c.stamp = {++seq_, monotonicNs()};
   commands_.publish();
   sem_post(&wake_);

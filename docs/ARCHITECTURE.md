@@ -65,6 +65,16 @@ humanoid_mujoco/                    SIMULATION ONLY (links MuJoCo): mujoco_model
                                     MATHEMATICS §10), simulator (lockstep plant: motor law per physics step, delays,
                                     noise, plant mismatch (mass scale, torso CoM), ground truth, pushes, qpos log; D-028),
                                     MujocoRobotIO : common::RobotIO
+humanoid_hw/                        Unitree G1 hardware interface (M12, D-067; SIMULATION ONLY so far):
+                                    wire (byte images of LowCmd/LowState, CRC-32, motor slots by joint name),
+                                    state_receiver (LowState -> RobotObservation, named faults, stream timing),
+                                    command_certifier (independent last check of the packed bytes; fault -> damping, latched),
+                                    deployment (frozen configuration directory, SHA-256 manifest);
+                                    with HC_WITH_SDK2: low_state_observer (read-only), low_cmd_channel (loopback only),
+                                    dds_robot_io : common::RobotIO (receive / control / writer threads)
+apps/g1_hw_observe.cpp              read-only report on rt/lowstate (links no motor-command code)
+apps/g1_dds_plant.cpp               MuJoCo G1 behind Unitree's DDS topics, real time, loopback
+apps/g1_dds_control.cpp             MPC + WBC + EKF + supervisor over DdsRobotIO, loopback; links no simulator
 apps/g1_sim.cpp                     G1 in MuJoCo: PD fixture or WBC demos (ground truth or --estimator kf, supervisor)
 apps/g1_mpc_sim.cpp                 G1 in MuJoCo with MPC + WBC: gaits, --realtime, --estimator kf, fault injection
 apps/{sim_config,estimation_eval,safety_app}.hpp   shared app helpers (plant options, estimator errors, supervisor)
@@ -74,6 +84,8 @@ humanoid_examples/humanoid_g1/
   config/simulation.conf            robot, standing posture, plant options, PD fixture gains
   config/wbc.conf, wbc_weighted.conf  WBC levels, weights, gains (hierarchical / weighted)
   config/mpc.conf                   MPC, gait and policy settings (merged over a WBC configuration)
+  config/profile_c.conf             overlay for walking faster than 0.1 m/s (D-060; not the default)
+  deployment/laptop_v1/             frozen conservative configuration with manifest (D-067)
 tools/replay.py                     OPTIONAL (uv group viz): render/view qpos logs with MuJoCo 3.17.0 (D-027)
 
 tests/                              one GoogleTest executable per file, by module:
@@ -103,6 +115,9 @@ humanoid_controllers             -> humanoid_wbc, humanoid_mpc, humanoid_plannin
                                     humanoid_common, Threads
 humanoid_common                  INTERFACE Eigen (header-only); humanoid_optimization links it (and Threads) for the pool
 humanoid_mujoco                  PUBLIC humanoid_common, MuJoCo, Pinocchio, Eigen (HC_WITH_MUJOCO; never linked by control libraries)
+humanoid_hw                      -> humanoid_common (no SDK, no network)
+humanoid_hw_observer             -> humanoid_hw; PRIVATE unitree_sdk2 (HC_WITH_SDK2; no LowCmd code)
+humanoid_hw_command              -> humanoid_hw_observer; PRIVATE unitree_sdk2 (HC_WITH_SDK2; loopback only)
 humanoid_warnings                INTERFACE: warning flags for our own targets only
 humanoid_test_support            (tests and benchmarks only) -> humanoid_optimization
 ```
@@ -115,7 +130,7 @@ humanoid_test_support            (tests and benchmarks only) -> humanoid_optimiz
 - **No `-march=native`** (D-007): the prebuilt libpinocchio is compiled for the baseline ISA.
 - **`EIGEN_DONT_PARALLELIZE` everywhere** (D-008): Pinocchio's target propagates `-fopenmp`.
 - **MuJoCo is linked only by simulation code and tests**, never by control libraries.
-- **Unitree SDK2** (M12) will be linked only by `io/unitree`. **Benchmark binaries never link SDK2**, so they cannot command motors.
+- **Unitree SDK2** (M12; `HC_WITH_SDK2`, pinned by SHA-256 in `cmake/UnitreeSdk2.cmake`) is linked only by `humanoid_hw_observer`, `humanoid_hw_command` and the programs on them. **Benchmark binaries never link SDK2**, so they cannot command motors.
 - **The CUDA runtime is linked statically.**
 
 ## Presets
@@ -124,6 +139,19 @@ humanoid_test_support            (tests and benchmarks only) -> humanoid_optimiz
 | `dev` | RelWithDebInfo; daily development and tests |
 | `release` | `-O3`; benchmarks without CUDA |
 | `release-cuda` | `release` with `HC_WITH_CUDA=ON`, using the toolkit from `scripts/fetch_cuda_redist.sh` |
+| `release-sdk2` | `release` with `HC_WITH_SDK2=ON`: the DDS side of the hardware interface (M12) |
+
+## Control over DDS (M12, D-067)
+```
+ robot or g1_dds_plant            SDK receive thread          control thread (2 ms, on arrival)        writer thread
+ rt/lowstate  ------------------> StateReceiver ---------+--> read -> ControlLoop::tick -> write --+
+                                   (faults, timing)      |    (estimator, MPC+WBC, supervisor)     |   triple buffer, semaphore
+                                                         +---------------- state image ------------+-> CommandCertifier -> DDS
+ rt/lowcmd    <----------------------------------------------------------------------------------------- certified, or damping
+```
+- The control thread exchanges triple buffers only: no DDS call, no allocation, no lock. It sleeps on a semaphore until the next state arrives and ticks at 3 ms without one.
+- The writer owns the certifier and the publisher. A command is judged by its own time stamp, so a control thread that stops ends in damping after 10 ms; so does a state stream that stops, repeats itself or fails its checks. The certifier stays there until it is armed again.
+- The program's end, an interrupt included, sends damping last. A killed process cannot; what the firmware does then is unknown.
 
 ## MPC execution and timing (D-053)
 - **Threads.** The control (RT) thread runs the 500 Hz tick; the MPC worker runs `CentroidalMpc::update` on the latest request (triple buffers, D-038); with `mpc.threads > 1` the worker is the caller of a persistent `common::WorkerPool` whose helpers run the stage-local regions of each request (evaluation, linearization, equality projection and recovery, KKT check, gate evaluations). The HPIPM Riccati recursion stays on the worker. Helpers spin while a request is in flight (`pool_hold`) and sleep between requests. Thread affinity is optional and unprivileged (`--cpu-rt`, `--cpu-mpc`, `mpc.thread_cpus`).

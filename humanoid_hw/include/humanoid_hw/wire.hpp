@@ -7,6 +7,8 @@
 // against the SDK's types at compile time, field offsets in test_hw_dds, checksums against the Python SDK in test_hw_wire.
 #pragma once
 
+#include "humanoid_common/types.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -75,6 +77,14 @@ std::uint32_t crcOf(const LowStateImage& s);
 int slotOf(const std::string& joint);
 // Slot of each joint in the given (model) order; throws if a joint has no slot or two share one.
 std::vector<int> slotsOf(const std::vector<std::string>& joints);
+
+// Controller command -> message: the joints' slots enabled, PR ankle mode, everything else zero. No checksum yet. No
+// allocation.
+void packCommand(const common::MotorCommand& command, const std::vector<int>& slots, std::uint8_t mode_machine, LowCmdImage& out);
+// The robot's side, for simulated robots: message -> motor command (a slot not enabled gives zero gains and torque), and
+// measurement -> message (mode_pr 0, every joint's motor enabled; tick, versions, reserve and checksum are the caller's).
+void unpackCommand(const LowCmdImage& image, const std::vector<int>& slots, common::MotorCommand& out);
+void packState(const common::RobotObservation& measured, const std::vector<int>& slots, std::uint8_t mode_machine, LowStateImage& out);
 
 // LowState.mode_machine values known from the SDK examples and unitree_mujoco (not yet read from the robot).
 constexpr std::uint8_t kModeMachine23DofRev10 = 4;  // g1_23dof_rev_1_0: this project's model

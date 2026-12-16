@@ -62,4 +62,49 @@ std::vector<int> slotsOf(const std::vector<std::string>& joints) {
   return out;
 }
 
+void packCommand(const common::MotorCommand& command, const std::vector<int>& slots, std::uint8_t mode_machine, LowCmdImage& out) {
+  out = LowCmdImage{};
+  out.mode_machine = mode_machine;
+  for (std::size_t j = 0; j < slots.size(); ++j) {
+    MotorCmdImage& m = out.motor[static_cast<std::size_t>(slots[j])];
+    const auto i = static_cast<Eigen::Index>(j);
+    m.mode = 1;
+    m.q = static_cast<float>(command.q_des(i));
+    m.dq = static_cast<float>(command.dq_des(i));
+    m.tau = static_cast<float>(command.tau_ff(i));
+    m.kp = static_cast<float>(command.kp(i));
+    m.kd = static_cast<float>(command.kd(i));
+  }
+}
+void unpackCommand(const LowCmdImage& image, const std::vector<int>& slots, common::MotorCommand& out) {
+  if (out.q_des.size() != static_cast<Eigen::Index>(slots.size())) out.resize(static_cast<int>(slots.size()));
+  for (std::size_t j = 0; j < slots.size(); ++j) {
+    const MotorCmdImage& m = image.motor[static_cast<std::size_t>(slots[j])];
+    const auto i = static_cast<Eigen::Index>(j);
+    const double on = m.mode == 1 ? 1.0 : 0.0;
+    out.q_des(i) = static_cast<double>(m.q);
+    out.dq_des(i) = static_cast<double>(m.dq);
+    out.kp(i) = on * static_cast<double>(m.kp);
+    out.kd(i) = on * static_cast<double>(m.kd);
+    out.tau_ff(i) = on * static_cast<double>(m.tau);
+  }
+}
+void packState(const common::RobotObservation& measured, const std::vector<int>& slots, std::uint8_t mode_machine, LowStateImage& out) {
+  out.mode_pr = 0;
+  out.mode_machine = mode_machine;
+  for (int k = 0; k < 4; ++k) out.imu.quaternion[static_cast<std::size_t>(k)] = static_cast<float>(measured.imu.quat_wxyz(k));
+  for (int k = 0; k < 3; ++k) {
+    out.imu.gyroscope[static_cast<std::size_t>(k)] = static_cast<float>(measured.imu.gyro(k));
+    out.imu.accelerometer[static_cast<std::size_t>(k)] = static_cast<float>(measured.imu.accel(k));
+  }
+  for (std::size_t j = 0; j < slots.size(); ++j) {
+    MotorStateImage& m = out.motor[static_cast<std::size_t>(slots[j])];
+    const auto i = static_cast<Eigen::Index>(j);
+    m.mode = 1;
+    m.q = static_cast<float>(measured.joints.q(i));
+    m.dq = static_cast<float>(measured.joints.dq(i));
+    m.tau_est = static_cast<float>(measured.joints.tau(i));
+  }
+}
+
 }  // namespace hc::hw
