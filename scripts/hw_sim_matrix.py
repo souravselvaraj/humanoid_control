@@ -81,7 +81,7 @@ def run(s, rep, a):
     base = os.path.join(a.out, f'{s.name}_{rep}')
     noise = sum((['--set', f'simulation.{k}={v}'] for k, v in SENSORS.items()), ['--set', f'simulation.seed={1001 + rep}']) if s.noise else []
     plant = [f'{a.bin_dir}/g1_dds_plant', '--duration', str(s.duration), '--log', base] + list(s.plant) + noise + a.plant.split()
-    control = [f'{a.bin_dir}/g1_dds_control', '--deployment', a.deployment, '--duration', str(s.control_duration or s.duration + 5), '--log', base] + list(s.control) + a.control.split()
+    control = a.control_prefix.split() + [f'{a.bin_dir}/g1_dds_control', '--deployment', a.deployment, '--duration', str(s.control_duration or s.duration + 5), '--log', base] + list(s.control) + a.control.split()
     extra = Load(s.load, False) if s.load else None
     if extra: time.sleep(12 if s.expect == 'refused' else 3)
     v0, act_ns = vm(), None
@@ -163,7 +163,7 @@ def judge(s, rep, a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps')); ap.add_argument('--only', default='')
-    ap.add_argument('--groups', default='short'); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--control', default=''); ap.add_argument('--plant', default='')
+    ap.add_argument('--groups', default='short'); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--control', default=''); ap.add_argument('--plant', default=''); ap.add_argument('--control-prefix', default='', help='the command line put before the controller, e.g. "taskset -c 0-13"')
     ap.add_argument('--report-only', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)

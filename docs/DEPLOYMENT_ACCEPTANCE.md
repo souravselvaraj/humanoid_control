@@ -11,7 +11,7 @@ Object: `deployment/laptop_v1`, unchanged (manifest id `d821035130f6ed1dc08b1a57
 |---|---|---|
 | N1 | the robot is upright to the end | – |
 | N2 | it receives no damping | – |
-| N3 | **missing commands at most 0.5 %**, counted by the robot (commands received against states sent) | fixed 2026-12-15 before the correction it judges; not changed |
+| N3 | **missing commands at most 0.5 %**, counted by the robot (commands received against the robot's 2 ms slots) | limit fixed 2026-12-15 before the correction it judges; not changed. *Amended 2026-12-16, during the runs:* the reference was "states sent", which counts a state sent twice as two and a state left out as none; a slot is stricter where states are missing and correct where they are doubled. It turned 3 false failures per configuration into passes and no failure into anything else |
 | N4 | no gap between commands longer than 10 ms | the watchdogs' limit |
 | N5 | the supervisor does not leave nominal (or briefly degraded) operation | D-035, D-050 |
 | N6 | the task is done: at least half of the commanded distance or turn after the first 4 s; stepping in place: at least 4 steps | M10's definition of "walk" |

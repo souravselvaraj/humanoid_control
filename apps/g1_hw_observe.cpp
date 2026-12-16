@@ -1,6 +1,8 @@
 // g1_hw_observe: read-only look at a G1's rt/lowstate (M12, PLAN §13 step 4). It links no motor-command code.
 //   g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--raw FILE] [--csv FILE] [--mode-machine 4]
-//   g1_hw_observe --interface IFACE --guide [--guide-seconds 6] [--raw FILE]     joint by joint, moved by hand (JointGuide)
+//   g1_hw_observe --interface IFACE --guide [--guide-seconds 6] [--raw FILE]     joint by joint, moved by hand (JointGuide);
+//                 the operator starts each joint with Enter and can repeat it. --guide-auto: no prompts, one window after the
+//                 other (rehearsal with g1_dds_plant --show-joints)
 //   g1_hw_observe --replay FILE [--csv FILE]                                     the same report from a raw recording
 // --raw keeps every message as received (receive time and all 2092 bytes), so that later questions need no second session.
 // Reports what must be known before anything else is attempted: robot revision and ankle mode, checksum validity, tick rate
@@ -31,7 +33,7 @@ constexpr char kRawMagic[8] = {'H', 'C', 'L', 'O', 'W', 'S', 'T', '1'};  // then
 
 int main(int argc, char** argv) try {
   std::string interface, csv_path, raw_path, replay_path;
-  bool guide = false;
+  bool guide = false, guide_auto = false;
   double guide_seconds = 6.0;
   int domain = 0, mode_machine = hw::kModeMachine23DofRev10;
   double seconds = 10.0;
@@ -48,10 +50,11 @@ int main(int argc, char** argv) try {
     else if (a == "--raw") raw_path = next();
     else if (a == "--replay") replay_path = next();
     else if (a == "--guide") guide = true;
+    else if (a == "--guide-auto") guide = guide_auto = true;
     else if (a == "--guide-seconds") guide_seconds = std::stod(next());
     else if (a == "--mode-machine") mode_machine = std::stoi(next());
     else {
-      std::fprintf(stderr, "usage: g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--guide] [--raw FILE] [--csv FILE] [--mode-machine 4]\n       g1_hw_observe --replay FILE [--csv FILE]\n");
+      std::fprintf(stderr, "usage: g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--guide | --guide-auto] [--raw FILE] [--csv FILE] [--mode-machine 4]\n       g1_hw_observe --replay FILE [--csv FILE]\n");
       return 2;
     }
   }
@@ -117,6 +120,7 @@ int main(int argc, char** argv) try {
   };
   std::vector<std::string> guide_lines;
   bool guide_ok = true;
+  std::size_t good_joints = 0;
   if (!replay_path.empty()) {
     std::FILE* f = std::fopen(replay_path.c_str(), "rb");
     char magic[sizeof kRawMagic];
@@ -130,31 +134,76 @@ int main(int argc, char** argv) try {
     hw::LowStateObserver observer(domain, interface, take);
     const std::int64_t t0 = hw::monotonicNs();
     if (guide) {
-      std::printf("Motors without torque, robot supported. Each joint gets %.0f s: move it once in the direction named, then back.\n", guide_seconds);
-      apps::sleepUntil(t0 + 3000000000);
-      if (!latest.update()) throw std::runtime_error("no message on rt/lowstate");
-      for (std::size_t j = 0; j < instructions.size(); ++j) {
+      apps::sleepUntil(t0 + (guide_auto ? 3000000000 : 1000000000));
+      // Not on a stream whose joints cannot be trusted: another robot, another ankle mode, a checksum that does not fit.
+      const bool any = latest.update();
+      if (!any || (latest.front().faults & hw::kStateRejects) != 0) {
+        std::printf("\nSTOP, no joint test: %s\n", any ? hw::describeStateFaults(latest.front().faults).c_str() : "no message on rt/lowstate");
+        guide_ok = false;
+      }
+      if (guide_ok) std::printf("Motors without torque, robot supported. Move the named joint once in the direction named, then back, within %.0f s.\n", guide_seconds);
+      // Joints from the message itself, by slot; a window counts only with usable states in it.
+      const std::vector<int>& slots = receiver.slots();
+      Eigen::VectorXd q(robot.kNj), dq(robot.kNj);
+      auto joints = [&] {
+        for (std::size_t j = 0; j < slots.size(); ++j) {
+          const auto& m = latest.front().image.motor[static_cast<std::size_t>(slots[j])];
+          q(static_cast<Eigen::Index>(j)) = static_cast<double>(m.q);
+          dq(static_cast<Eigen::Index>(j)) = static_cast<double>(m.dq);
+        }
+      };
+      auto answer = [&]() -> std::string {  // a line from the operator; "q" at the end of the input
+        std::fflush(stdout);
+        char line[64];
+        if (std::fgets(line, sizeof line, stdin) == nullptr) return "q";
+        return std::string(line, std::strcspn(line, "\r\n"));
+      };
+      bool go_on = guide_ok;
+      for (std::size_t j = 0; j < instructions.size() && go_on;) {
         const std::string name = instructions[j].joint;
         const int expected = static_cast<int>(std::find(robot.jointNames().begin(), robot.jointNames().end(), name) - robot.jointNames().begin());
         std::printf("%2zu/%zu  %-27s %s ... ", j + 1, instructions.size(), name.c_str(), instructions[j].positive);
+        if (!guide_auto) {
+          std::printf("[Enter: start, q: end] ");
+          if (answer() == "q") break;
+          std::printf("      now ... ");
+        }
         std::fflush(stdout);
         hw::JointGuide g;
-        latest.update();
-        g.start(latest.front().obs.joints.q);
+        long usable = 0;
         const std::int64_t end = hw::monotonicNs() + static_cast<std::int64_t>(1e9 * guide_seconds);
+        latest.update();  // whatever came before this window
         while (hw::monotonicNs() < end) {
           apps::sleepUntil(hw::monotonicNs() + 5000000);
-          if (latest.update()) g.sample(latest.front().obs.joints.q, latest.front().obs.joints.dq), ++seen;
+          if (!latest.update() || (latest.front().faults & hw::kStateRejects) != 0) continue;
+          joints();
+          if (usable++ == 0) g.start(q);
+          g.sample(q, dq);
+          ++seen;
         }
-        const hw::JointGuide::Result x = g.finish(expected);
-        static const char* const words[] = {"OK", "WRONG SIGN", "ANOTHER JOINT", "NO MOTION"};
         char line[256];
-        std::snprintf(line, sizeof line, "%s%s%s %+.3f rad, next joint %.3f rad, velocity sign agrees %.0f %%", words[static_cast<int>(x.verdict)], x.moved >= 0 ? ": " : "",
-                      x.moved >= 0 ? robot.jointNames()[static_cast<std::size_t>(x.moved)].c_str() : "", x.excursion, x.second, 100.0 * x.velocity_agrees);
+        bool good = false;
+        if (usable < 20) {
+          std::snprintf(line, sizeof line, "NO USABLE STATES (%s)", hw::describeStateFaults(latest.front().faults).c_str());
+        } else {
+          const hw::JointGuide::Result x = g.finish(expected);
+          good = x.verdict == hw::JointGuide::Verdict::Correct && x.velocity_agrees > 0.8;
+          static const char* const words[] = {"OK", "WRONG SIGN", "ANOTHER JOINT", "NO MOTION"};
+          std::snprintf(line, sizeof line, "%s%s%s %+.3f rad, next joint %.3f rad, velocity sign agrees %.0f %%", words[static_cast<int>(x.verdict)], x.moved >= 0 ? ": " : "",
+                        x.moved >= 0 ? robot.jointNames()[static_cast<std::size_t>(x.moved)].c_str() : "", x.excursion, x.second, 100.0 * x.velocity_agrees);
+        }
         std::printf("%s\n", line);
+        if (!good && !guide_auto) {
+          std::printf("       [Enter: repeat this joint, n: keep this result and go on, q: end] ");
+          const std::string a = answer();
+          if (a == "q") go_on = false;
+          else if (a != "n") continue;
+        }
         guide_lines.push_back(name + ": " + line);
-        guide_ok = guide_ok && x.verdict == hw::JointGuide::Verdict::Correct && x.velocity_agrees > 0.8;
+        good_joints += good;
+        ++j;
       }
+      guide_ok = guide_ok && good_joints == instructions.size();
     } else
     for (int s = 1; s <= static_cast<int>(std::ceil(seconds)); ++s) {
       apps::sleepUntil(t0 + static_cast<std::int64_t>(std::min(seconds, static_cast<double>(s)) * 1e9));
@@ -179,7 +228,12 @@ int main(int argc, char** argv) try {
       std::printf("  %s: %s, participant %s, type %s\n", list == &commanders ? "rt/lowcmd " : "rt/lowstate", p.process.empty() ? "unnamed process" : p.process.c_str(), p.participant.c_str(),
                   p.type.c_str());
   if (seen == 0) return 1;
-  if (guide) std::printf("\njoints: %s\n", guide_ok ? "all 23 react with the model's name and sign" : "NOT all as the model says; see the lines above");
+  if (guide) std::printf("\njoints: %s\n", guide_ok ? "all 23 react with the model's name and sign" : "NOT confirmed");
+  if (guide && !guide_ok) {
+    std::printf("confirmed %zu of %zu; the others:\n", good_joints, instructions.size());
+    for (const std::string& l : guide_lines)
+      if (l.find(": OK") == std::string::npos) std::printf("  %s\n", l.c_str());
+  }
   const Received& r = latest.front();
   std::printf("\nfirmware version field: %u.%u | mode_machine %u (expected %d) | mode_pr %u (0: PR, serial ankles)\n", r.image.version[0], r.image.version[1],
               r.image.mode_machine, mode_machine, r.image.mode_pr);

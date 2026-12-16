@@ -36,7 +36,8 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 | Wrong revision, wrong ankle mode, wrong posture, motor fault at the start; busy laptop | PASS | PASS | never a command |
 | Memory pressure, allocation churn | PASS | PASS | after repeating runs the test rig had spoiled, see below |
 | Overload that begins during the run | PASS (safe) | PASS (safe) | **damping: the robot falls** in 9 of 9 valid runs |
-| Half of the CPUs busy | **FAIL** | PASS | one gap of 20.9 ms in 12 runs of 20 s, see defect 2 |
+| Half of the CPUs busy | **FAIL** | **FAIL** | 1 of 12 runs of 20 s (N4, N7), see defect 2. The run was one of `laptop_v1`; the binary is the same, so the verdict is too |
+| The start command of the checklist (`systemd-inhibit … taskset …`): Ctrl-C, closed window, SIGTERM, regular end, in a real terminal | PASS | PASS | 12 of 12, damping after at most 2.7 ms (`scripts/hw_launch_test.py`); PRESCRIBED |
 | Standing for 10 min; walking for 10 min | PASS | PASS | missing ≤ 0.001 %, longest gap 4.4 ms |
 | **Certifier never stops normal operation** (lockstep, one-minute runs) | **FAIL** (7 of 80) | **FAIL, rare** (1 of 200) | v1: torque change at ankle roll and waist yaw, all while walking (7 of 40). v2, fresh seeds: 0 of 120 walking, 1 of 20 sideways: right knee 78 N m for 18 ms, limit 72, URDF 139 |
 | MPC request to publication, P99 ≤ 16 ms | PASS | PASS | 10.5 ms walking, 8.0 ms standing (10 min) |
@@ -49,8 +50,8 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 
 ## Open software defects and limits
 1. **The certifier's limits come from too little data** (27 runs of 15 s) and stop normal operation: `laptop_v1` often, `laptop_v2` rarely (above). The limits are not the motors' either, so they will have to be set again when Unitree's data are known. For commissioning on a support a tight envelope is the safer error. **The owner decides** between v1, v2 and new limits; nothing was changed after the fact.
-2. **A rare hiccup of the whole laptop:** once, with half of the CPUs busy, all processes (the simulated robot's too) were late for 20 ms. Cause unknown. Not seen again in 30 min beside 2, 4 and 8 busy CPUs, nor in 40 min on an idle laptop. At ordinary priority nothing excludes it.
-3. **An overloaded laptop ends in damping.** Established cause: competition for the CPU (D-070). Real-time priority would address it; untested, privileged, the owner's decision.
+2. **A rare hiccup of the whole laptop:** once, with half of the CPUs busy, all processes were late at the same moment. The controller left at most 9.1 ms between two commands and made no catch-up tick; the simulated robot's receiving thread slept for 20 ms and missed four of them, so most of the gap belongs to the test rig, which the real robot does not share. Cause unknown. Not seen again in 30 min beside 2, 4 and 8 busy CPUs, nor in 40 min on an idle laptop. At ordinary priority nothing excludes it.
+3. **An overloaded laptop ends in damping.** Established cause: competition for the CPU (D-070). The refusal to start on a busy laptop is a help, not a guarantee: it looks at the share of the last 10 s in which tasks waited for a CPU, and with all 16 CPUs taken that read 2.1 to 6.1 % against the limit of 2 %. A program started later is not seen at all; then only the watchdogs act. Real-time priority would address it; untested, privileged, the owner's decision.
 4. **MPC requests over 20 ms while standing** (0.1–0.2 %): the MPC thread lands on one of the two low-power cores. `taskset -c 0-13` before the command removes them (0 of 14 838 requests against 22 of 14 837). Late plans were used on arrival, none was lost. The acceptance runs were made without it.
 5. **Forward push of 10 N s while standing with sensor noise: falls in about half of the runs** (controller limit, D-067).
 6. **Loss of the sensors while walking always ends in a fall** (D-052, D-068).
@@ -77,11 +78,17 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 
 ## Reproduce
 ```bash
-git checkout 06d0309 && uv run --locked cmake --preset release-sdk2 && uv run --locked cmake --build --preset release-sdk2 -j 1
+uv run --locked cmake --preset release-sdk2 && uv run --locked cmake --build --preset release-sdk2 -j 1
 D=humanoid_examples/humanoid_g1/deployment/laptop_v2
 python3 scripts/hw_sim_matrix.py OUT --deployment $D --groups short,load,extended --repeat 3     # about 1 h, idle laptop
 python3 scripts/certifier_margin.py OUT --deployment $D                                         # lockstep, about 15 min
 python3 scripts/hw_stall_study.py OUT --deployment $D --arms idle,cpu8,cpu16,cpu16+pin,cpu16+excl --repeat 4
 python3 scripts/hw_timing_report.py OUT/walk_10min_0                                            # latencies of one run
+python3 scripts/hw_launch_test.py OUT --deployment $D                                           # the start command in a terminal
+scripts/checks.sh suite; scripts/checks.sh tsan; scripts/checks.sh asan; scripts/checks.sh ubsan
+scripts/latency_block.sh bench_results/d66_frozen; scripts/warm_start_seeds.sh                  # D-066, D-059 (local frozen binaries)
 ```
-Between `06d0309` and the commit of this file the code that was judged changed in one comment only. The judge used is the one of the commit that contains this file (`scripts/hw_timing_report.py` counts 2 ms slots since then).
+
+**Which commit.** The judged controller is that of `06d0309a8e78d2d0eca2b6c536e15822723f0e5e`; since then only a comment in it has changed, and the read-only tool (its guided mode crashed on a robot of another revision; found in the final review, fixed). The judge and the scripts above are newer: use the commit that contains this file, not `06d0309`, whose judge counts a state sent twice as two. SHA-256 of the judged binaries:
+`g1_dds_control` 8b8ad4ab30eae9f24fe4207ce097d49744078a55d70a7836252f4f51d6913fac
+`g1_dds_plant` 29d392a10ef5a70be1ecd1f7d5ec0473821dbfc0938f48a2c56567124287d848

@@ -1,0 +1,8 @@
+# ThreadSanitizer suppressions (tsan preset). Only third-party code that is not instrumented:
+# MuJoCo compiles models with its own thread pool and a bundled libc++ (std::__1) whose mutexes TSan cannot
+# see; its reports are false positives for our purposes. The plant itself runs only in the control thread,
+# and our own handoffs (TripleBuffer, the MPC worker) remain fully checked.
+called_from_lib:libmujoco.so
+race:libmujoco.so
+called_from_lib:libddsc.so
+called_from_lib:libddscxx.so

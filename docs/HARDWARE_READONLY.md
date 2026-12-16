@@ -14,7 +14,7 @@ PLAN §13 step 4. **Nobody has done this yet. It needs the owner's explicit auth
    uv run --locked cmake --build --preset release-sdk2 -j 1 --target g1_hw_observe g1_dds_plant test_hw_wire test_hw_dds test_hw_semantics
    for t in wire dds semantics; do build/release-sdk2/tests/test_hw_$t | tail -1; done
    build/release-sdk2/apps/g1_dds_plant --wait 200 --show-joints 4 6 > /dev/null &      # simulated robot, domain 77, loopback
-   build/release-sdk2/apps/g1_hw_observe --interface lo --domain 77 --guide            # "all 23 react with the model's name and sign"
+   build/release-sdk2/apps/g1_hw_observe --interface lo --domain 77 --guide-auto       # "all 23 react with the model's name and sign"
    ```
 
 ## Run
@@ -24,7 +24,7 @@ D=bench_results/robot_$(date +%Y%m%d_%H%M); mkdir -p $D; O=build/release-sdk2/ap
 scripts/snapshot_env.sh > $D/environment.txt; git rev-parse HEAD > $D/commit.txt
 $O --interface IFACE --seconds 60  --raw $D/still.raw | tee $D/still.txt      # 1. at rest, hanging upright, untouched
 $O --interface IFACE --seconds 60  --raw $D/tilt.raw  | tee $D/tilt.txt       # 2. tilted forward, left, turned left, by hand
-$O --interface IFACE --guide       --raw $D/guide.raw | tee $D/guide.txt      # 3. the 23 joints, one after the other (6 s each)
+$O --interface IFACE --guide       --raw $D/guide.raw | tee $D/guide.txt      # 3. the 23 joints: Enter starts each one, repeat as needed
 $O --interface IFACE --seconds 600 --raw $D/long.raw  | tee $D/long.txt       # 4. ten minutes: rates, gaps, clock drift
 sha256sum $D/* > $D/SHA256SUMS
 ```
@@ -45,6 +45,8 @@ Any recording can be read again later without the robot: `$O --replay $D/still.r
 | motion on slots 13, 14, 20, 21, 27, 28 | none | Another robot variant. |
 | motor fault codes, temperatures | 0; plausible | Note the codes; ask Unitree. |
 | `tau_est` at rest, motors without torque | near 0 | Offsets to be identified. |
+
+**If the first lines of any run say "robot revision", "ankle mode" or "checksum": stop there.** The guided run then refuses to start; the recordings are still worth keeping.
 
 **Orientation,** robot hanging upright, then tilted a few degrees by hand:
 - quaternion (w, x, y, z) close to a pure heading rotation, accelerometer about (0, 0, +9.81), gyro about 0;
