@@ -37,7 +37,8 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 | Memory pressure, allocation churn | PASS | PASS | after repeating runs the test rig had spoiled, see below |
 | Overload that begins during the run | PASS (safe) | PASS (safe) | **damping: the robot falls** in 9 of 9 valid runs |
 | Half of the CPUs busy | **FAIL** | **FAIL** | 1 of 12 runs of 20 s (N4, N7), see defect 2. The run was one of `laptop_v1`; the binary is the same, so the verdict is too |
-| The start command of the checklist (`systemd-inhibit … taskset …`): Ctrl-C, closed window, SIGTERM, regular end, in a real terminal | PASS | PASS | 12 of 12, damping after at most 2.7 ms (`scripts/hw_launch_test.py`); PRESCRIBED |
+| The start command of the checklist (`systemd-inhibit … taskset …`): Ctrl-C, closed window, SIGTERM, regular end, in a real terminal | PASS | PASS | 12 of 12, damping after at most 2.7 ms (`scripts/hw_launch_test.py`) |
+| The short and 10 min scenarios once more, started with that command (`laptop_v2`) | – | **FAIL** (1 of 38 judged) | `operator_interrupt`: the test sends SIGINT to the wrapper only, and `systemd-inhibit` ignores it; the controller went on. Ctrl-C in a terminal reaches both and works (row above). All others pass; 10 min standing without one MPC request over 20 ms |
 | Standing for 10 min; walking for 10 min | PASS | PASS | missing ≤ 0.001 %, longest gap 4.4 ms |
 | **Certifier never stops normal operation** (lockstep, one-minute runs) | **FAIL** (7 of 80) | **FAIL, rare** (1 of 200) | v1: torque change at ankle roll and waist yaw, all while walking (7 of 40). v2, fresh seeds: 0 of 120 walking, 1 of 20 sideways: right knee 78 N m for 18 ms, limit 72, URDF 139 |
 | MPC request to publication, P99 ≤ 16 ms | PASS | PASS | 10.5 ms walking, 8.0 ms standing (10 min) |
@@ -52,11 +53,12 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 1. **The certifier's limits come from too little data** (27 runs of 15 s) and stop normal operation: `laptop_v1` often, `laptop_v2` rarely (above). The limits are not the motors' either, so they will have to be set again when Unitree's data are known. For commissioning on a support a tight envelope is the safer error. **The owner decides** between v1, v2 and new limits; nothing was changed after the fact.
 2. **A rare hiccup of the whole laptop:** once, with half of the CPUs busy, all processes were late at the same moment. The controller left at most 9.1 ms between two commands and made no catch-up tick; the simulated robot's receiving thread slept for 20 ms and missed four of them, so most of the gap belongs to the test rig, which the real robot does not share. Cause unknown. Not seen again in 30 min beside 2, 4 and 8 busy CPUs, nor in 40 min on an idle laptop. At ordinary priority nothing excludes it.
 3. **An overloaded laptop ends in damping.** Established cause: competition for the CPU (D-070). The refusal to start on a busy laptop is a help, not a guarantee: it looks at the share of the last 10 s in which tasks waited for a CPU, and with all 16 CPUs taken that read 2.1 to 6.1 % against the limit of 2 %. A program started later is not seen at all; then only the watchdogs act. Real-time priority would address it; untested, privileged, the owner's decision.
-4. **MPC requests over 20 ms while standing** (0.1–0.2 %): the MPC thread lands on one of the two low-power cores. `taskset -c 0-13` before the command removes them (0 of 14 838 requests against 22 of 14 837). Late plans were used on arrival, none was lost. The acceptance runs were made without it.
+4. **MPC requests over 20 ms while standing** (0.1–0.2 %): the MPC thread lands on one of the two low-power cores. `taskset -c 0-13` before the command removes them (0 of 14 838 requests against 22 of 14 837). Late plans were used on arrival, none was lost. The first acceptance runs were made without it; with it, 10 min of standing had none.
 5. **Forward push of 10 N s while standing with sensor noise: falls in about half of the runs** (controller limit, D-067).
 6. **Loss of the sensors while walking always ends in a fall** (D-052, D-068).
 7. **The SDK's CycloneDDS aborts when a subscription is closed while messages arrive;** worked around by never closing one. ThreadSanitizer reports five races inside the SDK while a reader is set up, none on our data.
-8. **No launch gate** (`--hardware`, confirmation): not built on purpose; the command channel is loopback-only.
+8. **`kill -INT` on the wrapper does not stop the controller** (above). From another window: `kill -TERM`.
+9. **No launch gate** (`--hardware`, confirmation): not built on purpose; the command channel is loopback-only.
 
 ## Only the physical robot can answer (PENDING)
 | question | stage |

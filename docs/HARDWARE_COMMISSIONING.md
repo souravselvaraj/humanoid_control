@@ -13,7 +13,7 @@ Acceptance: `docs/DEPLOYMENT_ACCEPTANCE.md`; results and open items: `docs/DEPLO
   ```bash
   systemd-inhibit --what=sleep:idle:handle-lid-switch --why="robot controller" taskset -c 0-13 build/release-sdk2/apps/g1_dds_control --deployment DIR ...
   ```
-- [ ] Ctrl-C, closing the terminal or ending the program sends damping last. `kill -9`, a crash, a power cut and a pulled cable do not.
+- [ ] Ctrl-C in its terminal, closing that terminal, `kill -TERM` or the regular end sends damping last. **`kill -INT` from another terminal does nothing** (the wrapper ignores it). The emergency stop of the robot comes before any of these. `kill -9`, a crash, a power cut and a pulled cable do not.
 
 ## Stage 1: read-only observation (`docs/HARDWARE_READONLY.md`)
 No command is sent; DDS discovery announces the laptop.
