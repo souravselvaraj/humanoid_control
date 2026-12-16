@@ -13,6 +13,7 @@
 #pragma once
 
 #include "humanoid_contact/wrench_cone.hpp"
+#include "humanoid_interface/centroidal_step.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_optimization/ocp/nonlinear_ocp.hpp"
 
@@ -44,6 +45,9 @@ struct CentroidalSettings {
   // of |p_base - p_ref|^2 with a base reference offset by the nominal posture's CoM. Over planted feet the CoM moves only
   // about 0.78 times as far as the pelvis, so the base form asks for a CoM motion that is 22 % too small.
   bool track_com = false;
+  // One-stage integrator of the dynamics rows (D-066; MATHEMATICS §10a). Cost, bounds, cones and the velocity-level stance
+  // and swing rows (at the stage's start) are the same for all of them.
+  Integrator integrator = Integrator::Euler;
 };
 
 class CentroidalOcp final : public ocp::NonlinearOcp {

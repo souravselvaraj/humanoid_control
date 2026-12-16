@@ -7,7 +7,7 @@ out (both are unprivileged and affect only this sweep).
 """
 import os, sys
 
-MB_PER_JOB = 600   # g1_mpc_sim peak resident memory (550 MB before, 480 MB after the model-loading fix)
+MB_PER_JOB = 500   # g1_mpc_sim peak resident memory (550 MB before the model-loading fix of 2026-12-15, 480 MB after)
 RESERVE_MB = 3000
 
 

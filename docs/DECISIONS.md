@@ -1862,12 +1862,12 @@ Chosen on seeds 3–12 and 133 only (the barrier value μ); confirmed on the set
 | (e) standing pushes, 11 | 5 stand | the same 5 | −50 N: peak CoM deviation 108 against 53 mm |
 | (e) walk matrices, truth and EKF, 20 runs | all walk | all walk | – |
 
-Largest CoM error on (a): 53 → 5 mm. WBC failures are isolated single ticks at 0.1 m/s (sets a, b: 7 for S, 10 for C in 18 million ticks); at 0.4 m/s C has 52 in 37 of 100 runs (S: 9 208).
+Largest CoM error on (a): 53 → 5 mm. WBC failures are isolated single ticks at 0.1 m/s (sets a, b: 7 for S, 10 for C, in 9 million ticks each); at 0.4 m/s C has 52 in 37 of 100 runs (S: 9 208).
 
 **Verdict by the rule fixed beforehand: C does not become the shipped configuration.** "No more stops than S on every set" fails by one run, "no new fall in (e)" fails, and "no new WBC failures" fails literally. The rule is not reinterpreted after the fact.
 - *The stop:* seven consecutive RTI-1 plans rejected on the stance residual, then the bounded recovery; RTI-2 walks the same case with 0 rejections.
 - *The falls after sensing loss:* the escalation is the same in both arms; the joint hold that follows collapses more often with C (8 new, 3 fixed; a paired difference within chance, p ≈ 0.23). C sways the CoM further, as the footstep plan asks. Prolonged sensing loss stays unresolved (D-052).
-- *The backward push:* either change alone, or RTI-2, can tip the same push into a different response that ends 65 mm away; the stand/fall result does not change.
+- *The backward push:* it lies at the threshold of the recovery step (D-044): with C the DCM passes the support polygon by 5 mm, the robot takes one step and stands 65 mm away; with S it does not step. Each change alone does the same under RTI-2.
 - **What is established:** with C and RTI-2 the robot walks at 0.2–0.4 m/s on noisy, biased sensors on 300 of 300 untouched runs; the shipped references do on 55.
 - **Status:** C is a validated *profile* (`mpc.foothold_input_reference`, `mpc.track_com`, `ekf.sole_flat_noise = 0.3`, `ekf.accel_noise = 0.1`), required above 0.1 m/s. Making it the default is the owner's decision.
 
@@ -1932,3 +1932,10 @@ Plans of closed-loop walking integrated again with explicit Euler (the OCP's), t
 - Euler's truncation error per stage is of the order of, or above, the gate's defect tolerances (1, 0.5, 1 in these units). The gate measures consistency with the OCP's own Euler step and cannot see it.
 - CoM velocity and joints are integrated exactly (their rates are constant over a stage).
 - **Not adopted:** the midpoint rule needs a second evaluation (with derivatives) per stage, and evaluating the stance rows at the midpoint velocity would couple wrenches and joint velocities in the equalities that the projection eliminates. Whether it improves the closed loop was not tested.
+
+## D-066 Structure-exploiting integration of the centroidal dynamics: protocol fixed before the closed-loop evaluation (2026-12-15)
+Owner request of 2026-12-15, started after the D-060 validation was complete. Derivation: MATHEMATICS §10a. Methods: Euler (default, code path unchanged), midpoint, analytic (closed forms, rotation by Euler), hybrid (closed forms, rotation by the Lie-group midpoint rule); `mpc.integrator`. Only the dynamics rows change; cost, bounds, cones, stance and swing rows, gate and thresholds are the same.
+
+**Closed-loop protocol.** Four arms on one binary, references and EKF of the D-060 profile, sensor axis (twice the nominal noise, biases), lockstep, fresh seeds 601–650: (A) 0.1 m/s, RTI-1, 30 s; (B) 0.3 m/s, RTI-1, 20 s; (C) 0.4 m/s, RTI-2, 30 s; (D) 0.5 m/s, RTI-2, 20 s, a speed at which the profile is not validated (one exploratory EKF run with Euler fell); (E) pushes of 10 N s at 0.3 m/s, RTI-2, ground truth, 4 directions × 8 onsets.
+**Latency:** request → publication, realtime with the WBC, exclusive machine, interleaved, RTI-1 and RTI-2, the pinned 3-thread profile and serial.
+**A method replaces Euler in the profile only if** it has no more falls and no more stops than Euler on A, B and C, is not worse on D and E together, and its RTI-2 P99 in the pinned profile stays below 16 ms. Differences are reported with exact paired tests. No setting is tuned between arms.

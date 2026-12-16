@@ -32,6 +32,7 @@ mpc::MpcSettings mpcSettings(const common::Config& c) {
   s.ocp.sigma_hlin = c.getDouble("mpc.sigma_hlin", s.ocp.sigma_hlin);
   s.ocp.sigma_hang = c.getDouble("mpc.sigma_hang", s.ocp.sigma_hang);
   s.ocp.sigma_pos = c.getDouble("mpc.sigma_pos", s.ocp.sigma_pos);
+  s.ocp.integrator = mpc::integratorFromString(c.getString("mpc.integrator", mpc::toString(s.ocp.integrator)));  // D-066
   s.ocp.track_com = c.getBool("mpc.track_com", s.ocp.track_com);  // D-060
   s.foothold_input_reference = c.getBool("mpc.foothold_input_reference", s.foothold_input_reference);  // D-060
   s.ocp.sigma_ori = c.getDouble("mpc.sigma_ori", s.ocp.sigma_ori);

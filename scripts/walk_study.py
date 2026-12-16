@@ -23,7 +23,7 @@ import sweep_jobs
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GAITS = {0.1: {}, 0.2: dict(max_step=0.20, t_swing=0.5, t_double=0.5), 0.3: dict(max_step=0.20, t_swing=0.4, t_double=0.25),
-         0.4: dict(max_step=0.25, t_swing=0.4, t_double=0.2)}  # D-056
+         0.4: dict(max_step=0.25, t_swing=0.4, t_double=0.2), 0.5: dict(max_step=0.30, t_swing=0.4, t_double=0.2)}  # D-056, D-066
 SENSOR = dict(noise_q=0.002, noise_dq=0.04, noise_gyro=0.01, noise_accel=0.1, noise_orientation=0.004, bias_q=0.002, bias_gyro=0.005,
               bias_accel=0.05, bias_orientation=0.005)
 LADDER = dict(angle=[2, 5, 10, 15, 20, 30, 40, 60, 80, 120], velocity=[5, 10, 20, 30, 50, 75, 100, 150, 200], delay=[2, 4, 6, 10, 14, 20, 30, 40, 60, 80])

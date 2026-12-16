@@ -79,6 +79,8 @@ humanoid_add_test(test_robot_model humanoid_model/test_robot_model.cpp)
 target_link_libraries(test_robot_model PRIVATE humanoid_model)
 humanoid_add_test(test_centroidal_ocp humanoid_interface/test_centroidal_ocp.cpp)
 target_link_libraries(test_centroidal_ocp PRIVATE humanoid_interface humanoid_optimization humanoid_test_support)
+humanoid_add_test(test_centroidal_step humanoid_interface/test_centroidal_step.cpp)
+target_link_libraries(test_centroidal_step PRIVATE humanoid_interface humanoid_optimization humanoid_test_support)
 
 # humanoid_wbc: lexicographic core against an independent explicit-equality cascade.
 humanoid_add_test(test_lexicographic humanoid_wbc/test_lexicographic.cpp)

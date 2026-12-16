@@ -84,6 +84,7 @@ struct CentroidalOcp::Work {
   MatrixXd solve_vj, solve_q, jdiff, JdW;
   Eigen::RowVectorXd row, grow, jz;
   VectorXd wdq, qv;  // qv: the configuration as a plain vector for Pinocchio's derivative algorithms
+  std::unique_ptr<CentroidalStep> step;  // D-066: null for the Euler step
 };
 
 CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings settings)
@@ -103,6 +104,7 @@ CentroidalOcp::CentroidalOcp(const model::RobotModel& robot, CentroidalSettings 
     st.ng = k < s_.N ? kNg : 0;
     structure_.push_back(st);
     work_.push_back(std::make_unique<Work>(robot.model()));
+    if (s_.integrator != Integrator::Euler && k < s_.N) work_.back()->step = std::make_unique<CentroidalStep>(robot, s_.dt);
   }
   (void)L;
   stance_.assign(static_cast<std::size_t>(s_.N + 1), {true, true});
@@ -387,6 +389,15 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
     e.f.segment<3>(3) = hb.tail<3>() + s_.dt * hdot_ang;
     w.dv = s_.dt * w.v;
     pinocchio::integrate(model, q, w.dv, e.f.tail(kNq));
+    StageStart start;  // D-066: another integrator replaces e.f (and its Jacobians below)
+    if (w.step) {
+      start.com = c;
+      start.sole[0] = p[0];
+      start.sole[1] = p[1];
+      start.R = d.oMi[1].rotation();  // joint 1: the free flyer
+      start.v = &w.v;
+      if (!derivatives) w.step->step(s_.integrator, start, x, u, e.f, false, nullptr, nullptr);
+    }
 
     // ---- input bounds: swing wrench = 0; joint velocity limits ----------------------------------------
     const auto& st = stance_[ks];
@@ -469,22 +480,32 @@ void CentroidalOcp::evaluate(int k, const VectorXd& x, const VectorXd& u, bool d
       pinocchio::dIntegrate(model, q, w.dv, w.D1, pinocchio::ARG1);
 
       // ---- dynamics Jacobians ----------------------------------------------------------------------
-      e.Fx.setZero();
-      e.Fx.topLeftCorner<6, 6>().setIdentity();
-      for (int i = 0; i < 2; ++i) {
-        w.jdiff = w.Jw[i].topRows<3>() - w.Jcom;
-        e.Fx.block(3, 6, 3, kNv).noalias() += (s_.dt / mass_) * (-skew(f[i])) * w.jdiff;
+      if (w.step) {
+        start.dv_dh = &w.dv_dh;
+        start.dv_dq = &w.dv_dq;
+        start.dv_dvj = &w.dv_dvj;
+        start.Jcom = &w.Jcom;
+        start.Jsole[0] = &w.Jw[0];
+        start.Jsole[1] = &w.Jw[1];
+        w.step->step(s_.integrator, start, x, u, e.f, true, &e.Fx, &e.Fu);
+      } else {
+        e.Fx.setZero();
+        e.Fx.topLeftCorner<6, 6>().setIdentity();
+        for (int i = 0; i < 2; ++i) {
+          w.jdiff = w.Jw[i].topRows<3>() - w.Jcom;
+          e.Fx.block(3, 6, 3, kNv).noalias() += (s_.dt / mass_) * (-skew(f[i])) * w.jdiff;
+        }
+        e.Fx.block(6, 0, kNv, 6).noalias() = s_.dt * w.D1 * w.dv_dh;
+        e.Fx.block(6, 6, kNv, kNv) = w.D0;
+        e.Fx.block(6, 6, kNv, kNv).noalias() += s_.dt * w.D1 * w.dv_dq;
+        e.Fu.setZero();
+        for (int i = 0; i < 2; ++i) {
+          e.Fu.block<3, 3>(0, 6 * i) = (s_.dt / mass_) * Matrix3d::Identity();
+          e.Fu.block<3, 3>(3, 6 * i) = (s_.dt / mass_) * skew(p[i] - c);
+          e.Fu.block<3, 3>(3, 6 * i + 3) = (s_.dt / mass_) * Matrix3d::Identity();
+        }
+        e.Fu.block(6, 12, kNv, kNj).noalias() = s_.dt * w.D1 * w.dv_dvj;
       }
-      e.Fx.block(6, 0, kNv, 6).noalias() = s_.dt * w.D1 * w.dv_dh;
-      e.Fx.block(6, 6, kNv, kNv) = w.D0;
-      e.Fx.block(6, 6, kNv, kNv).noalias() += s_.dt * w.D1 * w.dv_dq;
-      e.Fu.setZero();
-      for (int i = 0; i < 2; ++i) {
-        e.Fu.block<3, 3>(0, 6 * i) = (s_.dt / mass_) * Matrix3d::Identity();
-        e.Fu.block<3, 3>(3, 6 * i) = (s_.dt / mass_) * skew(p[i] - c);
-        e.Fu.block<3, 3>(3, 6 * i + 3) = (s_.dt / mass_) * Matrix3d::Identity();
-      }
-      e.Fu.block(6, 12, kNv, kNj).noalias() = s_.dt * w.D1 * w.dv_dvj;
 
       // ---- constraint Jacobians ---------------------------------------------------------------------
       e.Gx.setZero();

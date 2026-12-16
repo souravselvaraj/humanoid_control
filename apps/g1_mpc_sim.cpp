@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
       torque_attr.empty() ? nullptr : std::make_unique<apps::TorqueAttribution>(robot, ccfg.getInt("mpc.horizon"), ccfg.getDouble("mpc.dt"), torque_attr);
   std::FILE* icsv = integration_csv.empty() ? nullptr : std::fopen(integration_csv.c_str(), "w");
   if (icsv && realtime) throw std::runtime_error("--integration-study is a lockstep diagnostic");
-  std::unique_ptr<apps::IntegrationStudy> integ = icsv ? std::make_unique<apps::IntegrationStudy>(ctl.mpc().ocp(), ccfg.getDouble("mpc.dt"), icsv) : nullptr;
+  std::unique_ptr<apps::IntegrationStudy> integ = icsv ? std::make_unique<apps::IntegrationStudy>(robot, ccfg.getInt("mpc.horizon"), ccfg.getDouble("mpc.dt"), icsv) : nullptr;
   std::FILE* qcsv = qp_shadow_csv.empty() ? nullptr : std::fopen(qp_shadow_csv.c_str(), "w");
   std::unique_ptr<apps::QpShadow> qp_shadow;
   double qp_shadow_t = -1.0, tick_time = 0.0;
@@ -829,7 +829,7 @@ int main(int argc, char** argv) {
       if (s.mpc_ticked && s.mpc_info.published) attribution->plan(t, ctl.mpc());
       attribution->tick(t, ctl, st.q, st.v, out);
     }
-    if (integ && s.mpc_ticked && s.mpc_info.published && s.mpc_ticks % 5 == 0) integ->plan(t, ctl.mpc().plannedStates(), ctl.mpc().plannedInputs());
+    if (integ && s.mpc_ticked && s.mpc_info.published && s.mpc_ticks % 5 == 0) integ->plan(t, ctl.mpc().plannedStates(), ctl.mpc().plannedInputs(), ctl.mpc().ocp());
     if (ptcsv && s.mpc_ticked) {
       const auto tp0 = std::chrono::steady_clock::now();
       const mpc::PlanTorques& pt = plan_dyn->evaluate(ctl.mpc().plannedStates(), ctl.mpc().plannedInputs(), ccfg.getDouble("mpc.dt"));
