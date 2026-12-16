@@ -4,8 +4,8 @@
 Usage: scripts/hw_envelope.py OUT_DIR [--seeds 8] [--factor 1.5] [--report-only]
 Tasks: standing, standing with 10 N s pushes, walking at 0.1 m/s, sideways at 0.05 m/s, turning at 0.2 rad/s; sensor noise
 (twice nominal) and biases drawn per seed; shipped configuration. Limit of a joint = FACTOR x the largest predicted torque
-of it or its mirror image in any run that ended as it should, rounded up to 1 N m, at most the model's effort limit. The
-factor is a choice, not a measurement.
+of it or its mirror image in any run that ended as it should, rounded up to 1 N m, at least 0.2 x and at most the model's
+effort limit. The factors are choices, not measurements.
 """
 import argparse, csv, glob, math, os, re, subprocess
 
@@ -34,7 +34,7 @@ for name, (plant, control) in TASKS.items():
         if 'upright' not in t or 'no damping received' not in t:
             bad += 1
             print(f'{name} seed {seed}: not a nominal run, left out: ' + re.search(r'plant result: ([^|]*)', t).group(1) if 'plant result' in t else f'{name} {seed}: no result')
-            os.path.exists(base + '.csv') and os.rename(base + '.csv', base + '.csv.excluded')
+            if os.path.exists(base + '.csv'): os.rename(base + '.csv', base + '.csv.excluded')
 rows = {}
 files = sorted(glob.glob(os.path.join(a.out, '*.csv')))
 for f in files:
@@ -44,5 +44,5 @@ for f in files:
 mirror = lambda j: j.replace('left', 'X').replace('right', 'left').replace('X', 'right')
 print(f'{len(files)} nominal runs, {bad} left out\n{"joint":28s} {"limit":>6s} {"torque":>7s} {"step":>7s} {"tau_ff":>7s} {"dq*":>6s} {"kp":>5s} {"kd":>4s} {"beyond":>7s}  proposed')
 for j, r in rows.items():
-    limit = min(r['effort'], math.ceil(a.factor * max(r['torque'], rows[mirror(j)]['torque'])))
+    limit = min(r['effort'], max(0.2 * r['effort'], math.ceil(a.factor * max(r['torque'], rows[mirror(j)]['torque']))))
     print(f"{j:28s} {r['effort']:6.0f} {r['torque']:7.1f} {r['torque_step']:7.1f} {r['feedforward']:7.1f} {r['target_velocity']:6.2f} {r['kp']:5.0f} {r['kd']:4.1f} {r['target_beyond_range']:7.3f}  {j} = {limit:g}")

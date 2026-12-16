@@ -8,7 +8,7 @@
 //   writer thread        owns the CommandCertifier and the publisher: newest state -> certifier -> certified command -> DDS.
 //                        If no new command arrives it re-offers the last one, which the certifier refuses once it is older
 //                        than max_command_age_s: a dead or blocked control thread ends in damping, not in a held torque.
-// Nothing is sent before the first write(). Time is the host's monotonic clock; observation time is the receive time.
+// Nothing is sent before the first write(); the destructor ends with damping. Time is the host's monotonic clock; observation time is the receive time.
 #pragma once
 
 #include "humanoid_common/robot_io.hpp"

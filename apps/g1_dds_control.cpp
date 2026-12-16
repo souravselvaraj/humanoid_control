@@ -24,7 +24,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -38,9 +40,10 @@ struct TickRow {  // --csv, written after the run
   unsigned supervisor_faults = 0, certifier_faults = 0;
   long late_policies = 0, rejected_policies = 0;
 };
+volatile std::sig_atomic_t interrupted = 0;  // SIGINT, SIGTERM: leave the loop; DdsRobotIO then ends with damping
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   const std::string dir = HC_G1_CONFIG_DIR;
   std::string wbc_config = dir + "/wbc_weighted.conf", mpc_config = dir + "/mpc.conf", robot_config = dir + "/simulation.conf", csv_path, envelope_path, deployment_dir;
   std::vector<std::string> overrides;
@@ -94,6 +97,10 @@ int main(int argc, char** argv) {
     deployment = hw::loadDeployment(deployment_dir, robot.jointNames(), lim.q_min, lim.q_max, lim.v_max, lim.effort);
     rcfg = deployment.robot;
     cfg = deployment.controller;
+    const double limit[3] = {rcfg.getDouble("task.max_vx"), rcfg.getDouble("task.max_vy"), rcfg.getDouble("task.max_wz")}, asked[3] = {vx, vy, wz};
+    for (int i = 0; i < 3; ++i)
+      if (!(std::abs(asked[i]) <= limit[i])) throw std::runtime_error("the deployment covers |vx| <= " + std::to_string(limit[0]) + ", |vy| <= " + std::to_string(limit[1]) +
+                                                                     " m/s, |wz| <= " + std::to_string(limit[2]) + " rad/s");
     std::printf("# deployment %s: every file as in its manifest, id %s\n", deployment_dir.c_str(), deployment.id.c_str());
   }
 
@@ -191,8 +198,10 @@ int main(int argc, char** argv) {
   // whole periods that went by are skipped, never run back to back on a clock that lags the observations.
   std::int64_t previous = hw::monotonicNs(), tick_clock = 0;  // tick_clock: the estimated host time of tick 0
   long k = -1;
+  std::signal(SIGINT, [](int) { interrupted = 1; });
+  std::signal(SIGTERM, [](int) { interrupted = 1; });
   io.requestArm();
-  while (true) {
+  while (!interrupted) {
     const bool on_state = io.waitForState(previous + 1500000, previous + 3000000);
     if (stall_at >= 0.0 && k >= std::lround(stall_at / 0.002)) {
       apps::sleepUntil(hw::monotonicNs() + static_cast<std::int64_t>(1e6 * stall_ms));
@@ -299,4 +308,7 @@ int main(int argc, char** argv) {
   arrival.print("policy arrival after its state", "ms");
   std::printf("write() to the return of the DDS write: longest %.0f us\n", 1e-3 * static_cast<double>(w.max_write_to_wire_ns));
   return t_not_armed >= 0.0 ? 3 : 0;
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "%s: %s\n", argv[0], e.what());
+  return 1;
 }

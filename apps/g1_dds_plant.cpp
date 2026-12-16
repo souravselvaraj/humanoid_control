@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -25,7 +26,7 @@
 
 using namespace hc;
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   std::string config = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", csv_path;
   std::vector<std::string> overrides;
   int domain = 77, mode_machine = hw::kModeMachine23DofRev10, publish_ms = 2;
@@ -208,4 +209,7 @@ int main(int argc, char** argv) {
   lateness.print("plant step lateness", "us");
   if (csv) std::fclose(csv);
   return fell ? 3 : 0;
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "%s: %s\n", argv[0], e.what());
+  return 1;
 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <stdexcept>
 
 namespace hc::hw {
@@ -107,7 +108,15 @@ void DdsRobotIO::writerLoop() {
     }
     while (sem_trywait(&wake_) == 0) {  // several wake-ups, one turn: the newest command counts
     }
-    if (!run_.load(std::memory_order_acquire)) return;
+    if (!run_.load(std::memory_order_acquire)) {
+      // The last word is damping, repeated because a single message can be lost. (A killed process cannot say it.)
+      for (int i = 0; started && i < 5; ++i) {
+        LowCmdImage out = certifier_.dampingCommand();
+        channel_->send(out, {}, monotonicNs());
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      return;
+    }
     // The clock is read after both hand-overs: a command or state taken later than `now` would look as if it came from the
     // future and be refused.
     new_command = commands_.update();

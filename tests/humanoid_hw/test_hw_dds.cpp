@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <stdexcept>
@@ -245,7 +246,8 @@ TEST(HwDds, RobotIoEndsInDampingWhenEitherSideDies) {
   settings.domain = kDomain;
   for (int slot : slots) settings.certifier.limits[static_cast<std::size_t>(slot)] = {true, -2.0f, 2.0f, 10.0f, 20.0f, 60.0f, 3.0f};
   const Eigen::VectorXd q_min = Eigen::VectorXd::Constant(4, -2.0), q_max = Eigen::VectorXd::Constant(4, 2.0);
-  DdsRobotIO io(joints, q_min, q_max, settings);
+  auto owner = std::make_unique<DdsRobotIO>(joints, q_min, q_max, settings);
+  DdsRobotIO& io = *owner;
   EXPECT_EQ(io.jointNames(), joints);
 
   std::atomic<bool> control{true};
@@ -316,6 +318,13 @@ TEST(HwDds, RobotIoEndsInDampingWhenEitherSideDies) {
   std::printf("  [link] %ld commands certified, %ld damped | write() to the wire: last %.0f us, max %.0f us | states received %ld\n", w.certified, w.damped,
               1e-3 * static_cast<double>(w.last_write_to_wire_ns), 1e-3 * static_cast<double>(w.max_write_to_wire_ns), io.link().timing.received);
   EXPECT_EQ(bad_checksums, 0);
+  // The end of the program, in the middle of normal operation: the robot's last command is damping.
+  ASSERT_TRUE(flowing());
+  control = false;
+  std::this_thread::sleep_for(std::chrono::milliseconds(4));  // the control thread's last write is through
+  ASSERT_TRUE(flowing());
+  owner.reset();
+  EXPECT_TRUE(waitFor(damping, 1.0));
   run = false;
   publisher.join();
   controller.join();

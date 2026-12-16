@@ -87,3 +87,19 @@ TEST_F(HwDeployment, RefusesAnythingThatDiffers) {
   SetUp();
   EXPECT_NO_THROW(load(dir_.string()));
 }
+
+// The committed deployment is the one that was frozen, and it is the conservative baseline: nothing experimental is on.
+TEST(HwDeploymentFiles, LaptopV1IsFrozenAndConservative) {
+  const hw::Deployment d = load(std::string(HC_G1_DESCRIPTION_DIR) + "/../deployment/laptop_v1");
+  std::printf("  [deployment] laptop_v1: id %s\n", d.id.c_str());
+  const common::Config& c = d.controller;
+  EXPECT_EQ(c.getString("wbc.mode"), "weighted");
+  EXPECT_EQ(c.getInt("mpc.iterations"), 1);
+  EXPECT_EQ(c.getInt("mpc.threads"), 1);
+  EXPECT_EQ(c.getInt("mpc.adaptive_iterations"), 0);
+  EXPECT_EQ(c.getString("mpc.integrator"), "euler");
+  for (const char* off : {"mpc.qp_warm_start", "mpc.interpolate_inputs", "mpc.foothold_input_reference", "mpc.track_com", "gait.responsive_footholds"})
+    EXPECT_FALSE(c.getBool(off)) << off;
+  EXPECT_LE(d.robot.getDouble("task.max_vx"), 0.1);
+  for (int j = 0; j < 23; ++j) EXPECT_LE(d.certifier.limits[static_cast<std::size_t>(hw::slotOf(robot().jointNames()[static_cast<std::size_t>(j)]))].tau_max, robot().limits().effort(j));
+}

@@ -10,13 +10,14 @@
 #include "humanoid_model/robot_model.hpp"
 
 #include <cstdio>
+#include <exception>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 
 using namespace hc;
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   std::string interface, csv_path;
   int domain = 0, mode_machine = hw::kModeMachine23DofRev10;
   double seconds = 10.0;
@@ -125,4 +126,7 @@ int main(int argc, char** argv) {
   for (std::uint32_t b = 0; b < 16; ++b)
     if (r.counts[b] > 0) std::printf("fault \"%s\": %ld messages\n", hw::describeStateFaults(1u << b).c_str(), r.counts[b]);
   return r.timing.used > 0 ? 0 : 1;
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "%s: %s\n", argv[0], e.what());
+  return 1;
 }

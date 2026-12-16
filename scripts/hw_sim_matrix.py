@@ -8,7 +8,7 @@ Two processes per scenario (g1_dds_plant, g1_dds_control), in real time, one sce
             the link: nobody claims that damping keeps a robot standing)
   refused   the controller never sends a command other than damping
 """
-import argparse, os, re, subprocess, time
+import argparse, os, re, signal, subprocess, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = sum((['--set', s] for s in ('mpc.foothold_input_reference=true', 'mpc.track_com=true', 'ekf.sole_flat_noise=0.3', 'ekf.accel_noise=0.1')), [])
@@ -19,6 +19,8 @@ S = [('stand', [], [], 'nominal', None),
      ('stand_noise', SENSORS, [], 'nominal', None),
      ('walk_0.1', [], ['--vx', '0.1'], 'nominal', None),
      ('walk_0.1_noise', SENSORS, ['--vx', '0.1'], 'nominal', None),
+     ('sideways_noise', SENSORS, ['--vy', '0.05'], 'nominal', None),
+     ('turn_noise', SENSORS, ['--wz', '0.2'], 'nominal', None),
      ('walk_0.3_profile_C', SENSORS, ['--vx', '0.3'] + C + GAIT03, 'nominal', None),
      ('push_10Ns_standing', ['--push', '5', '0.1', '100', '0', '0'], [], 'nominal', None),
      ('silence_6ms', ['--silence', '6', '0.006'], ['--vx', '0.1'], 'nominal', None),
@@ -27,6 +29,7 @@ S = [('stand', [], [], 'nominal', None),
      ('corrupt_stream', ['--corrupt', '6', '99'], ['--vx', '0.1'], 'damped', (6.0, 0.016)),
      ('control_stops', [], ['--vx', '0.1', '--kill-at', '6'], 'damped', (6.0, 0.030)),
      ('control_stalls_30ms', [], ['--vx', '0.1', '--stall-at', '6', '30'], 'damped', (6.0, 0.045)),
+     ('operator_interrupt', [], ['--vx', '0.1'], 'damped', (5.0, 3.0)),  # SIGINT about 8 s after the start
      ('torque_envelope_10pct', [], ['--torque-fraction', '0.1'], 'damped', (0.0, 0.1)),
      ('wrong_robot', ['--mode-machine', '1', '--wait', '8'], [], 'refused', None)]
 
@@ -40,16 +43,23 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps')); ap.add_argument('--only', default='')
     ap.add_argument('--repeat', type=int, default=1); ap.add_argument('--duration', type=float, default=15.0); ap.add_argument('--control', default='', help='extra arguments for g1_dds_control')
+    ap.add_argument('--deployment', default='', help='run a frozen configuration: the scenarios that override nothing')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     failed = 0
     for name, plant, control, expect, when in S:
         if a.only and name not in a.only.split(','): continue
+        if a.deployment:
+            if '--set' in control or '--torque-fraction' in control: continue
+            control = control + ['--deployment', a.deployment]
         for k in range(a.repeat):
             base = os.path.join(a.out, f'{name}_{k}')
             with open(base + '.plant.txt', 'w') as fp, open(base + '.control.txt', 'w') as fc:
                 p = subprocess.Popen([f'{a.bin_dir}/g1_dds_plant', '--duration', str(a.duration)] + plant, stdout=fp, stderr=fp, cwd=ROOT)
                 c = subprocess.Popen([f'{a.bin_dir}/g1_dds_control', '--duration', str(a.duration + 5), '--csv', base + '.csv'] + control + a.control.split(), stdout=fc, stderr=fc, cwd=ROOT)
+                if name == 'operator_interrupt':
+                    time.sleep(8)
+                    c.send_signal(signal.SIGINT)
                 p.wait(timeout=a.duration + 60); c.wait(timeout=60)
             tp, tc = open(base + '.plant.txt').read(), open(base + '.control.txt').read()
             released = '# released' in tp
