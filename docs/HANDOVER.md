@@ -135,7 +135,9 @@ build/release/apps/g1_mpc_sim --gait walk --vx 0.1 --duration 20 --estimator ekf
   - forward pushes trigger only when the CoM is already at the toes;
   - the MPC rarely gives a valid plan for the imposed schedule change.
 - **The MPC without stepping is 1–7 % below WBC-only** in standing push thresholds (D-037).
-- **M9 speed:** about 0.14 m/s maximum with the shipped stride limit and timing. With faster gait timings (D-056) RTI-2 walks 0.4 m/s on ground truth (RTI-1 stops), but on the EKF 0.2 / 0.3 / 0.4 m/s give 7 / 0 / 0 walks of 10 (sensor axis) and 0.4 m/s falls even with clean sensors; the WBC's use of the estimated orientation is where it fails (ablation). Open.
+- **M9 speed:** about 0.14 m/s maximum with the shipped stride limit and timing. **With profile C and RTI-2: 0.2, 0.3 and 0.4 m/s on the EKF with noisy, biased sensors, 300 of 300 untouched runs (D-060);** the shipped references walk 55 of them. ~~On the EKF 0.4 m/s falls; located in the WBC's use of the estimated orientation~~ (D-056, superseded by D-058 and D-060: a wrong contact-wrench reference in the MPC and an EKF that trusted the compliant sole). 0.5 m/s is not reached: 22 to 34 % of the runs walk, whatever the integrator (D-066).
+- **Profile C falls more often after a sensor outage** than the shipped references: 38 regressions against 13 improvements in 440 pairs, +5.7 points, 95 % interval +3.6 to +7.7 (D-068), mostly when the sensors fail just after a touchdown.
+- **Its acceptance rule failed** (D-060: one stop more than the shipped references, more falls after outages); it is the owner's preferred profile for speed, not the default.
 - **Hierarchical WBC:**
   - stepping: 0.22 rad pelvis excursions and 1846 near-limit ticks;
   - falls after a 10 N·s backward push.
@@ -144,7 +146,7 @@ build/release/apps/g1_mpc_sim --gait walk --vx 0.1 --duration 20 --estimator ekf
 - **Late-touchdown timeout:** now exercised (a 400 ms detection delay; D-043).
 - **Never exercised closed loop:** the contact-consistency demotion retry (MATHEMATICS §11); per-level QP timing; the one-tick plant test.
 - **Hierarchical-WBC refinement** (exact lexicographic optimum, D-039): available but off. It raises torque jitter 8–30 %, and refined to convergence the hierarchical stepping demo fell.
-- **Hierarchical-WBC torque jitter (D-054):** stepping per-tick P99 10.4 kN·m/s against 0.2 weighted. Centred regularization, torque and wrench continuity options are implemented (off) and none fixes it; the observed mechanism (contact-bound switching across levels) is a hypothesis; a hierarchy redesign is the owner's call.
+- **Hierarchical-WBC torque jitter (D-054; explained and reduced by D-061, seed validation under the MPC pending):** stepping per-tick P99 10.4 kN·m/s against 0.2 weighted. Centred regularization, torque and wrench continuity options are implemented (off) and none fixes it; the observed mechanism (contact-bound switching across levels) is a hypothesis; a hierarchy redesign is the owner's call.
 - **Owner decisions (2026-12-13), state:**
   - a single invalid packet no longer latches Damping (D-050, simulation; bridging is off by default in `SafetySettings`, on in `mpc.conf`);
   - a joint pushed beyond its limit no longer damps while its recovery is certified, progressing and within 0.5 s (D-051, simulation; off by default in `SafetySettings`). The remaining walking foot-lift falls are the controller's own (no supervisor: same onsets).
@@ -171,7 +173,7 @@ Walk at 0.1 m/s, lockstep, supervisor on, 50 seeds per axis.
 
 ## 4. Blockers needing the owner
 - **Jetson:** facts (JetPack/CUDA/gcc/cores) and timing. Needs authorization to inspect.
-- **Robot revision:** confirm via `mode_machine`, read-only.
+- **Robot revision:** confirm via `mode_machine`, read-only: `docs/HARDWARE_READONLY.md` (M12; needs authorization, run by the owner).
 - **Privileged settings:** RT priority, affinity and CPU isolation for realtime runs on the laptop or Jetson. Needs approval.
 - **Hardware-justified limits:** the torque-rate limit (currently 2× the simulated maximum), and the ankle PR-mode limits.
 

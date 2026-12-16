@@ -412,3 +412,25 @@ An independent source review raised ten findings. Each was reproduced or verifie
 
 **Not done from the owner's list (stated):** HPIPM warm starting or state reuse (HPIPM ≈ 70 % of an RTI-2 request); a test of an extra iteration that overruns its prediction (worker stalls are tested); the standing and nominal scenarios of the latency protocol (only the sensor scenario was run; its runs include standing before and after walking); dropped requests are counted but not tabulated (0–4 per run); item 10's warm starting, conditioning, activation smoothing and transition initialization; item 11's recovery stepping, foothold and timing optimization and crossover steps (time-varying IMU biases, combined disturbances and longer runs: done, D-057).
 | (11) Longer runs, combined disturbances, time-varying IMU biases | 300 s and combined-axis runs 100 % walk on RTI-2 + EKF; simulator bias random walks; 1× and 10× the EKF's assumed walk: 20/20 each over 300 s | 063fb86 | D-057 |
+
+## Faster walking, integration, sensor outages, hardware interface (2026-12-15; owner requests of 2026-12-15)
+| item | state | commit | decision |
+|---|---|---|---|
+| Cause of the faster-walking failure | **found:** the MPC's contact-wrench reference was taken at the wrong sole points, and the EKF took the compliant sole for flat. D-056's conclusion is superseded. A bug fixed on the way: the WBC's momentum drift used a centre-of-mass velocity that Pinocchio does not compute there | 067e097, bfce3b1, fd3350d | D-058 |
+| Profile C | **0.2, 0.3, 0.4 m/s on 300 of 300 untouched runs** (shipped: 55). The acceptance rule set beforehand **failed** (one stop more, more falls after outages), so it is the owner's preferred profile for speed and not the default; committed as `config/profile_c.conf` | 7abd8f2, c726c92, d9173d1, 4971382 | D-060 |
+| QP warm start | 33 % (RTI-1) and 50 % (RTI-2) fewer interior-point iterations, same plans; off; seed sets pending | daaaefe, 7abd8f2 | D-059 |
+| WBC hierarchy | jitter explained (the top level switches between achievable and not) and reduced by angular momentum in the top level; seeds under the MPC pending | 609fa83 | D-061 |
+| Inputs between stages; responsive footholds | implemented, off; footholds: pushes at 0.3 m/s 4 → 14 of 16, at 0.1 m/s 12 → 10 | abeec79, 182fa9d, 4265a9f | D-062, D-063 |
+| Torque prediction at speed | the loss of correlation was first a metric artifact, then the WBC's own choice of contact wrenches | 52869ab, 853acd8 | D-064 |
+| Integration of the dynamics | analytic, midpoint, hybrid steps; exactness conditions tested; 60 times smaller error over the horizon, **no benefit in closed loop**; Euler stays | a15c91f, fc61d57, d524891, 2fc6830 | D-065, D-066 |
+| Sensor outages, paired by seed | **profile C is worse** (+5.7 points of falls, interval +3.6 to +7.7), mostly just after touchdown; the earlier "within chance" was wrong | edaa883, 2fc6830 | D-068 |
+| Planner–WBC consistency | on `exp/mpc-wbc-consistency`; acceleration feed-forward **rejected** by its fixed criterion; nothing taken over | 557eaf2 (branch) | D-069 |
+| **M12 hardware interface** | simulation only, nothing connected: read-only observer, independent command certifier, DDS `RobotIO`, simulated robot on DDS, controller without simulator, scenario matrix, frozen deployment `laptop_v1`, read-only checklist | 7cec555 … 9886aef | D-067 |
+
+**M12 acceptance (PLAN §15), in simulation:**
+- [C] SDK2 RobotIO: done on loopback. [C] DDS compatibility: checked against Unitree's C++ types and Python SDK; **not against the robot's firmware.**
+- [C] Maps and semantics: slots against Unitree's sources, directions, torque signs, motor law and IMU conventions against the model; **zero offsets, directions and actuator limits of the physical robot unread.**
+- [C] Independent CRC test: done. [C] Watchdogs: done (10–12 ms to damping; control thread, state stream, program end).
+- [M] Latency: BENCHMARKS.
+
+**Not done from the owner's list (stated):** seed sets for D-059, D-061, D-062; optimized footholds and contact timing inside the MPC; self-collision avoidance; upper-body freedom; a recovery strategy for prolonged sensing loss; the launch gate for hardware.

@@ -774,6 +774,7 @@ A milestone does not advance with unresolved [C] or [S] failures.
 - [M] Full success curves and failure conditions.
 
 **M12 — SDK2 and hardware-equivalent simulation**
+*Status 2026-12-15: implemented and checked on loopback DDS against a simulated robot (D-067, PROGRESS). Open: everything that only the robot can answer (`docs/HARDWARE_READONLY.md`), the launch gate, real-time priority.*
 - [C] SDK2 RobotIO.
 - [C] DDS compatibility.
 - [C] Maps and semantics: joint directions, position offsets, torque signs, velocity conventions, IMU frames, motor-command semantics (combined PD + feedforward), actuator limits, timestamps.
