@@ -163,6 +163,43 @@ TEST(MpcPolicy, SamplingInterpolatesOnTheManifoldHoldsInputsAndRefusesOutsideVal
   EXPECT_FALSE(sampler.sample(p, 1.02, s));
 }
 
+// D-069: the acceleration between stage midpoints, the derivative of the interpolated stage velocities; held to one contact
+// mode; off by default.
+TEST(MpcPolicy, AccelerationsOfAPlan) {
+  const auto& m = robot().model();
+  mpc::MpcPolicy p;
+  p.allocate(4, 6 + m.nq, 35);
+  p.t0 = 0.0;
+  p.dt = 0.02;
+  p.valid_until = 0.08;
+  p.valid = true;
+  const VectorXd a = VectorXd::LinSpaced(m.nv, -2.0, 3.0);
+  VectorXd q = robot().standingConfiguration();
+  // stage velocities a (k + 1/2) dt: their values at the midpoints of a uniformly accelerated motion from rest
+  for (int k = 0; k <= 4; ++k) {
+    p.xs[static_cast<std::size_t>(k)].tail(m.nq) = q;
+    VectorXd next(m.nq);
+    pinocchio::integrate(m, q, a * ((k + 0.5) * p.dt * p.dt), next);
+    q = next;
+  }
+  mpc::PolicySampler sampler(robot());
+  mpc::PolicySample s;
+  sampler.allocate(s);
+  ASSERT_TRUE(sampler.sample(p, 0.033, s));
+  EXPECT_EQ(s.a.norm(), 0.0);
+  sampler.accelerations = true;
+  for (double t : {0.001, 0.015, 0.033, 0.079}) {  // the first and last half stage use the neighbour inside the plan
+    ASSERT_TRUE(sampler.sample(p, t, s));
+    EXPECT_LE((s.a - a).norm(), 1e-6 * a.norm()) << t;
+  }
+  p.stance = {{{true, true}, {true, true}, {true, false}, {true, false}, {true, false}}};
+  ASSERT_TRUE(sampler.sample(p, 0.035, s));  // late in stage 1, the next stage has another mode: the previous one counts
+  EXPECT_LE((s.a - a).norm(), 1e-6 * a.norm());
+  p.stance[0] = {false, true};
+  ASSERT_TRUE(sampler.sample(p, 0.035, s));  // no neighbour of the same mode
+  EXPECT_EQ(s.a.norm(), 0.0);
+}
+
 TEST(CentroidalMpc, StandingPlansArePublishedAndCarryTheWeight) {
   const auto& m = robot().model();
   const VectorXd q = robot().standingConfiguration(-0.25, 0.5, 0.2);

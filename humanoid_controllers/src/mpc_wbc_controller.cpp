@@ -1,7 +1,11 @@
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 
+#include "humanoid_controllers/wrench_allocation.hpp"
+
 #include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
 #include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/spatial/explog.hpp>
 
 #include <Eigen/Geometry>
 
@@ -223,6 +227,11 @@ MpcWbcController::MpcWbcController(const model::RobotModel& robot, const common:
   active_ = mpc_->makePolicy();
   for (auto& p : pending_) p = mpc_->makePolicy();
   sampler_.allocate(st_.sample);
+  acceleration_feedforward_ = sampler_.accelerations = c.getBool("mpc.acceleration_feedforward", false);  // D-069
+  const std::string wr = c.getString("mpc.wrench_reference", "plan");
+  if (wr != "plan" && wr != "plan_and_feedback") throw std::invalid_argument("mpc.wrench_reference must be plan or plan_and_feedback");
+  feedback_wrench_ = wr == "plan_and_feedback";
+  pelvis_frame_ = robot_.model().getFrameId("pelvis");
   sampler_.interpolate_inputs = c.getBool("mpc.interpolate_inputs", sampler_.interpolate_inputs);  // D-062
   mpc_start_ = c.getDouble("mpc.start_time");
   mpc_period_ = c.getDouble("mpc.dt");
@@ -881,6 +890,11 @@ void MpcWbcController::setPolicyReferences(double t) {
   // The arm task keeps the nominal arm posture (set in initialize()): arms used as reaction masses struck
   // the torso (D-031/D-032); the MPC is told so through its arm posture tolerance.
   for (int i = 0; i < 2; ++i) wrench_[static_cast<std::size_t>(i)]->lambda_ref = s.wrench[static_cast<std::size_t>(i)];
+  posture_->ddq_ref.setZero();
+  if (acceleration_feedforward_ && !adapt_feedforward_) {
+    base_->dw_ref = base_->R_ref * s.a.segment<3>(3);  // d/dt (R w_local) = R dw_local
+    posture_->ddq_ref = s.a.tail(model::RobotModel::kNj);
+  }
   if (adapt_feedforward_) {  // D-043 type A mismatch
     com_->ddc_ref.setZero();
     am_->hdot_ref.setZero();
@@ -891,6 +905,30 @@ void MpcWbcController::setPolicyReferences(double t) {
     base_->R_ref = Eigen::AngleAxisd(ps.yaw - yaw0, Eigen::Vector3d::UnitZ()).toRotationMatrix() * base_R0_;
     base_->w_ref = Eigen::Vector3d(0.0, 0.0, ps.yaw_rate);
   }
+}
+
+// D-069. The feedback of the WBC's CoM task, as a force, and of its pelvis orientation task, as a moment about the CoM if the
+// body turned with the pelvis (locked rotational inertia), distributed over the stance feet by their planned load.
+void MpcWbcController::addFeedbackToWrenchReferences(const common::RobotState& state) {
+  const auto& m = robot_.model();
+  pinocchio::computeCentroidalMap(m, fk_, state.q);  // joint placements, CoM, A_G (locked inertia in its base block)
+  pinocchio::updateFramePlacements(m, fk_);
+  const Eigen::Vector3d c = fk_.com[0];
+  const Eigen::Vector3d dc = fk_.Ag.topRows<3>() * state.v / robot_.mass();
+  const Eigen::Matrix3d R = fk_.oMf[pelvis_frame_].rotation();
+  const Eigen::Vector3d force = robot_.mass() * (com_->kp * (com_->c_ref - c) + com_->kd * (com_->dc_ref - dc));
+  const Eigen::Vector3d alpha = base_->kp * Eigen::Vector3d(pinocchio::log3(Eigen::Matrix3d(base_->R_ref * R.transpose()))) +
+                                base_->kd * (base_->w_ref - R * state.v.segment<3>(3));
+  const Eigen::Vector3d moment = fk_.Ag.block<3, 3>(3, 3) * (R.transpose() * alpha);  // A_G's base columns are LOCAL
+  std::array<Eigen::Vector3d, 2> p;
+  std::array<double, 2> share{};
+  for (std::size_t i = 0; i < 2; ++i) {
+    p[i] = fk_.oMf[robot_.soleFrame(static_cast<model::Side>(i))].translation();
+    if (wbc_->contactActive(static_cast<int>(i)) && st_.sample.stance[i]) share[i] = std::max(0.0, st_.sample.wrench[i](2));
+  }
+  std::array<Wrench, 2> d;
+  if (!distributeWrench(force, moment, c, p, share, 0.05, d)) return;
+  for (std::size_t i = 0; i < 2; ++i) wrench_[i]->lambda_ref += d[i];
 }
 
 const wbc::WbcOutput& MpcWbcController::update(double t, const common::RobotState& state, common::MotorCommand& cmd) {
@@ -1041,6 +1079,7 @@ void MpcWbcController::tickReferences(double t, const common::RobotState& state)
     st_.phase = shadow ? "shadow" : "mpc";
     setPolicyReferences(t);
     setSwingReferences(t);
+    if (feedback_wrench_ && st_.policy_ok && !shadow && !adapt_feedforward_) addFeedbackToWrenchReferences(state);
   }
   // Contact-aware joint-limit recovery (D-051): no recovery rows on the joints of a leg in the contact set.
   for (int j = 0; j < model::RobotModel::kNj; ++j) {

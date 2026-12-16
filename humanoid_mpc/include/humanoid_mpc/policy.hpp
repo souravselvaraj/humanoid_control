@@ -38,6 +38,7 @@ struct MpcPolicy {
 
 struct PolicySample {
   Eigen::VectorXd q, v;                           // nq = 30, nv = 29
+  Eigen::VectorXd a;                              // nv: d/dt of v as components (base LOCAL); zero unless PolicySampler::accelerations
   Eigen::Matrix<double, 6, 1> hbar = Eigen::Matrix<double, 6, 1>::Zero();
   std::array<Eigen::Matrix<double, 6, 1>, 2> wrench{};
   std::array<bool, 2> stance{{true, true}};
@@ -72,6 +73,10 @@ class PolicySampler {
   // ends of the plan). Each stage's mean is kept to first order; a convex combination of two wrenches of one mode stays in
   // the (convex) wrench cone.
   bool interpolate_inputs = false;
+  // Accelerations the plan implies (exp/mpc-wbc-consistency, D-069): its stage velocities read as midpoint values, so between
+  // two midpoints a = (v_next - v_previous) / dt. Across a change of contact mode the velocities jump by construction (a foot
+  // leaves or meets the ground); there the other neighbour of the same mode is used, or zero.
+  bool accelerations = false;
 
  private:
   const model::RobotModel& robot_;

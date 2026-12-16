@@ -40,6 +40,7 @@ PolicySampler::PolicySampler(const model::RobotModel& robot) : robot_(robot), da
 void PolicySampler::allocate(PolicySample& out) const {
   out.q.setZero(robot_.model().nq);
   out.v.setZero(robot_.model().nv);
+  out.a.setZero(robot_.model().nv);
 }
 
 bool PolicySampler::sample(const MpcPolicy& p, double t, PolicySample& out) {
@@ -58,6 +59,17 @@ bool PolicySampler::sample(const MpcPolicy& p, double t, PolicySample& out) {
   out.hbar = (1.0 - alpha) * xk.head<6>() + alpha * xk1.head<6>();
   out.stance = p.stance[static_cast<std::size_t>(k)];
   for (int i = 0; i < 2; ++i) out.wrench[static_cast<std::size_t>(i)] = uk.segment<6>(6 * i);
+  if (accelerations) {
+    const int near = alpha < 0.5 ? -1 : 1;
+    out.a.setZero();
+    for (int side : {near, -near}) {
+      const int j = k + side;
+      if (j < 0 || j >= p.N || p.stance[static_cast<std::size_t>(j)] != out.stance) continue;
+      pinocchio::difference(m, p.xs[static_cast<std::size_t>(j)].tail(m.nq), p.xs[static_cast<std::size_t>(j + 1)].tail(m.nq), v_neighbour_);
+      out.a = (side / p.dt) * (v_neighbour_ / p.dt - out.v);  // out.v is still stage k's own velocity
+      break;
+    }
+  }
   if (interpolate_inputs) {
     const int j = alpha < 0.5 ? k - 1 : k + 1;  // the nearer neighbouring midpoint
     if (j >= 0 && j < p.N && p.stance[static_cast<std::size_t>(j)] == out.stance) {

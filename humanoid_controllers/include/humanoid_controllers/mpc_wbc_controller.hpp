@@ -282,6 +282,11 @@ class MpcWbcController {
   void holdCapturability(const common::RobotState& state);
   bool policyMismatch(double t);  // false: the policy is refused (mismatch beyond its bound)
   bool adapt_feedforward_ = false;
+  // Planner-WBC consistency (D-069; both off by default).
+  bool acceleration_feedforward_ = false;  // the plan's pelvis and joint accelerations as task feed-forward
+  bool feedback_wrench_ = false;           // wrench reference = plan + what the CoM and pelvis feedback ask for
+  pinocchio::FrameIndex pelvis_frame_ = 0;
+  void addFeedbackToWrenchReferences(const common::RobotState& state);
   double now_ = 0.0;
   void recoveryReferences(double t);
   bool mpc_started_ = false, anchors_settled_ = false;

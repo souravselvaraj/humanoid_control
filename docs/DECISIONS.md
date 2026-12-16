@@ -1981,3 +1981,17 @@ Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated ag
 
 **Experiment.** Arms S and C as in D-060 (same frozen binary and configuration, RTI-1); 0.1 m/s; sensor axis (twice the nominal noise, biases); untouched seeds 701–720; a 50 ms outage started at every 0.1 s of one gait cycle (4.2–6.3 s, 22 onsets); 10 s runs; 880 runs (`scripts/outage_paired.py`). The seed is the independent unit; onsets of a seed share everything before the fault.
 **Reported:** regressions and improvements separately, by onset, with the time from the onset to the fall; the difference in the share of falls with a 95 % interval from a bootstrap over seeds, and a sign-flip test over seeds. **No equivalence is claimed whatever the result:** no margin of acceptable extra falls was agreed beforehand, so an interval containing zero only says how large a difference cannot be excluded.
+
+## D-069 Planner–WBC consistency: what is tried and how it is judged (2026-12-15; branch `exp/mpc-wbc-consistency`, nothing on `main`)
+Owner request of 2026-12-15: investigate consistency through planned wrench tracking and acceleration feed-forward while the WBC keeps rejecting disturbances and enforcing hard constraints. Starting point: D-064 (the WBC applies other contact wrenches than planned; it is not told the pelvis and joint accelerations the plan implies).
+
+**Changes, each off by default:**
+- `mpc.acceleration_feedforward`: the plan's pelvis angular and joint accelerations (differences of its stage velocities within one contact mode) as feed-forward of the pelvis and posture tasks.
+- `mpc.wrench_reference = plan_and_feedback`: the wrench task's reference is the planned wrench plus what the WBC's own CoM and pelvis feedback ask for, distributed over the stance feet by planned load. Reason: a wrench task that asks for the planned wrench alone contradicts the feedback as soon as the robot is off the plan, so raising its weight must weaken disturbance rejection. With the feedback included, the wrench task decides only what the feedback leaves open.
+- `task.wrench.weight`: 0.01 (shipped) upwards.
+- Hard constraints are the WBC's own and unchanged: rigid-body dynamics, contact consistency, wrench cones, torque limits, viability. The wrench reference is a soft task and may ask for a wrench outside the cone; the cone decides.
+
+**Expected, to be tested:** (H1) raising the weight with the plan alone improves the agreement with the plan and costs push survival; (H2) with the feedback included it does not cost push survival; (H3) the feed-forward alone improves torque prediction without any cost.
+
+**Exploration** (free to look at and tune): ground truth, profile C, RTI-2, 0.1–0.4 m/s, seeds below 100.
+**Evaluation, fixed before it is run:** one candidate chosen from the exploration against the unchanged controller, profile C, RTI-2, EKF and sensor axis, untouched seeds 901–950: 0.1 m/s 30 s, 0.3 m/s 20 s, 0.4 m/s 30 s, 0.5 m/s 20 s; pushes of 10 N s at 0.1 and 0.3 m/s on ground truth, 4 directions × 8 onsets. Reported: walk/stop/fall paired by seed (regressions and improvements separately, exact tests), WBC failures, torque-rate P99, torque-prediction correlation and rms error (D-064 tools), contact-wrench error. **The candidate is recommended only if** it has no more falls and no more stops than the unchanged controller at 0.1, 0.3 and 0.4 m/s, does not survive fewer pushes, has no more WBC failures, and halves the squared torque-prediction error at 0.4 m/s.
