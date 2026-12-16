@@ -34,8 +34,10 @@ def load(prefix):
                 plans=plans, legs=[names[i] for i in leg])
 
 
-def samples(d, model, k, shift=0):
-    """Per (plan, stage k): window means of the WBC variants, the prediction, the plan in force, contact phase, distance to a contact change."""
+def samples(d, model, k, shift=0, every=False):
+    """Per (plan, stage k): window means of the WBC variants, the prediction, the plan in force, contact phase, distance to a contact change.
+    Windows in which an auxiliary solution (plan wrenches enforced, accelerations given) failed are left out unless every:
+    the split needs them, but which windows they are depends on the controller, so controllers must be compared on all."""
     tick = np.round(d['t'] / TICK).astype(int)
     index = {x: i for i, x in enumerate(tick)}
     change = np.where(np.diff(d['cl'].astype(int)) | np.diff(d['cr'].astype(int)))[0] + 1
@@ -49,7 +51,7 @@ def samples(d, model, k, shift=0):
         if any(i is None for i in idx):
             continue
         idx = np.array(idx)
-        if not d['good'][idx].all():
+        if not every and not d['good'][idx].all():
             continue
         force = []
         for i in idx:  # the policy in force at this tick, at its own stage
@@ -91,6 +93,9 @@ def main():
     for prefix in a.prefix:
         d = load(prefix)
         print(f'\n===== {prefix}')
+        for k in map(int, a.stages.split(',')):  # comparable between controllers
+            x = samples(d, 'fd', k, every=True)
+            print(f"all windows, stage {k}: n {len(x['wbc'])} corr {corr(x['wbc'], x['pred']):.3f} skill {skill(x['wbc'], x['pred']):+.3f} rms {100 * rms(x['wbc'] - x['pred']):.2f} %")
         s = samples(d, 'fd', 1)
         old_a, old_b = np.abs(s['first']).max(1), np.abs(s['pred']).max(1)
         print(f"first metric (largest |ratio| over the joints, one tick): corr {np.corrcoef(old_a, old_b)[0, 1]:.2f} | same data, per joint and signed: corr "

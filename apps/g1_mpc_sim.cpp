@@ -1,7 +1,7 @@
 // G1 in MuJoCo with the centroidal MPC + WBC (lockstep). The controller uses GROUND-TRUTH state (M5 adds
 // the estimator); the MPC solve does not advance simulated time, and its policy reaches the WBC
 // mpc.policy_delay after the state it was computed from.
-// Usage: g1_mpc_sim [--config simulation.conf] [--wbc-config wbc_weighted.conf] [--mpc-config mpc.conf]
+// Usage: g1_mpc_sim [--config simulation.conf] [--wbc-config wbc_weighted.conf] [--mpc-config mpc.conf] [--profile profile_c.conf]
 //                   [--gait stand|step|walk] [--vx V] [--vy V] [--wz W] [--stop-at T] [--shadow] [--estimator none|kf]
 //                   [--duration S]
 //                   [--push T0 DURATION FX FY FZ] [--csv FILE] [--log FILE] [--log-every N] [--set key=value ...]
@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
   std::string config_path = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf";
   std::string wbc_config = std::string(HC_G1_CONFIG_DIR) + "/wbc_weighted.conf";
   std::string mpc_config = std::string(HC_G1_CONFIG_DIR) + "/mpc.conf";
+  std::string profile_config;
   std::string gait = "stand", csv_path, log_path, estimator = "none";
   double duration = 5.0, vx = 0.0, vy = 0.0, wz = 0.0, stop_at = -1.0;
   double push[5] = {-1, 0, 0, 0, 0};
@@ -161,6 +162,7 @@ int main(int argc, char** argv) {
     if (a == "--config") config_path = next();
     else if (a == "--wbc-config") wbc_config = next();
     else if (a == "--mpc-config") mpc_config = next();
+    else if (a == "--profile") profile_config = next();  // overlaid on the MPC configuration, below --set
     else if (a == "--gait") gait = next();
     else if (a == "--vx") vx = std::stod(next());
     else if (a == "--vy") vy = std::stod(next());
@@ -294,6 +296,10 @@ int main(int argc, char** argv) {
 
   common::Config ccfg = common::Config::fromFile(wbc_config);
   ccfg.merge(common::Config::fromFile(mpc_config));
+  if (!profile_config.empty()) {
+    ccfg.merge(common::Config::fromFile(profile_config));
+    std::printf("# profile: %s\n", profile_config.c_str());
+  }
   for (const auto& o : overrides) {
     const auto eq = o.find('=');
     if (eq == std::string::npos) throw std::runtime_error("--set expects section.key=value, got " + o);
