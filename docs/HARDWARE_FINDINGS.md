@@ -27,3 +27,21 @@ Owner connected the robot by cable and asked for the check. No command was sent.
 1. The controller in its present form would refuse to start: it wants a multiple of 500 messages per s within 2 %, and 1 052 is 5 % off. It must count ticks that advance (1 000 per s). It counts as a change of the judged program: acceptance again.
 2. The robot's own controller has to be released by Unitree's procedure first; ours does not arm while anyone else publishes on `rt/lowcmd`.
 3. The orientation error has to be looked at with the recordings of the full session.
+
+## 2026-12-16, 16:23: full session, ended by the owner after step 2 (`robot_20261216_162309`)
+**Step 1, untouched, 60 s:** as in the first contact, with better statistics.
+| | measured | simulated |
+|---|---|---|
+| encoder noise q / dq | ≤ 0.03 mrad / median 8, largest 18 mrad/s | 1 to 2 mrad / 20 to 40 mrad/s |
+| gyro bias / noise | −3.1, 1.6, −1.8 / 6 to 8 mrad/s | 5 / 5 to 10 mrad/s |
+| accelerometer noise; magnitude | 0.04 to 0.05 m/s²; 9.696 m/s² | 0.05 to 0.10 m/s² |
+| orientation against accelerometer | 18.9 mrad: −10 in forward tilt, −16 in roll, the same in all three recordings | biases of 5 mrad and 0.05 m/s² |
+| heading drift | +0.25 mrad/s | – |
+
+- The 19 mrad are steady, also while the robot was tilted by 5° (18.5), so they are an offset, not noise. An accelerometer bias of 0.10 and 0.15 m/s² would explain them, and so would an orientation that is off by 1°. Open; it needs larger tilts in several directions.
+- **Gaps of 11 to 13 ms were this tool's, not the robot's.** It wrote the recording in the receiving thread. Reproduced on loopback (11 to 12 ms with recording, 2 to 3 ms without) and corrected: files are written by a thread of their own (3 to 4 ms). The controller writes no files while it runs.
+- Gyro and orientation agree while moving (correlation 0.99 and better, scale 0.99 to 1.01 on all axes).
+
+**Step 2, movements by hand:** not usable for the directions: 51 s without motion, then 4.6° backward and 4° to its right. Replaced by three short movements with a verdict each (`readonly_report.py --expect`, tested on synthetic recordings).
+
+**Steps 3 and 4 (joints, 10 min):** not done yet.

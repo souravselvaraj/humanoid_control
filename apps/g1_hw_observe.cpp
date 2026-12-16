@@ -19,10 +19,16 @@
 #include <cstdio>
 #include <exception>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 using namespace hc;
@@ -32,6 +38,49 @@ namespace {
 // of 1 ms, so every twentieth shares its tick with the one before (measured 2026-12-16).
 constexpr std::uint32_t kDistrust = hc::hw::kStateRejects & ~static_cast<std::uint32_t>(hc::hw::kStateRepeated);
 constexpr char kRawMagic[8] = {'H', 'C', 'L', 'O', 'W', 'S', 'T', '1'};  // then: int64 receive time [ns], LowStateImage (2092 bytes), ...
+
+// Hands messages from the receive thread to a writing thread. add() copies into memory under a lock that is only ever held for
+// a copy or a swap, never for a write.
+class Recorder {
+ public:
+  struct Item {
+    std::int64_t t;
+    hc::hw::LowStateImage image;
+    std::uint32_t faults;
+  };
+  explicit Recorder(std::function<void(const Item&)> write) : write_(std::move(write)) {
+    incoming_.reserve(4096);
+    writing_.reserve(4096);
+    thread_ = std::thread([this] {
+      bool last = false;
+      while (!last) {
+        last = done_.load(std::memory_order_acquire);
+        {
+          const std::lock_guard<std::mutex> lock(mutex_);
+          incoming_.swap(writing_);
+        }
+        for (const Item& x : writing_) write_(x);
+        writing_.clear();
+        if (!last) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+    });
+  }
+  ~Recorder() {
+    done_.store(true, std::memory_order_release);
+    thread_.join();
+  }
+  void add(std::int64_t t, const hc::hw::LowStateImage& m, std::uint32_t faults) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    incoming_.push_back({t, m, faults});
+  }
+
+ private:
+  std::function<void(const Item&)> write_;
+  std::mutex mutex_;
+  std::vector<Item> incoming_, writing_;
+  std::atomic<bool> done_{false};
+  std::thread thread_;
+};
 }
 
 int main(int argc, char** argv) try {
@@ -96,28 +145,37 @@ int main(int argc, char** argv) try {
   std::unique_ptr<hw::PublisherWatch> watch = replay_path.empty() ? std::make_unique<hw::PublisherWatch>(domain, interface) : nullptr;
   std::int64_t last_ns = 0;
   long seen = 0;
+  // Files are written by a thread of their own: a write can block for 10 ms and more, and in the receive thread that loses
+  // messages (measured 2026-12-16: gaps of 11 to 13 ms in the first recordings of the robot, none without recording).
+  auto write = [&](const Recorder::Item& item) {
+    const std::int64_t t = item.t;
+    const hw::LowStateImage& m = item.image;
+    const std::uint32_t f = item.faults;
+    if (raw) {
+      std::fwrite(&t, sizeof t, 1, raw);
+      std::fwrite(&m, sizeof m, 1, raw);
+    }
+    if (csv) {
+      std::fprintf(csv, "%lld,%u,%u", static_cast<long long>(t), m.tick, f);
+      for (float x : m.imu.quaternion) std::fprintf(csv, ",%.9g", static_cast<double>(x));
+      for (float x : m.imu.gyroscope) std::fprintf(csv, ",%.9g", static_cast<double>(x));
+      for (float x : m.imu.accelerometer) std::fprintf(csv, ",%.9g", static_cast<double>(x));
+      for (int s : receiver.slots()) {
+      const auto& j = m.motor[static_cast<std::size_t>(s)];
+      std::fprintf(csv, ",%.9g,%.9g,%.9g", static_cast<double>(j.q), static_cast<double>(j.dq), static_cast<double>(j.tau_est));
+      }
+      std::fprintf(csv, "\n");
+    }
+  };
+  std::unique_ptr<Recorder> recorder = raw || csv ? std::make_unique<Recorder>(write) : nullptr;
   // One message, live or replayed; live: on the SDK's receive thread, the only writer of everything above.
   auto take = [&](const hw::LowStateImage& m, std::int64_t t) {
-      if (raw) {
-        std::fwrite(&t, sizeof t, 1, raw);
-        std::fwrite(&m, sizeof m, 1, raw);
-      }
       const std::uint32_t f = receiver.receive(m, t, obs);
       if (last_ns != 0) interval_ms.add(1e-6 * static_cast<double>(t - last_ns));
       last_ns = t;
       std::int64_t sent = 0;
       if (apps::readStamp(m.reserve, sent)) latency_us.add(1e-3 * static_cast<double>(t - sent));
-      if (csv) {
-        std::fprintf(csv, "%lld,%u,%u", static_cast<long long>(t), m.tick, f);
-        for (float x : m.imu.quaternion) std::fprintf(csv, ",%.9g", static_cast<double>(x));
-        for (float x : m.imu.gyroscope) std::fprintf(csv, ",%.9g", static_cast<double>(x));
-        for (float x : m.imu.accelerometer) std::fprintf(csv, ",%.9g", static_cast<double>(x));
-        for (int s : receiver.slots()) {
-          const auto& j = m.motor[static_cast<std::size_t>(s)];
-          std::fprintf(csv, ",%.9g,%.9g,%.9g", static_cast<double>(j.q), static_cast<double>(j.dq), static_cast<double>(j.tau_est));
-        }
-        std::fprintf(csv, "\n");
-      }
+      if (recorder) recorder->add(t, m, f);
       latest.back() = {m, obs, f, receiver.timing(), receiver.faultCounts()};
       latest.publish();
   };
@@ -222,6 +280,7 @@ int main(int argc, char** argv) try {
     }
   }  // the subscription ends here: the callback no longer runs
   latest.update();
+  recorder.reset();  // writes what is left
   if (csv) std::fclose(csv);
   if (raw) std::fclose(raw);
   const auto commanders = watch ? watch->publishers("rt/lowcmd") : std::vector<hw::Publisher>{}, reporters = watch ? watch->publishers("rt/lowstate") : std::vector<hw::Publisher>{};

@@ -23,7 +23,7 @@ PLAN §13 step 4. **Nobody has done this yet. It needs the owner's explicit auth
    ```
 
 ## Run
-`scripts/readonly_session.sh IFACE` does all of the following, waits for Enter before each step, and ends after the first one if the states cannot be trusted (rehearsal: `DOMAIN=77 SHORT=1 scripts/readonly_session.sh lo` beside `g1_dds_plant --wait 60`). By hand, one folder per session; `--raw` refuses to overwrite, and everything printed goes to the text files as well:
+`scripts/readonly_session.sh IFACE` (or with the steps wanted, `… IFACE 234`) asks for the tilts one by one and judges each, and otherwise does all of the following, waits for Enter before each step, and ends after the first one if the states cannot be trusted (rehearsal: `DOMAIN=77 SHORT=1 scripts/readonly_session.sh lo` beside `g1_dds_plant --wait 60`). By hand, one folder per session; `--raw` refuses to overwrite, and everything printed goes to the text files as well:
 ```bash
 D=bench_results/robot_$(date +%Y%m%d_%H%M); mkdir -p $D; O=build/release-sdk2/apps/g1_hw_observe
 scripts/snapshot_env.sh > $D/environment.txt; git rev-parse HEAD > $D/commit.txt
