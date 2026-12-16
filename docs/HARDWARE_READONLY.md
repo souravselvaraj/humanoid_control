@@ -5,20 +5,30 @@ PLAN §13 step 4. **Nobody has done this yet. It needs the owner's explicit auth
 **Subscribing is not silent:** DDS discovery announces the laptop on the robot's network. It does not publish `rt/lowcmd`.
 
 ## Before
-1. Robot supported on the gantry, emergency stop at hand, nobody in its reach. Its own controller in the state Unitree prescribes for moving the limbs by hand (motors without torque).
-2. Laptop connected to the robot's network. The address configuration is the owner's; no script here changes a network setting.
-3. Rehearse on loopback first:
+1. Robot on a support arrangement approved by the lab, emergency stop at hand and its function known to everyone present, nobody in its reach. Its own controller in the state Unitree prescribes for moving the limbs by hand (motors without torque). How to get there is Unitree's procedure, not this project's.
+2. Laptop connected to the robot's network. The address configuration is the owner's; no script here changes a network setting. `ip -br addr` shows the interface name (IFACE below).
+3. Build and rehearse on loopback. Every line must succeed before the robot is involved:
    ```bash
-   uv run --locked cmake --preset release-sdk2 && uv run --locked cmake --build --preset release-sdk2 --target g1_hw_observe g1_dds_plant
-   build/release-sdk2/apps/g1_dds_plant --wait 30 &                                    # simulated robot, domain 77, loopback
-   build/release-sdk2/apps/g1_hw_observe --interface lo --domain 77 --seconds 10
+   cd ~/humanoid_control && git status --short && git log --oneline -1        # clean; write the commit down
+   uv run --locked cmake --preset release-sdk2
+   uv run --locked cmake --build --preset release-sdk2 -j 1 --target g1_hw_observe g1_dds_plant test_hw_wire test_hw_dds test_hw_semantics
+   for t in wire dds semantics; do build/release-sdk2/tests/test_hw_$t | tail -1; done
+   build/release-sdk2/apps/g1_dds_plant --wait 200 --show-joints 4 6 > /dev/null &      # simulated robot, domain 77, loopback
+   build/release-sdk2/apps/g1_hw_observe --interface lo --domain 77 --guide            # "all 23 react with the model's name and sign"
    ```
 
 ## Run
+One folder per session; `--raw` refuses to overwrite. Everything printed goes to the text files as well.
 ```bash
-build/release-sdk2/apps/g1_hw_observe --interface IFACE --seconds 30 --csv bench_results/robot_still.csv      # robot at rest
-build/release-sdk2/apps/g1_hw_observe --interface IFACE --seconds 180 --csv bench_results/robot_joints.csv    # joints moved by hand
+D=bench_results/robot_$(date +%Y%m%d_%H%M); mkdir -p $D; O=build/release-sdk2/apps/g1_hw_observe
+scripts/snapshot_env.sh > $D/environment.txt; git rev-parse HEAD > $D/commit.txt
+$O --interface IFACE --seconds 60  --raw $D/still.raw | tee $D/still.txt      # 1. at rest, hanging upright, untouched
+$O --interface IFACE --seconds 60  --raw $D/tilt.raw  | tee $D/tilt.txt       # 2. tilted forward, left, turned left, by hand
+$O --interface IFACE --guide       --raw $D/guide.raw | tee $D/guide.txt      # 3. the 23 joints, one after the other (6 s each)
+$O --interface IFACE --seconds 600 --raw $D/long.raw  | tee $D/long.txt       # 4. ten minutes: rates, gaps, clock drift
+sha256sum $D/* > $D/SHA256SUMS
 ```
+Any recording can be read again later without the robot: `$O --replay $D/still.raw [--csv FILE]`.
 
 ## What to read, and when to stop
 | item | expected | if not |
@@ -26,9 +36,12 @@ build/release-sdk2/apps/g1_hw_observe --interface IFACE --seconds 180 --csv benc
 | `mode_machine` | 4 (`g1_23dof_rev_1_0`, this project's model) | **Stop.** 1 = the older 23-DoF robot: other torso, waist offset and hip-roll limits. Every result here is for rev_1_0. |
 | `mode_pr` | 0 (PR: ankles as pitch and roll) | Stop: the joint map of the ankles does not apply. |
 | checksum faults | 0 | The message layout or the firmware's checksum differs from SDK commit 21d0a3b. Nothing else can be trusted. |
-| firmware version field | write it down | – |
-| messages per second, longest gap | about 500 per s (the examples run at 2 ms; not documented for LowState) | The controller needs one state per 2 ms and gives up after 10 ms. |
-| tick rate | write it down (unit undocumented) | – |
+| firmware version field | write it down, together with the version the Unitree app shows | – |
+| publishers on `rt/lowstate` | exactly 1, the robot | A second one: another program or a simulator on the same network. |
+| publishers on `rt/lowcmd` | write down who and how many. While the robot's own controller runs there will be one. | Commanding later requires **none but ours**; the program refuses to arm otherwise. How the robot's own controller is released is Unitree's procedure and a separate, authorized step. |
+| messages per second, P99 and longest gap (10 min) | 500 per s or a multiple; no gap over 10 ms (the examples run at 2 ms; the rate of LowState is not documented) | Another rate: the controller refuses to start. Gaps over 10 ms: it would damp. Both are questions to solve before any command. |
+| one-way latency | not observable: the two clocks have nothing in common | A round trip needs a command and belongs to a later, authorized step. |
+| tick rate | write it down (unit undocumented); steady against the laptop's clock to better than 0.1 % | – |
 | motion on slots 13, 14, 20, 21, 27, 28 | none | Another robot variant. |
 | motor fault codes, temperatures | 0; plausible | Note the codes; ask Unitree. |
 | `tau_est` at rest, motors without torque | near 0 | Offsets to be identified. |
@@ -38,7 +51,7 @@ build/release-sdk2/apps/g1_hw_observe --interface IFACE --seconds 180 --csv benc
 - tilted *forward*: positive rotation about y (left), accelerometer x turns negative; tilted to its *left*: negative rotation about x, accelerometer y turns negative;
 - turned to its left seen from above: gyro z positive.
 
-**Joints, one at a time.** The name that reacts, the sign and the zero must match (computed from the URDF; "toes", "left" etc. are the robot's own):
+**Joints, one at a time** (run 3 judges name, sign and whether `dq` agrees with the change of `q`). Expected, computed from the URDF; "toes", "left" etc. are the robot's own:
 | joint (both sides alike) | slots left / right | a positive angle means |
 |---|---|---|
 | hip pitch | 0 / 6 | leg backward |
@@ -57,4 +70,4 @@ build/release-sdk2/apps/g1_hw_observe --interface IFACE --seconds 180 --csv benc
 Zero: all joints at 0 is the straight-legged posture with the forearms pointing forward. A joint that reads more than 0.2 rad outside its URDF range is reported as a fault: wrong model, wrong map or an offset.
 
 ## After
-Keep both CSV files. Nothing that follows (the launch gate, any command) may start before every row above is answered, and each later step is authorized on its own (PLAN §13).
+Keep the folder. The results decide what is allowed next (`docs/HARDWARE_COMMISSIONING.md`, stage 1). **Nothing that commands the robot may start before every row above is answered and the owner has authorized that step.** Reading tells nothing about what the firmware does with a bad checksum, or when commands stop, or how strong and how fast the motors are.

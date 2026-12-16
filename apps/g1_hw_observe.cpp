@@ -1,10 +1,14 @@
 // g1_hw_observe: read-only look at a G1's rt/lowstate (M12, PLAN §13 step 4). It links no motor-command code.
-//   g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--csv FILE] [--mode-machine 4]
+//   g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--raw FILE] [--csv FILE] [--mode-machine 4]
+//   g1_hw_observe --interface IFACE --guide [--guide-seconds 6] [--raw FILE]     joint by joint, moved by hand (JointGuide)
+//   g1_hw_observe --replay FILE [--csv FILE]                                     the same report from a raw recording
+// --raw keeps every message as received (receive time and all 2092 bytes), so that later questions need no second session.
 // Reports what must be known before anything else is attempted: robot revision and ankle mode, checksum validity, tick rate
 // and gaps, who publishes states and who could command the motors (DDS discovery), joint map plausibility (every joint inside the model's range), orientation, motor fault codes, temperatures.
 // Subscribing sends no motor command, but DDS discovery does announce this computer on the named network.
 #include "dds_common.hpp"
 #include "humanoid_common/triple_buffer.hpp"
+#include "humanoid_hw/joint_guide.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
 #include "humanoid_hw/publisher_watch.hpp"
 #include "humanoid_hw/state_receiver.hpp"
@@ -12,14 +16,23 @@
 
 #include <cstdio>
 #include <exception>
+#include <algorithm>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using namespace hc;
 
+namespace {
+constexpr char kRawMagic[8] = {'H', 'C', 'L', 'O', 'W', 'S', 'T', '1'};  // then: int64 receive time [ns], LowStateImage (2092 bytes), ...
+}
+
 int main(int argc, char** argv) try {
-  std::string interface, csv_path;
+  std::string interface, csv_path, raw_path, replay_path;
+  bool guide = false;
+  double guide_seconds = 6.0;
   int domain = 0, mode_machine = hw::kModeMachine23DofRev10;
   double seconds = 10.0;
   for (int i = 1; i < argc; ++i) {
@@ -32,13 +45,19 @@ int main(int argc, char** argv) try {
     else if (a == "--domain") domain = std::stoi(next());
     else if (a == "--seconds") seconds = std::stod(next());
     else if (a == "--csv") csv_path = next();
+    else if (a == "--raw") raw_path = next();
+    else if (a == "--replay") replay_path = next();
+    else if (a == "--guide") guide = true;
+    else if (a == "--guide-seconds") guide_seconds = std::stod(next());
     else if (a == "--mode-machine") mode_machine = std::stoi(next());
     else {
-      std::fprintf(stderr, "usage: g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--csv FILE] [--mode-machine 4]\n");
+      std::fprintf(stderr, "usage: g1_hw_observe --interface IFACE [--domain 0] [--seconds 10] [--guide] [--raw FILE] [--csv FILE] [--mode-machine 4]\n       g1_hw_observe --replay FILE [--csv FILE]\n");
       return 2;
     }
   }
-  if (interface.empty()) {
+  const auto& instructions = hw::jointInstructions();
+  if (guide) seconds = 3.0 + guide_seconds * static_cast<double>(instructions.size());
+  if (interface.empty() && replay_path.empty()) {
     std::fprintf(stderr, "name the network interface: --interface IFACE\n");
     return 2;
   }
@@ -63,13 +82,20 @@ int main(int argc, char** argv) try {
     for (const auto& j : robot.jointNames()) std::fprintf(csv, ",q_%s,dq_%s,tau_%s", j.c_str(), j.c_str(), j.c_str());
     std::fprintf(csv, "\n");
   }
-  const auto capacity = static_cast<std::size_t>(1100.0 * seconds) + 100;
+  std::FILE* raw = raw_path.empty() ? nullptr : std::fopen(raw_path.c_str(), "wbx");  // never overwrites a recording
+  if (!raw_path.empty() && !raw) throw std::runtime_error("cannot create " + raw_path + " (it must not exist yet)");
+  if (raw) std::fwrite(kRawMagic, 1, sizeof kRawMagic, raw);
+  const auto capacity = static_cast<std::size_t>(1100.0 * std::max(seconds, replay_path.empty() ? 0.0 : 3600.0)) + 100;
   apps::Samples interval_ms(capacity), latency_us(capacity);
-  hw::PublisherWatch watch(domain, interface);
+  std::unique_ptr<hw::PublisherWatch> watch = replay_path.empty() ? std::make_unique<hw::PublisherWatch>(domain, interface) : nullptr;
   std::int64_t last_ns = 0;
   long seen = 0;
-  {
-    hw::LowStateObserver observer(domain, interface, [&](const hw::LowStateImage& m, std::int64_t t) {  // the only writer of everything above
+  // One message, live or replayed; live: on the SDK's receive thread, the only writer of everything above.
+  auto take = [&](const hw::LowStateImage& m, std::int64_t t) {
+      if (raw) {
+        std::fwrite(&t, sizeof t, 1, raw);
+        std::fwrite(&m, sizeof m, 1, raw);
+      }
       const std::uint32_t f = receiver.receive(m, t, obs);
       if (last_ns != 0) interval_ms.add(1e-6 * static_cast<double>(t - last_ns));
       last_ns = t;
@@ -88,8 +114,48 @@ int main(int argc, char** argv) try {
       }
       latest.back() = {m, obs, f, receiver.timing(), receiver.faultCounts()};
       latest.publish();
-    });
+  };
+  std::vector<std::string> guide_lines;
+  bool guide_ok = true;
+  if (!replay_path.empty()) {
+    std::FILE* f = std::fopen(replay_path.c_str(), "rb");
+    char magic[sizeof kRawMagic];
+    if (!f || std::fread(magic, 1, sizeof magic, f) != sizeof magic || std::memcmp(magic, kRawMagic, sizeof magic) != 0) throw std::runtime_error(replay_path + " is not a recording of this program");
+    std::int64_t t = 0;
+    hw::LowStateImage m;
+    while (std::fread(&t, sizeof t, 1, f) == 1 && std::fread(&m, sizeof m, 1, f) == 1) take(m, t), ++seen;
+    std::fclose(f);
+    std::printf("replayed %ld messages from %s\n", seen, replay_path.c_str());
+  } else {
+    hw::LowStateObserver observer(domain, interface, take);
     const std::int64_t t0 = hw::monotonicNs();
+    if (guide) {
+      std::printf("Motors without torque, robot supported. Each joint gets %.0f s: move it once in the direction named, then back.\n", guide_seconds);
+      apps::sleepUntil(t0 + 3000000000);
+      if (!latest.update()) throw std::runtime_error("no message on rt/lowstate");
+      for (std::size_t j = 0; j < instructions.size(); ++j) {
+        const std::string name = instructions[j].joint;
+        const int expected = static_cast<int>(std::find(robot.jointNames().begin(), robot.jointNames().end(), name) - robot.jointNames().begin());
+        std::printf("%2zu/%zu  %-27s %s ... ", j + 1, instructions.size(), name.c_str(), instructions[j].positive);
+        std::fflush(stdout);
+        hw::JointGuide g;
+        latest.update();
+        g.start(latest.front().obs.joints.q);
+        const std::int64_t end = hw::monotonicNs() + static_cast<std::int64_t>(1e9 * guide_seconds);
+        while (hw::monotonicNs() < end) {
+          apps::sleepUntil(hw::monotonicNs() + 5000000);
+          if (latest.update()) g.sample(latest.front().obs.joints.q, latest.front().obs.joints.dq), ++seen;
+        }
+        const hw::JointGuide::Result x = g.finish(expected);
+        static const char* const words[] = {"OK", "WRONG SIGN", "ANOTHER JOINT", "NO MOTION"};
+        char line[256];
+        std::snprintf(line, sizeof line, "%s%s%s %+.3f rad, next joint %.3f rad, velocity sign agrees %.0f %%", words[static_cast<int>(x.verdict)], x.moved >= 0 ? ": " : "",
+                      x.moved >= 0 ? robot.jointNames()[static_cast<std::size_t>(x.moved)].c_str() : "", x.excursion, x.second, 100.0 * x.velocity_agrees);
+        std::printf("%s\n", line);
+        guide_lines.push_back(name + ": " + line);
+        guide_ok = guide_ok && x.verdict == hw::JointGuide::Verdict::Correct && x.velocity_agrees > 0.8;
+      }
+    } else
     for (int s = 1; s <= static_cast<int>(std::ceil(seconds)); ++s) {
       apps::sleepUntil(t0 + static_cast<std::int64_t>(std::min(seconds, static_cast<double>(s)) * 1e9));
       if (!latest.update()) {
@@ -105,13 +171,15 @@ int main(int argc, char** argv) try {
   }  // the subscription ends here: the callback no longer runs
   latest.update();
   if (csv) std::fclose(csv);
-  const auto commanders = watch.publishers("rt/lowcmd"), reporters = watch.publishers("rt/lowstate");
-  std::printf("\npublishers on rt/lowstate: %zu, on rt/lowcmd: %zu%s\n", reporters.size(), commanders.size(), commanders.empty() ? "" : "  <- somebody can command the motors now");
+  if (raw) std::fclose(raw);
+  const auto commanders = watch ? watch->publishers("rt/lowcmd") : std::vector<hw::Publisher>{}, reporters = watch ? watch->publishers("rt/lowstate") : std::vector<hw::Publisher>{};
+  if (watch) std::printf("\npublishers on rt/lowstate: %zu, on rt/lowcmd: %zu%s\n", reporters.size(), commanders.size(), commanders.empty() ? "" : "  <- somebody can command the motors now");
   for (const auto* list : {&reporters, &commanders})
     for (const hw::Publisher& p : *list)
       std::printf("  %s: %s, participant %s, type %s\n", list == &commanders ? "rt/lowcmd " : "rt/lowstate", p.process.empty() ? "unnamed process" : p.process.c_str(), p.participant.c_str(),
                   p.type.c_str());
   if (seen == 0) return 1;
+  if (guide) std::printf("\njoints: %s\n", guide_ok ? "all 23 react with the model's name and sign" : "NOT all as the model says; see the lines above");
   const Received& r = latest.front();
   std::printf("\nfirmware version field: %u.%u | mode_machine %u (expected %d) | mode_pr %u (0: PR, serial ankles)\n", r.image.version[0], r.image.version[1],
               r.image.mode_machine, mode_machine, r.image.mode_pr);
@@ -133,7 +201,7 @@ int main(int argc, char** argv) try {
   }
   for (std::uint32_t b = 0; b < 16; ++b)
     if (r.counts[b] > 0) std::printf("fault \"%s\": %ld messages\n", hw::describeStateFaults(1u << b).c_str(), r.counts[b]);
-  return r.timing.used > 0 ? 0 : 1;
+  return r.timing.used > 0 && guide_ok ? 0 : 1;
 } catch (const std::exception& e) {
   std::fprintf(stderr, "%s: %s\n", argv[0], e.what());
   return 1;

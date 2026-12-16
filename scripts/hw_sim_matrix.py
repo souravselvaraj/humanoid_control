@@ -1,96 +1,173 @@
 #!/usr/bin/env python3
-"""The controller over DDS against the simulated robot, on loopback (M12, D-067): scenarios with the outcome expected of each.
+"""Acceptance scenarios of a frozen deployment over DDS against the simulated robot, on loopback (M12, D-067).
+The criteria are fixed in docs/DEPLOYMENT_ACCEPTANCE.md and only applied here.
 
-Usage: scripts/hw_sim_matrix.py OUT_DIR [--bin-dir build/release-sdk2/apps] [--only NAME,...] [--repeat 1]
-Two processes per scenario (g1_dds_plant, g1_dds_control), in real time, one scenario after the other. Expected:
-  nominal   the plant ends upright and never receives damping, the task is done, the supervisor stays nominal, and at most
-            0.5 % of the control periods are skipped
-  damped    the plant receives damping within the given time after the fault begins (falling afterwards is not a failure of
-            the link: nobody claims that damping keeps a robot standing)
-  refused   the controller never sends a command other than damping
+Usage: scripts/hw_sim_matrix.py OUT_DIR --deployment DIR [--only NAME,...] [--repeat 3] [--groups short,load,extended]
+                                [--control "extra arguments"] [--plant "extra arguments"] [--report-only]
+Two processes per scenario, in real time, one scenario after the other. Everything is judged from the ROBOT's logs where the
+robot can know it (scripts/hw_timing_report.py). Exit code 1 if any scenario fails.
 """
-import argparse, csv, os, re, signal, subprocess, time
+import argparse, json, os, re, signal, subprocess, sys, time
+
+sys.dont_write_bytecode = True
+import numpy as np
+from hw_timing_report import analyse, load
+from outage_paired import SENSORS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-C = sum((['--set', s] for s in ('mpc.foothold_input_reference=true', 'mpc.track_com=true', 'ekf.sole_flat_noise=0.3', 'ekf.accel_noise=0.1')), [])
-GAIT03 = sum((['--set', s] for s in ('gait.max_step=0.20', 'gait.t_swing=0.4', 'gait.t_double=0.25', 'mpc.iterations=2')), [])
-SENSORS = sum((['--set', f'simulation.{s}'] for s in ('noise_q=0.001', 'noise_dq=0.02', 'noise_gyro=0.001', 'noise_accel=0.02', 'noise_orientation=0.002')), [])
-# name, plant arguments, control arguments, expectation, [fault start s, longest time to damping s]
-S = [('stand', [], [], 'nominal', None),
-     ('stand_noise', SENSORS, [], 'nominal', None),
-     ('walk_0.1', [], ['--vx', '0.1'], 'nominal', None),
-     ('walk_0.1_noise', SENSORS, ['--vx', '0.1'], 'nominal', None),
-     ('sideways_noise', SENSORS, ['--vy', '0.05'], 'nominal', None),
-     ('turn_noise', SENSORS, ['--wz', '0.2'], 'nominal', None),
-     ('walk_0.3_profile_C', SENSORS, ['--vx', '0.3'] + C + GAIT03, 'nominal', None),
-     ('push_10Ns_standing', ['--push', '5', '0.1', '100', '0', '0'], [], 'nominal', None),
-     ('silence_6ms', ['--silence', '6', '0.006'], ['--vx', '0.1'], 'nominal', None),
-     ('silence_forever', ['--silence', '6', '99'], ['--vx', '0.1'], 'damped', (6.0, 0.016)),
-     ('frozen_stream', ['--freeze', '6', '99'], ['--vx', '0.1'], 'damped', (6.0, 0.016)),
-     ('corrupt_stream', ['--corrupt', '6', '99'], ['--vx', '0.1'], 'damped', (6.0, 0.016)),
-     ('control_stops', [], ['--vx', '0.1', '--kill-at', '6'], 'damped', (6.0, 0.030)),
-     ('control_stalls_30ms', [], ['--vx', '0.1', '--stall-at', '6', '30'], 'damped', (6.0, 0.045)),
-     ('operator_interrupt', [], ['--vx', '0.1'], 'damped', (5.0, 3.0)),  # SIGINT about 8 s after the start
-     ('torque_envelope_10pct', [], ['--torque-fraction', '0.1'], 'damped', (0.0, 0.1)),
-     ('wrong_robot', ['--mode-machine', '1', '--wait', '8'], [], 'refused', None)]
+MISSING, GAP_MS, MPC_P99_MS, TASK_SHARE = 0.005, 10.0, 16.0, 0.5   # DEPLOYMENT_ACCEPTANCE: N3, N4, N8, N6
+F = lambda kind, t0, dur, p=0: ['--fault', kind, str(t0), str(dur), str(p)]
+W = ['--vx', '0.1']
 
 
-def skipped_share(path, duration):
-    """Share of the 2 ms control periods without a control tick while the simulated robot was running."""
-    if not os.path.exists(path): return 1.0
-    t = [float(r['t']) for r in csv.DictReader(open(path)) if 0.1 < float(r['t']) < duration - 0.5]
-    return 1.0 - (len(t) - 1) / max(1, round((t[-1] - t[0]) / 0.002)) if len(t) > 1 else 1.0
+class Scenario:
+    def __init__(self, name, expect, control=(), plant=(), noise=False, at=None, within=None, duration=15.0, group='short', act=None, note='', load=None, control_duration=None, repeat=None):
+        self.__dict__.update(locals()); del self.__dict__['self']
 
 
-def nominal_until_end(control_log, duration):
-    m = re.search(r'supervisor left nominal operation at ([0-9.]+)', control_log)
-    return m is None or float(m.group(1)) > duration - 0.1  # the plant ends first; what follows is the lost link
+S = [Scenario('stand', 'nominal'),
+     Scenario('stand_noise', 'nominal', noise=True),
+     Scenario('step_noise', 'nominal', ['--step'], noise=True),
+     Scenario('walk_noise', 'nominal', W, noise=True),
+     Scenario('sideways_noise', 'nominal', ['--vy', '0.05'], noise=True),
+     Scenario('turn_noise', 'nominal', ['--wz', '0.2'], noise=True),
+     Scenario('start_and_stop_noise', 'nominal', W + ['--walk-at', '4', '--stop-at', '14'], noise=True, duration=20.0),
+     Scenario('robot_clock_200ppm', 'nominal', W, ['--clock-ppm', '200'], noise=True),
+     Scenario('push_5Ns_standing', 'nominal', [], ['--push', '6', '0.1', '50', '0', '0'], noise=True),
+     # observations that arrive late, damaged, twice or not at all, within what the supervisor bridges (D-050)
+     Scenario('gap_6ms', 'nominal', W, F('silence', 6, 0.006), noise=True),
+     Scenario('delayed_6ms', 'nominal', W, F('delay', 6, 0.5, 6), noise=True),
+     Scenario('every_10th_missing', 'nominal', W, F('drop', 6, 1.0, 10), noise=True),
+     Scenario('every_10th_corrupt', 'nominal', W, F('corrupt', 6, 1.0, 10), noise=True),
+     Scenario('every_one_twice', 'nominal', W, F('duplicate', 6, 2.0, 1), noise=True),
+     Scenario('control_stalls_5ms', 'nominal', W + ['--stall-at', '6', '5'], noise=True),
+     # beyond it: damping at the robot in time, and nothing but damping afterwards
+     Scenario('silence', 'damped', W, F('silence', 6, 99), noise=True, at=6.0, within=0.016),
+     Scenario('frozen_stream', 'damped', W, F('freeze', 6, 99), noise=True, at=6.0, within=0.016),
+     Scenario('corrupt_stream', 'damped', W, F('corrupt', 6, 99, 1), noise=True, at=6.0, within=0.016),
+     Scenario('delayed_14ms', 'damped', W, F('delay', 6, 99, 14), noise=True, at=6.0, within=0.016),
+     Scenario('every_3rd_missing', 'escalated', W, F('drop', 6, 99, 3), noise=True, at=6.0, within=0.5),
+     Scenario('control_stops', 'damped', W + ['--kill-at', '6'], noise=True, at=6.0, within=0.030),
+     Scenario('control_stalls_30ms', 'damped', W + ['--stall-at', '6', '30'], noise=True, at=6.0, within=0.045),
+     Scenario('command_nan', 'damped', W + ['--inject', 'nan', '6'], noise=True, at=6.0, within=0.016),
+     Scenario('command_torque', 'damped', W + ['--inject', 'torque', '6'], noise=True, at=6.0, within=0.016),
+     Scenario('command_gain', 'damped', W + ['--inject', 'gain', '6'], noise=True, at=6.0, within=0.016),
+     Scenario('command_position', 'damped', W + ['--inject', 'position', '6'], noise=True, at=6.0, within=0.016),
+     Scenario('operator_interrupt', 'damped', W, noise=True, act=('control', signal.SIGINT, 8.0), within=0.050),
+     Scenario('terminated', 'damped', W, noise=True, act=('control', signal.SIGTERM, 8.0), within=0.050),
+     Scenario('normal_end', 'damped', W, noise=True, control_duration=8.0, at=8.0, within=0.050),
+     Scenario('second_controller', 'damped', W, noise=True, act=('second', None, 8.0), within=1.0),
+     Scenario('killed', 'documented', W, noise=True, act=('control', signal.SIGKILL, 8.0), note='a killed process cannot end with damping: the firmware decides'),
+     # never starts
+     Scenario('wrong_robot', 'refused', [], ['--mode-machine', '1', '--wait', '25']),
+     Scenario('wrong_ankle_mode', 'refused', [], ['--mode-pr', '1', '--wait', '25']),
+     # beside other work (loads of scripts/hw_stall_study.py)
+     Scenario('cpu_load', 'nominal', W, noise=True, duration=20.0, group='load', load='cpu8'),
+     Scenario('memory_pressure', 'nominal', W, noise=True, duration=20.0, group='load', load='fill2000'),
+     Scenario('allocation_churn', 'nominal', W, noise=True, duration=20.0, group='load', load='alloc6'),
+     # long
+     Scenario('stand_10min', 'nominal', noise=True, duration=600.0, group='extended', repeat=1),
+     Scenario('walk_10min', 'nominal', W, ['--clock-ppm', '100'], noise=True, duration=600.0, group='extended', repeat=1)]
+
+
+def run(s, rep, a):
+    from hw_stall_study import Load, thermal, vm
+    base = os.path.join(a.out, f'{s.name}_{rep}')
+    noise = sum((['--set', f'simulation.{k}={v}'] for k, v in SENSORS.items()), ['--set', f'simulation.seed={1001 + rep}']) if s.noise else []
+    plant = [f'{a.bin_dir}/g1_dds_plant', '--duration', str(s.duration), '--log', base] + list(s.plant) + noise + a.plant.split()
+    control = [f'{a.bin_dir}/g1_dds_control', '--deployment', a.deployment, '--duration', str(s.control_duration or s.duration + 5), '--log', base] + list(s.control) + a.control.split()
+    extra = Load(s.load, False) if s.load else None
+    if extra: time.sleep(3)
+    v0, act_ns = vm(), None
+    with open(base + '.plant.txt', 'w') as fp, open(base + '.control.txt', 'w') as fc, open(base + '.second.txt', 'w') as f2:
+        p = subprocess.Popen(plant, stdout=fp, stderr=fp, cwd=ROOT); c = subprocess.Popen(control, stdout=fc, stderr=fc, cwd=ROOT); second = None
+        if s.act:
+            who, sig, after = s.act
+            time.sleep(after)
+            act_ns = time.monotonic_ns()
+            if who == 'control': c.send_signal(sig)
+            else: second = subprocess.Popen(control[:control.index('--log')] + ['--vx', '0.1'], stdout=f2, stderr=f2, cwd=ROOT)
+        p.wait(timeout=s.duration + 90); c.wait(timeout=60)
+        if second: second.wait(timeout=60)
+    v1 = vm()
+    if extra: extra.stop()
+    info = dict(act_ns=act_ns, control_exit=c.returncode, second_exit=second.returncode if second else None, seed=1001 + rep if s.noise else None, plant=plant, control=control,
+                major_faults_system=v1['pgmajfault'] - v0['pgmajfault'], temp=thermal([3]).get('temp_x86_pkg_temp'))
+    json.dump(info, open(base + '.run.json', 'w'), indent=1)
+
+
+def judge(s, rep, a):
+    """(passed, why not, one line of facts)"""
+    base = os.path.join(a.out, f'{s.name}_{rep}')
+    info = json.load(open(base + '.run.json')); pt, ct = open(base + '.plant.txt').read(), open(base + '.control.txt').read()
+    bad, num = [], lambda pat, t=pt: (lambda m: float(m.group(1)) if m else None)(re.search(pat, t))
+    released = '# released' in pt
+    if s.expect == 'refused':
+        if released: bad.append('the controller commanded a robot it must refuse')
+        if info['control_exit'] != 1: bad.append(f"exit code {info['control_exit']} instead of 1")
+        return not bad, bad, ct.strip().splitlines()[-1][:140]
+    if not released: return False, ['never released: ' + (ct.strip().splitlines() or ['no output'])[-1][:120]], ''
+    for what in ('with a bad checksum', 'not finite', "beyond the URDF's torque limits"):  # R1, in every scenario
+        n = num(re.escape(what) + r' (\d+)')
+        if n is None or n > 0: bad.append(f'commands {what}: {n}')
+    com, pub = load(base + '.commands.csv'), load(base + '.published.csv')
+    t0 = pub['planned_ns'][pub['t'] > 0][0] - 1_000_000  # the release, in host time
+    damp = np.where(com['damping'] == 1)[0]
+    first = None if not len(damp) else (com['receive_ns'][damp[0]] - t0) * 1e-9
+    latched = not len(damp) or bool((com['damping'][damp[0]:] == 1).all())
+    sup = num(r'supervisor left nominal operation at ([0-9.]+)', ct)
+    fell = num(r'FELL at ([0-9.]+)')
+    facts = f"damping {'none' if first is None else f'{first:.3f} s'}, {'upright' if fell is None else f'fell {fell:.2f} s'}"
+    if s.expect == 'nominal':
+        if fell is not None: bad.append('N1 fell')
+        if len(damp): bad.append('N2 damping')
+        r = analyse(base)
+        json.dump(r, open(base + '.timing.json', 'w'), indent=1)
+        if r['missing_commands'] > MISSING: bad.append(f"N3 missing commands {100 * r['missing_commands']:.2f} %")
+        if r['command_interval_ms']['max'] > GAP_MS: bad.append(f"N4 command gap {r['command_interval_ms']['max']:.1f} ms")
+        if sup is not None and sup < s.duration - 0.1: bad.append(f'N5 supervisor left nominal operation at {sup:.2f} s')
+        moving = s.duration - 4.0 if '--walk-at' not in s.control else float(s.control[s.control.index('--stop-at') + 1]) - float(s.control[s.control.index('--walk-at') + 1]) - 2.0
+        arg = lambda k: float(s.control[s.control.index(k) + 1]) if k in s.control else 0.0
+        for k, pat in (('--vx', r'final position x ([-0-9.]+)'), ('--vy', r'final position x [-0-9.]+ y ([-0-9.]+)'), ('--wz', r'heading ([-0-9.]+)')):
+            if arg(k) and num(pat) < TASK_SHARE * arg(k) * moving: bad.append(f'N6 task: {num(pat)} of {arg(k) * moving:.2f}')
+        steps = num(r'steps (\d+)', ct)
+        if '--step' in s.control and steps < 4: bad.append(f'N6 only {steps} steps')
+        c = r['consistency']
+        if not (r['counts_agree'] and c['controller_time_advances'] and c['state_never_from_the_future'] and c['commands_numbered_without_gap'] and c['catch_up_ticks'] == 0): bad.append(f'N7 consistency {c}')
+        if abs(c['t_minus_host_last_tenth_ms'] - c['t_minus_host_first_tenth_ms']) > 1.0: bad.append('N7 clock drift')
+        if r['mpc_ms']['request to publication']['p99'] > MPC_P99_MS: bad.append(f"N8 MPC P99 {r['mpc_ms']['request to publication']['p99']:.1f} ms")
+        facts += (f" | {r['control_hz']:.2f} Hz, missing {100 * r['missing_commands']:.3f} %, gap max {r['command_interval_ms']['max']:.1f} ms, state to command P99 {r['stages_ms']['state sent to its command received']['p99']:.2f}, "
+                  f"MPC P99 {r['mpc_ms']['request to publication']['p99']:.1f}, over 20 ms {r['mpc']['over_20_ms']}, rejected {r['mpc']['rejected']}, WBC failures {r['wbc_failures']}")
+    elif s.expect in ('damped', 'escalated'):
+        at = s.at if s.at is not None else (info['act_ns'] - t0) * 1e-9
+        when = first if s.expect == 'damped' else min(x for x in (first, sup, 1e9) if x is not None)
+        if when is None or when > 1e8: bad.append('D1 no reaction')
+        elif not -0.003 <= when - at <= s.within: bad.append(f'D1 after {1e3 * (when - at):.1f} ms (allowed {1e3 * s.within:.0f})')
+        else: facts += f', {1e3 * (when - at):.1f} ms after the event'
+        if not latched: bad.append('D2 an active command after damping')
+        if s.name == 'second_controller' and info['second_exit'] != 1: bad.append(f"D3 the second controller exited with {info['second_exit']}")
+    return not bad, bad, facts
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('out'); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps')); ap.add_argument('--only', default='')
-    ap.add_argument('--repeat', type=int, default=1); ap.add_argument('--duration', type=float, default=15.0); ap.add_argument('--control', default='', help='extra arguments for g1_dds_control')
-    ap.add_argument('--control-prefix', default='', help='e.g. "systemd-run --user --scope -q -p CPUWeight=10000"')
-    ap.add_argument('--plant-prefix', default='', help='e.g. "taskset -c 1": the simulated robot has its own computer in reality')
-    ap.add_argument('--deployment', default='', help='run a frozen configuration: the scenarios that override nothing')
+    ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2/apps')); ap.add_argument('--only', default='')
+    ap.add_argument('--groups', default='short'); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--control', default=''); ap.add_argument('--plant', default='')
+    ap.add_argument('--report-only', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    failed = 0
-    for name, plant, control, expect, when in S:
-        if a.only and name not in a.only.split(','): continue
-        if a.deployment:
-            if '--set' in control or '--torque-fraction' in control: continue
-            control = control + ['--deployment', a.deployment]
-        for k in range(a.repeat):
-            base = os.path.join(a.out, f'{name}_{k}')
-            with open(base + '.plant.txt', 'w') as fp, open(base + '.control.txt', 'w') as fc:
-                p = subprocess.Popen(a.plant_prefix.split() + [f'{a.bin_dir}/g1_dds_plant', '--duration', str(a.duration)] + plant, stdout=fp, stderr=fp, cwd=ROOT)
-                c = subprocess.Popen(a.control_prefix.split() + [f'{a.bin_dir}/g1_dds_control', '--duration', str(a.duration + 5), '--csv', base + '.csv'] + control + a.control.split(), stdout=fc, stderr=fc, cwd=ROOT)
-                if name == 'operator_interrupt':
-                    time.sleep(8)
-                    c.send_signal(signal.SIGINT)
-                p.wait(timeout=a.duration + 60); c.wait(timeout=60)
-            tp, tc = open(base + '.plant.txt').read(), open(base + '.control.txt').read()
-            released = '# released' in tp
-            fell = re.search(r'FELL at ([0-9.]+)', tp); damp = re.search(r'damping received first at ([0-9.]+)', tp)
-            x = re.search(r'final position x ([-0-9.]+)', tp); cert = re.search(r'commands certified (\d+), damped (\d+)(?: \| certifier disarmed at ([0-9.]+) s)? \((.*)\)', tc)
-            bad = re.search(r'bad checksum (\d+)', tp)
-            walked = float(x.group(1)) if x else 0.0
-            vx = float(control[control.index('--vx') + 1]) if '--vx' in control else 0.0
-            # nominal includes doing the task: at least half of the commanded distance after the first 4 s, supervisor never past Degraded
-            skipped = skipped_share(base + '.csv', a.duration)
-            if expect == 'nominal': ok = released and not fell and not damp and walked >= 0.5 * vx * (a.duration - 4.0) and nominal_until_end(tc, a.duration) and skipped <= 0.005
-            elif expect == 'damped': ok = bool(damp) and 0.0 <= float(damp.group(1)) - when[0] <= when[1]
-            else: ok = not released
-            if bad and int(bad.group(1)): ok = False
-            failed += not ok
-            if expect == 'nominal': name_ = f'{name} ({100 * skipped:.2f} % of ticks skipped)'
-            else: name_ = name
-            print(f"{'ok  ' if ok else 'FAIL'} {name_:48s} expected {expect:8s} | {'released' if released else 'never released':14s} | x {x.group(1) if x else '-':>7s} m | "
-                  f"{'fell at ' + fell.group(1) if fell else 'upright' if released else '-':14s} | damping {damp.group(1) + ' s' if damp else 'none':9s} | certifier: {cert.group(4) if cert else tc.strip().splitlines()[-1][:110]}", flush=True)
-            time.sleep(0.5)
-    print(f'{failed} scenario(s) not as expected')
+    chosen = [s for s in S if (s.name in a.only.split(',') if a.only else s.group in a.groups.split(','))]
+    table, failed = [], 0
+    for s in chosen:
+        for k in range(s.repeat or a.repeat):
+            if not a.report_only: run(s, k, a); time.sleep(0.5)
+            ok, why, facts = judge(s, k, a)
+            word = 'NOTE' if s.expect == 'documented' else 'PASS' if ok else 'FAIL'
+            failed += word == 'FAIL'
+            table.append(dict(scenario=s.name, repeat=k, expected=s.expect, result=word, why=why, facts=facts, note=s.note))
+            print(f"{word} {s.name:22s} {k} {s.expect:10s} | {facts}{' | ' + '; '.join(why) if why and word == 'FAIL' else ''}{' | ' + s.note if s.note else ''}", flush=True)
+    json.dump(table, open(os.path.join(a.out, 'acceptance.json'), 'w'), indent=1)
+    print(f'{failed} of {len(table)} runs failed')
     return 1 if failed else 0
 
 

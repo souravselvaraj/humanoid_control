@@ -64,6 +64,8 @@ struct WireRecord {
   std::int64_t stamp_ns = 0, taken_ns = 0, certified_ns = 0, sent_ns = 0;
   std::uint32_t faults = 0;
   bool damping = false;
+  int slot = -1, torque_slot = -1, step_slot = -1;   // of the certificate: at fault, highest torque, largest change
+  double torque_ratio = 0.0, step_ratio = 0.0;
   ThreadCounters thread;          // the writer thread
 };
 

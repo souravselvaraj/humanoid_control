@@ -67,6 +67,8 @@ struct Certificate {
   std::uint32_t faults = 0;   // of this command
   int slot = -1;              // the first slot at fault
   double max_torque_ratio = 0.0;  // predicted |torque| / tau_max over the slots
+  double max_step_ratio = 0.0;    // largest change of a predicted torque since the previous command / tau_max
+  int torque_slot = -1, step_slot = -1;  // where these two are
 };
 
 class CommandCertifier {

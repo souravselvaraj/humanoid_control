@@ -123,9 +123,19 @@ std::uint32_t CommandCertifier::check(const LowCmdImage& c, const CommandStamp& 
     const double tau = static_cast<double>(m.tau) + static_cast<double>(m.kp) * (static_cast<double>(m.q) - static_cast<double>(x.q)) +
                        static_cast<double>(m.kd) * (static_cast<double>(m.dq) - static_cast<double>(x.dq));
     const double ratio = std::abs(tau) / static_cast<double>(l.tau_max);
-    out.max_torque_ratio = std::isfinite(ratio) ? std::max(out.max_torque_ratio, ratio) : 1e9;
+    if (!(ratio <= out.max_torque_ratio)) {
+      out.max_torque_ratio = std::isfinite(ratio) ? ratio : 1e9;
+      out.torque_slot = i;
+    }
     if (!(ratio <= 1.0)) fault(kCmdTorque, i);
-    if (have_last_ && !(std::abs(tau - torque_[k]) <= s_.max_torque_step * static_cast<double>(l.tau_max))) fault(kCmdTorqueStep, i);
+    if (have_last_) {
+      const double step = std::abs(tau - torque_[k]) / static_cast<double>(l.tau_max);
+      if (!(step <= out.max_step_ratio)) {
+        out.max_step_ratio = std::isfinite(step) ? step : 1e9;
+        out.step_slot = i;
+      }
+      if (!(step <= s_.max_torque_step)) fault(kCmdTorqueStep, i);
+    }
     torque_[k] = tau;
   }
   return f;

@@ -164,7 +164,8 @@ void DdsRobotIO::writerLoop() {
       std::int64_t certified_ns = 0;
       const Certificate r = channel_->send(out, c.stamp, now, &certified_ns);
       if (wire_log_.size() < wire_log_.capacity())
-        wire_log_.push_back({c.stamp.seq, c.stamp.t_ns, now, certified_ns, monotonicNs(), r.faults, CommandCertifier::isDamping(out), threadCounters()});
+        wire_log_.push_back({c.stamp.seq, c.stamp.t_ns, now, certified_ns, monotonicNs(), r.faults, CommandCertifier::isDamping(out), r.slot, r.torque_slot, r.step_slot, r.max_torque_ratio, r.max_step_ratio,
+                             threadCounters()});
       last_faults_.store(r.faults, std::memory_order_relaxed);
       if (r.passed) certified_.fetch_add(1, std::memory_order_relaxed);
       else damped_.fetch_add(1, std::memory_order_relaxed);

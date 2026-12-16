@@ -2,7 +2,9 @@
 // rt/lowstate, obeys rt/lowcmd. Loopback only. Not a model of the firmware: what that does with a bad checksum or when
 // commands stop is unknown; here a bad checksum is ignored and the last command is held.
 //   g1_dds_plant [--domain 77] [--duration 20] [--config simulation.conf] [--set simulation.key=value ...] [--publish-ms 2]
-//                [--push T0 DUR FX FY FZ] [--mode-machine 4] [--clock-ppm P] [--cpu C] [--mlock] [--log PREFIX]
+//                [--push T0 DUR FX FY FZ] [--mode-machine 4] [--mode-pr 0] [--clock-ppm P] [--cpu C] [--mlock] [--log PREFIX]
+//                [--show-joints T0 S]   while held still: each joint in slot order moves once in S seconds, from T0 after the
+//                                       start (to rehearse g1_hw_observe --guide)
 //                [--fault KIND T0 DUR PARAM] ...   on the published states, from T0 for DUR seconds:
 //                    silence 0      none sent                     freeze 0       the same message again and again
 //                    drop N         every Nth one missing         duplicate N    every Nth one sent twice
@@ -42,9 +44,9 @@ using namespace hc;
 int main(int argc, char** argv) try {
   std::string config = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf";
   std::vector<std::string> overrides;
-  int domain = 77, mode_machine = hw::kModeMachine23DofRev10, publish_ms = 2;
+  int domain = 77, mode_machine = hw::kModeMachine23DofRev10, mode_pr = 0, publish_ms = 2;
   double duration = 20.0, wait_s = 30.0;
-  double push[5] = {-1, 0, 0, 0, 0}, clock_ppm = 0.0;
+  double push[5] = {-1, 0, 0, 0, 0}, clock_ppm = 0.0, show[2] = {-1, 0};
   int cpu = -1;
   bool lock_memory = false;
   std::string log_prefix;
@@ -69,6 +71,7 @@ int main(int argc, char** argv) try {
     else if (a == "--set") overrides.push_back(next());
     else if (a == "--publish-ms") publish_ms = std::stoi(next());
     else if (a == "--mode-machine") mode_machine = std::stoi(next());
+    else if (a == "--mode-pr") mode_pr = std::stoi(next());
     else if (a == "--log") log_prefix = next();
     else if (a == "--clock-ppm") clock_ppm = std::stod(next());
     else if (a == "--cpu") cpu = std::stoi(next());
@@ -84,6 +87,7 @@ int main(int argc, char** argv) try {
       faults.push_back(f);
     }
     else if (a == "--push") many(push, 5);
+    else if (a == "--show-joints") many(show, 2);
     else throw std::runtime_error("unknown option " + a);
   }
   common::Config cfg = common::Config::fromFile(config);
@@ -168,7 +172,9 @@ int main(int argc, char** argv) try {
   const std::int64_t wait_end = next + static_cast<std::int64_t>(1e9 * wait_s);
   bool have_command = false, damping = true, fell = false;
   double t_fall = -1.0, t_damping = -1.0, max_tilt = 0.0, t = 0.0;
-  long overruns = 0;
+  long overruns = 0, not_finite = 0, beyond_limits = 0;
+  Eigen::VectorXd asked(robot.kNj);
+  const Eigen::VectorXd no_limit = Eigen::VectorXd::Constant(robot.kNj, 1e12);
   for (long step = 0;; ++step) {
     if (commands.update()) {
       const hw::LowCmdImage& c = commands.front().image;
@@ -180,6 +186,14 @@ int main(int argc, char** argv) try {
       }
       if (released && damping && t_damping < 0.0) t_damping = sim.time();
       hw::unpackCommand(c, slots, cmd);
+      // The robot's own opinion of the command, independent of the certifier: finite, and within the URDF's torque limits at
+      // the true joint state (without the clamp of the simulated motors).
+      const bool finite = cmd.q_des.allFinite() && cmd.dq_des.allFinite() && cmd.kp.allFinite() && cmd.kd.allFinite() && cmd.tau_ff.allFinite();
+      if (!finite) ++not_finite;
+      else if (!damping) {
+        common::motorTorque(cmd, sim.observe().joints.q, sim.observe().joints.dq, no_limit, asked);
+        if (((asked.array().abs() - robot.limits().effort.array()) > 1e-3).any()) ++beyond_limits;
+      }
       have_command = true;
     }
     if (released && have_command) {
@@ -199,6 +213,16 @@ int main(int argc, char** argv) try {
         state.version = {0, 0};
         state.tick = tick;
         hw::packState(o, slots, static_cast<std::uint8_t>(mode_machine), state);
+        state.mode_pr = static_cast<std::uint8_t>(mode_pr);
+        if (!released && show[0] >= 0.0) {  // a hand moves one joint: out and back in the middle half of its time
+          const double since = 1e-3 * static_cast<double>(step) - show[0], in = std::fmod(std::max(0.0, since), show[1]) / show[1];
+          const auto j = static_cast<std::size_t>(std::max(0.0, since) / show[1]);
+          if (since >= 0.0 && j < slots.size() && in > 0.25 && in < 0.75) {
+            auto& m = state.motor[static_cast<std::size_t>(slots[j])];  // the model's joint order is the slot order
+            m.q += static_cast<float>(0.2 * std::sin(2.0 * M_PI * (in - 0.25)));
+            m.dq += static_cast<float>(0.2 * 2.0 * M_PI / show[1] * std::cos(2.0 * M_PI * (in - 0.25)));
+          }
+        }
       }
       if (released) ++per_state[std::min(2, commands_since_state.exchange(0))];
       else commands_since_state = 0;
@@ -249,12 +273,13 @@ int main(int argc, char** argv) try {
   }
   channel.reset();  // no more callbacks: the samples are ours
   const auto g = sim.groundTruth();
+  const double heading = std::atan2(2.0 * (g.q(6) * g.q(5) + g.q(3) * g.q(4)), 1.0 - 2.0 * (g.q(4) * g.q(4) + g.q(5) * g.q(5)));
   std::printf("plant result: %s", fell ? "FELL" : "upright");
   if (fell) std::printf(" at %.3f s", t_fall);
-  std::printf(" | %.2f s simulated | final position x %.3f y %.3f z %.3f m | largest tilt %.3f rad | %s", sim.time(), g.q(0), g.q(1), g.q(2), max_tilt,
+  std::printf(" | %.2f s simulated | final position x %.3f y %.3f z %.3f m, heading %.3f rad | largest tilt %.3f rad | %s", sim.time(), g.q(0), g.q(1), g.q(2), heading, max_tilt,
               t_damping >= 0.0 ? "damping received first at " : "no damping received");
   if (t_damping >= 0.0) std::printf("%.3f s", t_damping);
-  std::printf("\ncommands received %ld, with a bad checksum %ld | steps that started more than 1 ms late %ld\n", received.load(), bad_checksum.load(), overruns);
+  std::printf("\ncommands received %ld, with a bad checksum %ld, not finite %ld, beyond the URDF's torque limits %ld | steps that started more than 1 ms late %ld\n", received.load(), bad_checksum.load(), not_finite, beyond_limits, overruns);
   const long states = per_state[0] + per_state[1] + per_state[2];
   std::printf("commands per state sent: none %ld (%.3f %%), one %ld, more %ld | robot clock %+.0f ppm\n", per_state[0],
               100.0 * static_cast<double>(per_state[0]) / std::max(1.0, static_cast<double>(states)), per_state[1], per_state[2], clock_ppm);

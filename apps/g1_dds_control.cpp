@@ -191,13 +191,21 @@ int main(int argc, char** argv) try {
     init.q(2) = -0.5 * (left + right);
   }
   ctl.initialize(init);
-  // The pacing assumes one state per 2 ms, or a multiple of that rate.
-  {
-    const double rate = 1e3 / io.link().timing.mean_interval_ms, multiple = std::max(1.0, std::round(rate / 500.0));
-    if (std::abs(rate / (500.0 * multiple) - 1.0) > 0.02) {
-      std::printf("the robot sends %.1f states per s; a multiple of 500 is needed, refusing to start\n", rate);
-      return 1;
-    }
+  // The pacing needs one state per 2 ms, or a multiple of that rate. Judged on half a second of the stream, because the first
+  // messages can arrive in a burst; up to 5 s for a stream that settles.
+  double rate = 0.0;
+  bool steady = false;
+  for (int attempt = 0; attempt < 10 && !steady && !interrupted; ++attempt) {
+    const hw::StreamTiming a = io.link().timing;
+    apps::sleepUntil(hw::monotonicNs() + 500000000);
+    const hw::StreamTiming b = io.link().timing;
+    rate = b.last_ns > a.last_ns ? 1e9 * static_cast<double>(b.received - a.received) / static_cast<double>(b.last_ns - a.last_ns) : 0.0;
+    const double multiple = std::max(1.0, std::round(rate / 500.0));
+    steady = std::abs(rate / (500.0 * multiple) - 1.0) <= 0.02;
+  }
+  if (!steady) {
+    std::printf("the robot sends %.1f states per s; a multiple of 500 is needed, refusing to start\n", rate);
+    return 1;
   }
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
@@ -386,10 +394,10 @@ int main(int argc, char** argv) try {
                    x.thread.minor_faults, x.thread.involuntary_switches);
     }
     std::fclose(f);
-    f = open(".wire.csv", "command,stamp_ns,taken_ns,certified_ns,sent_ns,faults,damping,majflt,minflt,nivcsw");
+    f = open(".wire.csv", "command,stamp_ns,taken_ns,certified_ns,sent_ns,faults,damping,slot,torque_slot,torque_ratio,step_slot,step_ratio,majflt,minflt,nivcsw");
     for (const hw::WireRecord& x : io.wireLog())
-      std::fprintf(f, "%llu,%lld,%lld,%lld,%lld,0x%x,%d,%ld,%ld,%ld\n", static_cast<unsigned long long>(x.seq), ns(x.stamp_ns), ns(x.taken_ns), ns(x.certified_ns), ns(x.sent_ns), x.faults,
-                   x.damping, x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches);
+      std::fprintf(f, "%llu,%lld,%lld,%lld,%lld,0x%x,%d,%d,%d,%.4f,%d,%.4f,%ld,%ld,%ld\n", static_cast<unsigned long long>(x.seq), ns(x.stamp_ns), ns(x.taken_ns), ns(x.certified_ns), ns(x.sent_ns), x.faults,
+                   x.damping, x.slot, x.torque_slot, x.torque_ratio, x.step_slot, x.step_ratio, x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches);
     std::fclose(f);
   }
   if (!envelope_path.empty()) {

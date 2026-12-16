@@ -1,6 +1,7 @@
 // The SDK-free hardware layer (M12): message images and checksum, slot map, state decoding, and the independent command
 // certifier. Nothing here opens a network connection.
 #include "humanoid_hw/command_certifier.hpp"
+#include "humanoid_hw/joint_guide.hpp"
 #include "humanoid_hw/state_receiver.hpp"
 #include "humanoid_hw/wire.hpp"
 #include "humanoid_model/robot_model.hpp"
@@ -440,4 +441,33 @@ TEST(HwCertifier, NothingOutsideTheEnvelopeEverLeaves) {
   std::printf("  [certifier] 200000 corrupted commands with valid checksums: %ld harmless ones passed, all others became damping\n", passed);
   EXPECT_GT(passed, 0);
   EXPECT_LT(passed, 200000);
+}
+
+// The guided read-only session: which joint moved, and which way.
+TEST(HwGuide, NamesTheJointAndTheSign) {
+  ASSERT_EQ(jointInstructions().size(), 23u);
+  for (std::size_t j = 0; j < 23; ++j) EXPECT_EQ(slotOf(jointInstructions()[j].joint), slotsOf(robot().jointNames())[j]);  // all 23, in slot order
+  auto play = [](int joint, double amplitude, double velocity_sign, double disturbance) {
+    JointGuide g;
+    Eigen::VectorXd q = Eigen::VectorXd::Zero(23), dq = q;
+    g.start(q);
+    for (int i = 0; i <= 400; ++i) {
+      const double phase = M_PI * i / 400.0;
+      q(joint) = amplitude * std::sin(phase);
+      dq(joint) = velocity_sign * amplitude * std::cos(phase);
+      q((joint + 5) % 23) = disturbance * std::sin(phase);
+      g.sample(q, dq);
+    }
+    return g;
+  };
+  auto r = play(3, 0.4, 1.0, 0.02).finish(3);
+  EXPECT_EQ(r.verdict, JointGuide::Verdict::Correct);
+  EXPECT_NEAR(r.excursion, 0.4, 1e-3);
+  EXPECT_NEAR(r.second, 0.02, 1e-3);
+  EXPECT_GT(r.velocity_agrees, 0.97);
+  EXPECT_EQ(play(3, -0.4, 1.0, 0.02).finish(3).verdict, JointGuide::Verdict::WrongSign);
+  EXPECT_EQ(play(9, 0.4, 1.0, 0.02).finish(3).verdict, JointGuide::Verdict::OtherJoint);
+  EXPECT_EQ(play(9, 0.4, 1.0, 0.02).finish(3).moved, 9);
+  EXPECT_EQ(play(3, 0.03, 1.0, 0.0).finish(3).verdict, JointGuide::Verdict::NoMotion);
+  EXPECT_LT(play(3, 0.4, -1.0, 0.0).finish(3).velocity_agrees, 0.03);  // an inverted velocity is seen too
 }
