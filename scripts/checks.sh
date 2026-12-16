@@ -36,8 +36,10 @@ if [ "$MODE" = suite ]; then uv run --locked ctest --test-dir "$B" -j 2 > "$B/te
 export TSAN_OPTIONS="halt_on_error=0 suppressions=$R/tests/tsan_dds.supp" UBSAN_OPTIONS=print_stacktrace=1 ASAN_OPTIONS=detect_leaks=0
 bad=0
 for t in $T; do
-  $([ "$MODE" = tsan ] && echo setarch x86_64 -R) "$B/tests/$t" > "$B/$t.log" 2>&1 || bad=1
+  $([ "$MODE" = tsan ] && echo setarch x86_64 -R) "$B/tests/$t" > "$B/$t.log" 2>&1
   n=$(grep -cE "WARNING: ThreadSanitizer|ERROR: AddressSanitizer|runtime error" "$B/$t.log"); ours=$(grep -E "^    #[0-3] .*hc::" "$B/$t.log" | wc -l)
   echo "$t: $(grep -E '^\[  (PASSED|FAILED)' "$B/$t.log" | head -1), reports $n (with our code in the top frames: $ours)"
+  # A failed or unfinished test, or a report of our own. ThreadSanitizer also reports the SDK's own threads (D-067).
+  grep -q "^\[  PASSED  \]" "$B/$t.log" && ! grep -q "^\[  FAILED  \]" "$B/$t.log" && [ "$ours" -eq 0 ] && { [ "$n" -eq 0 ] || [ "$MODE" = tsan ]; } || bad=1
 done
 exit $bad
