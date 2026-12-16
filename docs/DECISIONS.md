@@ -1866,7 +1866,7 @@ Largest CoM error on (a): 53 → 5 mm. WBC failures are isolated single ticks at
 
 **Verdict by the rule fixed beforehand: C does not become the shipped configuration.** "No more stops than S on every set" fails by one run, "no new fall in (e)" fails, and "no new WBC failures" fails literally. The rule is not reinterpreted after the fact.
 - *The stop:* seven consecutive RTI-1 plans rejected on the stance residual, then the bounded recovery; RTI-2 walks the same case with 0 rejections.
-- *The falls after sensing loss:* the escalation is the same in both arms; the joint hold that follows collapses more often with C (8 new, 3 fixed; a paired difference within chance, p ≈ 0.23). C sways the CoM further, as the footstep plan asks. Prolonged sensing loss stays unresolved (D-052).
+- *The falls after sensing loss:* the escalation is the same in both arms; the joint hold that follows collapses more often with C (8 new, 3 fixed; ~~a paired difference within chance, p ≈ 0.23~~ wrong, see D-068: with independent seeds C is worse). C sways the CoM further, as the footstep plan asks. Prolonged sensing loss stays unresolved (D-052).
 - *The backward push:* it lies at the threshold of the recovery step (D-044): with C the DCM passes the support polygon by 5 mm, the robot takes one step and stands 65 mm away; with S it does not step. Each change alone does the same under RTI-2.
 - **What is established:** with C and RTI-2 the robot walks at 0.2–0.4 m/s on noisy, biased sensors on 300 of 300 untouched runs; the shipped references do on 55.
 - **Status:** C is a validated *profile* (`mpc.foothold_input_reference`, `mpc.track_com`, `ekf.sole_flat_noise = 0.3`, `ekf.accel_noise = 0.1`), required above 0.1 m/s. Making it the default is the owner's decision.
@@ -1941,6 +1941,22 @@ Owner request of 2026-12-15, started after the D-060 validation was complete. De
 **Latency:** request → publication, realtime with the WBC, exclusive machine, interleaved, RTI-1 and RTI-2, the pinned 3-thread profile and serial.
 **A method replaces Euler in the profile only if** it has no more falls and no more stops than Euler on A, B and C, is not worse on D and E together, and its RTI-2 P99 in the pinned profile stays below 16 ms. Differences are reported with exact paired tests. No setting is tuned between arms.
 
+**D-066 closed-loop results (2026-12-15; binary and configuration `bench_results/d66_frozen`, commit fc61d57; 800 walking runs, 128 push runs).** Walk / stop / fall, rejected plans in brackets:
+| set (seeds 601–650) | Euler | midpoint | analytic | hybrid |
+|---|---|---|---|---|
+| A 0.1 m/s, RTI-1 | 50/0/0 [61] | 50/0/0 [70] | 50/0/0 [57] | 50/0/0 [69] |
+| B 0.3 m/s, RTI-1 | 50/0/0 [1374] | 50/0/0 [1670] | 49/**1**/0 [1859] | 50/0/0 [1694] |
+| C 0.4 m/s, RTI-2 | 50/0/0 [2] | 50/0/0 [1] | 50/0/0 [6] | 50/0/0 [1] |
+| D 0.5 m/s, RTI-2 (stress) | 12/2/36 [2092] | 14/3/33 [2130] | 17/6/27 [2215] | 11/5/34 [2267] |
+| E pushes 10 N s, 0.3 m/s: survived of 32 | 12 | 14 | 15 | 14 |
+| D + E against Euler, paired: worse / better | – | 6 / 10 (p 0.45) | 4 / 12 (p 0.08) | 8 / 9 (p 1.00) |
+
+- **By the rule:** the analytic step is out (a stop at 0.3 m/s, seed 630, where Euler has none). Midpoint and hybrid pass A, B and C and are not worse on D and E; their latency condition is open.
+- **What the results do not show:** a benefit. At every validated speed all integrators walk; at 0.5 m/s and under pushes the differences are within chance (the smallest p, 0.04 for the analytic step's falls on D alone, is one of several comparisons and not evidence). An integration error 60 times smaller over the horizon does not change the closed loop, because the plan is replaced every 20 ms and the WBC tracks its first 20 to 40 ms.
+- With RTI-1 the more accurate steps cause *more* rejected plans at 0.3 m/s (1670 to 1859 against 1374): their dynamics are more nonlinear, so one SQP iteration leaves a larger defect.
+- **0.5 m/s is not a walking speed of this controller** with any integrator (22 to 34 % of the runs walk). The cause is not the integration and has not been found.
+- **Conditioning:** the hybrid's solve uses the locked rotational inertia about the CoM: condition number at most 10.5, smallest eigenvalue 0.33 kg m² over 2000 postures across the joint ranges, against 99 for the 6 × 6 centroidal block of Euler and midpoint. Both are harmless in double precision.
+
 ## D-067 Hardware interface: architecture, dependency, and what has been checked (2026-12-15; simulation only)
 Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated against simulation before any actuation. **Nothing has been connected to a robot or a Jetson.** The owner asked for this after the numerical experiments and the freeze of a deployment configuration; the SDK-free layer was started in parallel with the last experiments. The launch gate (`--hardware --i-understand`, configuration hash, PLAN §13) is not built and waits for that freeze.
 
@@ -1972,6 +1988,10 @@ Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated ag
 - **The SDK's CycloneDDS aborts now and then when a subscription is closed while messages arrive** (assertion in `EntityDelegate::prevent_callbacks`). Subscriptions are silenced, never closed, until the process ends.
 - *The first version of the matrix passed a walking run in which the robot stood still;* walking scenarios now also require half the commanded distance and a supervisor that stays in nominal operation.
 
+**Pushes over DDS.** A forward push of 10 N s while standing, with sensor noise and biases, felled 3 of 5 runs over DDS. It is the controller's own limit, not the link's: in lockstep simulation without any delay the same seeds and five more give 5 falls in 10 (0 in 10 for a lateral push), and 4, 1 and 1 in 10 with 1, 2 and 3 ms of delay each way. The single noise-free push in the scenario matrix says little about robustness.
+
+**Scheduling stalls on a busy laptop (open).** With eight simulations running beside it and no pinning, 8 of 22 nominal runs over DDS ended in damping: in each one a thread stalled until the newest state was more than 10 ms old. With four simulations beside it none of 24 did. Ordinary priority is therefore not enough unless the machine is otherwise idle; real-time priority needs a privileged setting (owner's approval) and has not been tried.
+
 **Open design question (owner):** the certifier answers a lost link with damping at once and latches. The safety supervisor alone would hold the joints from double support, which in simulation keeps the robot standing in some cases (D-052, D-068). Damping is the conservative choice on a gantry and makes a free-standing robot fall; it is not a recovery strategy.
 
 **Not known, not assumed:** whether the firmware checks the checksum and what it does on a mismatch; what it does when commands stop; the unit and rate of `tick`; the robot's revision (`mode_machine`); ankle torque limits in PR mode; `tau_est` quality. The certifier's torque envelope is a fraction of the URDF's limits because the motors' own limits are not known.
@@ -1981,3 +2001,16 @@ Owner request of 2026-12-15: begin M12 for laptop-based deployment, validated ag
 
 **Experiment.** Arms S and C as in D-060 (same frozen binary and configuration, RTI-1); 0.1 m/s; sensor axis (twice the nominal noise, biases); untouched seeds 701–720; a 50 ms outage started at every 0.1 s of one gait cycle (4.2–6.3 s, 22 onsets); 10 s runs; 880 runs (`scripts/outage_paired.py`). The seed is the independent unit; onsets of a seed share everything before the fault.
 **Reported:** regressions and improvements separately, by onset, with the time from the onset to the fall; the difference in the share of falls with a 95 % interval from a bootstrap over seeds, and a sign-flip test over seeds. **No equivalence is claimed whatever the result:** no margin of acceptable extra falls was agreed beforehand, so an interval containing zero only says how large a difference cannot be excluded.
+
+**Results (2026-12-15; `bench_results/d68_outage`, 880 runs).** Every outage ended in an escalation, as intended.
+| | S (shipped) | C (profile) |
+|---|---|---|
+| falls of 440 | 249 | 274 |
+| falls in both arms | 236 | 236 |
+| **regressions** (S stands, C falls) | | **38**, on all 20 seeds |
+| **improvements** (S falls, C stands) | | **13**, on 10 seeds |
+- **C is worse:** +5.7 percentage points of falls, 95 % interval +3.6 to +7.7 (bootstrap over seeds), sign-flip test p = 0.001. D-060's "within chance" was wrong.
+- **Where:** 29 of the 38 regressions start at two onsets, 4.70 s (14 of 20 seeds) and 5.80 s (15 of 20), one step apart, just after a foot has touched down. The others are at 5.20 (3), 5.90 (1) and 6.30 s (5). The improvements are spread over 5.00 to 6.30 s. Falls in the regressions come 1.7 to 3.2 s after the onset (median 2.0): the joint hold collapses, the escalation itself is the same.
+- **Where nothing changes:** an outage in single support (4.2–4.6 and 5.3–5.7 s) fells every run of both arms; at 4.80 and 4.90 s, well into double support, no run of either arm falls.
+- **Likely mechanism (one seed examined, 703 at 4.70 s; not yet tested further):** 25 to 40 ms after touchdown the new foot carries 6 of 298 N with C and 190 of 299 N with S, whose reference moves the CoM toward the new foot earlier (CoM 25 mm closer to it). The supervisor chooses the joint hold because both feet are in the contact set; with C the robot still stands on one foot, and a frozen posture tips over.
+- **Consequence:** profile C keeps a known, measured disadvantage after a loss of the sensors, confined to the first moments of double support. Prolonged sensing loss stays unresolved in both arms (57 and 62 % falls). The deployment configuration uses S. A hold that waits for load on both feet, or a load transfer before the hold, is not developed here; `safety.min_support_fraction` (D-052) would choose damping instead, which does not keep the robot up either.
