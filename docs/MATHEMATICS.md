@@ -484,6 +484,13 @@ in which ℓ(t) and q_j(t) are known in advance.
 - δθ_1 = Exp(Tω_m)ᵀ δθ_0 + T J_r(Tω_m) δω_m;
 - R_1ᵀ δp_1 = R_1ᵀ (J_com δq + T δv_c0 + (T²/2m) δF) + r_1 × δθ_1 − (∂r/∂q_j)_1 (δq_j + T δv_j).
 
+**When the closed form is exact** (tests `CentroidalStep.*`, against the independent integrator):
+- *If and only if each contact wrench is constant about a point fixed in the world.* The foot may move and rotate meanwhile: a foot rolling about its centre of pressure under a constant ground reaction is covered. A sole standing still is the special case in which "about the sole reference point" means the same.
+- If instead the wrench is held in world axes about the *moving* sole point (the OCP's Euler and midpoint steps read the inputs so), the angular momentum differs by at most (T²/2m) Σ |ṗ_i| |f_i| to leading order.
+- If it is held in the sole's own axes, force and torque turn with the foot: the CoM velocity then differs by at most (T²/2m) Σ |ω_i| |f_i|, and ℓ by a further (T²/2m) Σ |ω_i| (|p_i − c| |f_i| + |τ_i|).
+- The choice of reference point or of fixed axes for the same wrench does not matter (invariance to 1e-13).
+- *Contact switches:* the closed forms are a flow, so constant-input pieces compose and a switch at a stage boundary costs nothing. A switch inside a stage is exact only if the stage is split there. The MPC gives each stage one mode, the one at its midpoint; a force f is then on for up to T/2 too long or too short, a CoM velocity error of up to (T/2) |f|/m: about 50 mm/s for half the weight at T = 20 ms. This exceeds every integrator difference and is not addressed by any of them.
+
 **What this does not change:** with v_j held, no integrator keeps a stance sole exactly still over a stage; the sole's drift at the end of a stage is a property of the input parametrization and the velocity-level stance rows. It is measured, not assumed, in D-066.
 
 ## 11. Whole-body controller: weighted and strict hierarchical (`humanoid_wbc`)

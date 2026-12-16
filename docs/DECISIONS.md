@@ -1870,6 +1870,7 @@ Largest CoM error on (a): 53 → 5 mm. WBC failures are isolated single ticks at
 - *The backward push:* it lies at the threshold of the recovery step (D-044): with C the DCM passes the support polygon by 5 mm, the robot takes one step and stands 65 mm away; with S it does not step. Each change alone does the same under RTI-2.
 - **What is established:** with C and RTI-2 the robot walks at 0.2–0.4 m/s on noisy, biased sensors on 300 of 300 untouched runs; the shipped references do on 55.
 - **Status:** C is a validated *profile* (`mpc.foothold_input_reference`, `mpc.track_com`, `ekf.sole_flat_noise = 0.3`, `ekf.accel_noise = 0.1`), required above 0.1 m/s. Making it the default is the owner's decision.
+- **Owner's decision (2026-12-15):** C is the preferred validated high-speed walking profile; it is not promoted to the universal default. RTI-1 with the shipped references stays the portable baseline. The acceptance criteria are not changed retrospectively; the failed ones above stand as failed.
 
 ## D-061 WBC priority structure: the torque jitter of the strict hierarchy explained, and a structure without it (2026-12-15; seed validation pending)
 Owner item 3 of 2026-12-15. Same task definitions, gains, references and demonstrations; only levels and weights change. Tools: `scripts/wbc_hierarchy_matrix.py` (closed loop, `--shadow`), `g1_sim --shadow`. The two reference controllers (`wbc_weighted.conf`, `wbc.conf`) are unchanged.

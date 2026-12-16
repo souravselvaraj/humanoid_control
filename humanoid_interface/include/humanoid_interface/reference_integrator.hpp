@@ -24,9 +24,12 @@ namespace hc::mpc {
 class ReferenceIntegrator {
  public:
   using State = Eigen::Matrix<double, 36, 1>;
-  // Where the contact forces act during the stage: at the soles as the kinematics move them, or at the soles' positions at
-  // the start (a foot that stands still on the ground).
-  enum class FootPoint { Kinematic, Fixed };
+  // What "the wrench is held over the stage" means when the sole moves (MATHEMATICS §10a, "When the closed form is exact"):
+  //   Fixed     - constant about the world point where the sole reference point was at the start (the sole standing still, or
+  //               rolling about its centre of pressure under a constant ground reaction);
+  //   Kinematic - constant in world axes about the sole reference point as the kinematics move it;
+  //   Body      - constant in the sole's own axes about its reference point (force and torque turn with the foot).
+  enum class FootPoint { Kinematic, Fixed, Body };
 
   explicit ReferenceIntegrator(const model::RobotModel& robot, double tolerance = 1e-12) : robot_(robot), data_(robot.model()), tol_(tolerance) {
     q_ = Eigen::VectorXd::Zero(robot.model().nq);
@@ -36,6 +39,7 @@ class ReferenceIntegrator {
   State integrate(const Eigen::VectorXd& x, const Eigen::VectorXd& u, double T, FootPoint mode) {
     State y = x;
     soles(y, sole0_);
+    for (int i = 0; i < 2; ++i) R0_[static_cast<std::size_t>(i)] = data_.oMf[robot_.soleFrame(static_cast<model::Side>(i))].rotation();
     mode_ = mode;
     static constexpr double c[7] = {0, 1. / 5, 3. / 10, 4. / 5, 8. / 9, 1, 1};
     (void)c;  // autonomous system
@@ -87,7 +91,10 @@ class ReferenceIntegrator {
     const double m = robot_.mass();
     const Eigen::Vector3d g(0, 0, -9.81);
     std::array<Eigen::Vector3d, 2> p = sole0_;
-    if (mode_ == FootPoint::Kinematic) soles(y, p);
+    std::array<Eigen::Matrix3d, 2> turn{{Eigen::Matrix3d::Identity(), Eigen::Matrix3d::Identity()}};
+    if (mode_ != FootPoint::Fixed) soles(y, p);
+    if (mode_ == FootPoint::Body)
+      for (std::size_t i = 0; i < 2; ++i) turn[i] = data_.oMf[robot_.soleFrame(static_cast<model::Side>(i))].rotation() * R0_[i].transpose();
     configuration(y);
     const Eigen::Matrix3d R = Eigen::Quaterniond(q_(6), q_(3), q_(4), q_(5)).toRotationMatrix();
     pinocchio::crba(robot_.model(), data_, q_);
@@ -103,9 +110,10 @@ class ReferenceIntegrator {
     State d;
     Eigen::Vector3d f = Eigen::Vector3d::Zero(), n = Eigen::Vector3d::Zero();
     for (int i = 0; i < 2; ++i) {
-      const Eigen::Vector3d fi = u.segment<3>(6 * i);
+      const Eigen::Matrix3d& Q = turn[static_cast<std::size_t>(i)];
+      const Eigen::Vector3d fi = Q * u.segment<3>(6 * i);
       f += fi;
-      n += (p[static_cast<std::size_t>(i)] - com).cross(fi) + u.segment<3>(6 * i + 3);
+      n += (p[static_cast<std::size_t>(i)] - com).cross(fi) + Q * u.segment<3>(6 * i + 3);
     }
     d.head<3>() = g + f / m;
     d.segment<3>(3) = n / m;
@@ -123,6 +131,7 @@ class ReferenceIntegrator {
   double tol_;
   FootPoint mode_ = FootPoint::Kinematic;
   std::array<Eigen::Vector3d, 2> sole0_;
+  std::array<Eigen::Matrix3d, 2> R0_;
   Eigen::VectorXd q_;
 };
 
