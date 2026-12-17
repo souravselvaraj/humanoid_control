@@ -1,6 +1,6 @@
 # Physical commissioning: checklist by stage
 
-**State: stage 1 (read-only) done on 2026-12-16, results in `docs/HARDWARE_FINDINGS.md`. No later stage has been authorized.** Every stage needs its own explicit authorization by the owner after the results of the one before have been reviewed (PLAN §13). Nothing in this repository can command a robot today: the command channel accepts only the loopback interface and refuses DDS domain 0, without any switch to lift it. Lifting it is part of stage 2 and a reviewed code change, not a convenience.
+**State: stage 1 (read-only) done on 2026-12-16, joint zeros by hand on 2026-12-17 (`docs/HARDWARE_FINDINGS.md`). No later stage has been authorized. Stage 2a has a program, validated on loopback only.** Every stage needs its own explicit authorization by the owner after the results of the one before have been reviewed (PLAN §13). Nothing in this repository can command a robot today: the command channel accepts only the loopback interface and refuses DDS domain 0, without any switch to lift it. Lifting it is part of stage 2 and a reviewed code change, not a convenience.
 
 **Damping is the reaction to every fault, latched until an operator arms again. It is not a recovery strategy:** a free-standing robot falls within half a second (D-052, D-068). It is meant for a robot on a support. Stages 2 to 5 are for a supported robot only; this document does not cover free standing or walking without support.
 
@@ -39,44 +39,84 @@ The same observation as in stage 1, nothing sent, while the robot stands on a le
 - [ ] What Unitree's controller commands on `rt/lowcmd` (readable without sending): gains, torques, rate.
 - **Stop** (remote, emergency stop): any motion that was not asked for. Nobody within reach of the robot; hands off the joints.
 
-## Between stages 1 and 2: to obtain, not to guess
-- [ ] **Questions to Unitree,** see `docs/MOTOR_LIMITS.md`: motor limits, ankles in PR mode, LowCmd timeout and checksum handling, releasing and restoring the robot's own controller, frame of the IMU's quaternion.
+## For every stage from 2a on
+- **Authorization:** one stage, by the owner, in writing, after the review of the one before. The first transmission to the
+  robot's network (even the read-only tool's mode query) is such an authorization of its own.
+- **People:** the **operator** at the laptop, who starts and ends; the **stop holder**, who holds the emergency stop and does
+  nothing else; the **support person**, who watches the support and the robot's limbs. Nobody within reach of a commanded limb.
+- **Support:** approved by the lab for the robot's weight (32 kg) with the lab's margin; the robot cannot fall or swing into
+  anything; stages 2a to 3 with the feet free in the air.
+- **Emergency:** the stop holder presses at any doubt of anybody present. Then: nobody approaches until the motors are seen to
+  be off; the operator ends the program; the recording is kept; the next attempt waits for the review of what happened.
+- **Recording:** `g1_hw_observe --raw` beside every program; temperatures, faults and gaps checked after every run.
+- **Stop rules (any stage):** an unexpected motion, a sign or name that does not match, a motor fault code, a temperature above
+  60 °C (a proposal; Unitree's limit unknown), a checksum fault, a gap over 10 ms in the states, any doubt of anybody present.
+
+## Between stages 1 and 2a: to obtain, not to guess
+- [ ] **Questions to Unitree,** `docs/MOTOR_LIMITS.md`: motor limits, ankles in PR mode, LowCmd timeout and checksum handling,
+  releasing and restoring the robot's own controller, the IMU's quaternion frame.
 - [ ] The emergency stop: which function, what it does to the motors, whether it needs the network.
-- [ ] A support arrangement approved by the lab: load rating for at least the robot's weight with a margin set by the lab, no contact of the feet or with the feet just above the ground, limits of motion, who stands where.
-- [ ] **Software that does not exist yet and has to be reviewed before use:**
-  1. the launch gate (PLAN §13): `--hardware --i-understand`, deployment id, `mode_machine`, interactive confirmation; a build that can command the robot only in this way;
-  2. a program for stage 2 that contains no walking controller: damping, and one joint at a time, with a certifier configuration of its own whose limits are those of the table below;
-  3. the read-only recorder running beside it (exists: `g1_hw_observe --raw`).
+- [ ] The support arrangement, approved by the lab (above).
+- [ ] **Reviewed by the owner, built only then:** a build of `g1_stage2a_damping` that may send on the robot's interface, with a
+  launch gate (`--hardware`, the robot's revision, an interactive confirmation; exists only as the code-typing confirmation). Today
+  it is loopback only. The locomotion controller stays loopback only regardless.
+- [ ] Controller ownership (`docs/CONTROLLER_OWNERSHIP.md`): how the robot's own controller is released and restored on this
+  firmware.
 
-## Stage 2: first commands, robot fully supported, feet free
-**Draft for review. All numbers in this section are proposals,** chosen below what Unitree's own programs for this robot use (damping 3 N m s/rad on every joint; legs 60 to 150, ankles and arms 40 N m/rad; `unitree_rl_lab` 4960b84, `unitree_sdk2` 21d0a3b), not measured limits. Three people: one at the laptop, one who does nothing but hold the emergency stop, one at the support. Nobody touches the robot while motors are commanded, except in step 3 where it is said. One step per authorization; after each: stop, look at the recording, write down the result, then decide on the next.
+## Stage 2a: damping only, robot fully supported, feet free (program exists, loopback-validated: `scripts/stage2a_matrix.py`)
+**Prerequisites:** the items above; stage 1 repeated for 1 min the same day with the same result; the robot's own controller
+released by its operator (`docs/CONTROLLER_OWNERSHIP.md`); `g1_hw_ownership` shows no other writer and no LowCmd traffic.
+**What the program does:** `g1_stage2a_damping`: kp 0, tau 0, dq 0, kd 1 (knees 2; Unitree's example gains, capped at 3) on every
+joint, every 2 ms, for at most 120 s (30 s configured), only after the operator types the shown code; silence on any fault.
+**Every 2a run ends with the robot receiving no more commands.** Its last command is damping, and with the feet free and the
+robot carried by its support, a joint that then goes limp or keeps its damping moves only under its own weight. That is why the
+end of a 2a run is not the separately reviewed command-loss test below: nobody handles the joints at that moment, and nothing
+depends on what the firmware does.
 
-| step | what | passes if | stop and go back if |
+| step | what | passes if | abort if |
 |---|---|---|---|
-| 0 | read-only recording for 1 min, as in stage 1 | revision 4, PR mode, no checksum fault, longest gap under 5 ms, temperatures as before (31 to 44 °C) | anything differs from 2026-12-16 |
-| 1 | emergency stop, tested under the robot's own controller by the person who will hold it | motors go limp at once, every time of three | it needs a second try |
-| 2 | the robot's own controller released by Unitree's procedure (owner, remote or app) | `g1_hw_observe` shows **no publisher on `rt/lowcmd`** for 10 s; the limbs hang limp | a publisher remains or comes back. Our controller would refuse to arm; that refusal is not to be worked around |
-| 3 | damping only: kp 0, torque 0, kd 2, 500 Hz, 60 s; one person moves one arm and one leg slowly by hand | resistance to motion, none at rest; `tau_est` ≈ −2 × joint speed in sign and size | any motion by itself, any sound or vibration, a joint over 60 °C |
-| 4 | **the stream ends** while a hand moves a joint slowly: regular end, then `kill -9`, then the cable pulled; three times each | the time until the resistance goes or stays is known and the same each time | the robot holds the last command for longer than 0.1 s: then no torque or position command before that is solved |
-| 5 | one damping message with a wrong checksum every second | no effect on the resistance | any effect |
-| 6 | second publisher started on purpose (the laptop's own test program) | our program damps and disarms | it does not |
-| 7 | one joint at a time, the others damped: torque pulses of 0.5, then 1 N m for 0.2 s; wrist roll first, then elbow, shoulder, ankle, waist, knee, hip | direction as in the model, `tau_est` follows; delay from command to effect recorded | wrong direction, motion over 0.3 rad, another joint reacting |
-| 8 | the same joints: position steps of 0.05 rad at kp 10, kd 1, torque limit 5 N m | settles without oscillation; friction and `tau_est` recorded | oscillation, or a steady error beyond 5 N m / 10 N m/rad |
-| 9 | every watchdog once: frozen states, controller stopped, laptop suspended | damping in the times of `docs/DEPLOYMENT_ACCEPTANCE.md` | any other reaction |
+| 0 | read-only for 1 min | revision 4, PR mode, no checksum fault, longest gap under 5 ms, temperatures as on 2026-12-16 | anything differs |
+| 1 | emergency stop under the robot's own controller, three times, by the stop holder | motors limp at once every time | a second try needed |
+| 2 | the robot's own controller released by its operator; `g1_hw_ownership` for 10 s | all prerequisites PASS (writer none, traffic none, controller released, states) | any FAIL or UNKNOWN; a writer that comes back |
+| 3 | `g1_stage2a_damping`, 30 s, nobody touches the robot | the limbs settle; no motion by themselves; `tau_est` ≈ −kd × joint speed (sign and size within 50 %) on the joints that move | any motion not explained by gravity, any sound, a joint over 60 °C |
+| 4 | the same, and the support person moves one wrist slowly by hand (stage 2a's only touch, the arm farthest from the legs) | resistance proportional to speed, none at rest | resistance at rest, or growing with time |
 
-**What stage 2 has to answer before stage 3 is discussed:** the firmware's reaction to a stream that ends (step 4), the delay (7), the sign and scale of `tau_est` (3, 7, 8).
+## Separately reviewed before it runs: what the firmware does when commands stop
+Not part of 2a or 2b. **Why separate:** it is the one test whose outcome is unknown and whose bad outcome (the motors holding a
+torque, or jumping when commands resume) matters. **Prerequisites:** 2a passed; Unitree's answer to question 4 read; a written
+procedure reviewed by the owner. **Proposed method, to be reviewed:** damping as in 2a, then the stream ended three ways (the
+program's regular end, `kill -9`, the cable pulled), three times each, the joints watched in the recording and by a hand on a
+wrist only. **Passes if** the time until the joints are limp or damped is the same each time and known. **Abort** at any motion.
+**Consequence:** if the firmware holds a torque after commands stop, no stage beyond 2b until that is solved.
 
-## Stage 3: posture, supported
-- [ ] Low-gain joint hold, gains raised in steps; temperatures logged. (The supervisor's hold of 300 N m/rad is a simulation value, several times Unitree's example; not before the motor limits are known.)
-- [ ] Gravity compensation in the air: drift per joint shows errors of mass and zero offsets.
+## Stage 2b: one joint at a time, robot fully supported, feet free (program does not exist yet)
+**Prerequisites:** 2a and the command-loss test passed; a 2b program reviewed (one joint commanded, every other one damped as
+in 2a; torque and gain bounds in its own configuration; the same ownership, confirmation and silence rules).
+| step | what | passes if | abort if |
+|---|---|---|---|
+| 1 | torque pulses 0.5 N m, then 1 N m, 0.2 s; wrist roll, elbow, shoulder, ankle roll, ankle pitch, waist, knee, hip | direction as in the model; `tau_est` follows; delay from command to effect recorded | wrong direction, motion over 0.3 rad, another joint reacting |
+| 2 | position steps of 0.05 rad, kp 10, kd 1, torque bound 5 N m | settles without oscillation; friction and `tau_est` recorded | oscillation; a steady error beyond 5 N m / 10 N m/rad |
+| 3 | ankles: pitch and roll together, small torques, to see the PR coupling (`docs/MOTOR_LIMITS.md`) | the measured pair of torques matches the commanded | one axis reacting to the other's command |
+**Answers needed before stage 3:** delay; sign and scale of `tau_est`; friction per joint; the ankle coupling.
 
-## Stage 4: ground contact, supported
-- [ ] Standing with the support still carrying part of the weight; load transferred in steps.
-- [ ] Contact assumptions: sole dimensions, friction, flatness, compliance (the EKF's model of the sole, D-060).
-- [ ] Damping from this state: the support must catch the robot.
+## Stage 3: posture, robot supported, feet free (no program yet)
+**Prerequisites:** 2b; Unitree's motor limits; the supervisor's hold gains (300 N m/rad, 5 N m s/rad in simulation) reduced to what
+2b shows to be safe. **What:** the joints held in the standing posture at low gain, raised in steps; then gravity compensation
+in the air. **Passes if:** steady errors under 0.05 rad at the final gains; temperatures under 60 °C after 5 min; the drift of
+gravity compensation explained by the measured friction and zero offsets. **Abort:** oscillation, temperature, a drift that grows.
 
-## Stage 5: stepping in place, supported
-Only after a review of stages 1 to 4 against the simulation.
+## Stage 4: standing and load transfer, supported (no program yet)
+**Prerequisites:** 3; the standing read-only session (stage 1b), which shows the legs' tilt against the IMU and the joints' zeros
+as a whole. **What:** the feet put on a level floor while the support carries the weight; the weight passed to the legs in steps
+(25, 50, 75, 100 %) by lowering the support, with the controller standing (the locomotion controller, then cleared for the robot
+by its own review). **Passes if:** at each step the estimated tilt within 0.02 rad of the legs' and the IMU's, no foot gated by the
+estimator, no supervisor fault, the support taking the weight back without a jump. **Abort:** any damping, any foot lifting, a
+tilt over 0.05 rad. **Damping from this state** is tested once on purpose, with the support ready to catch the robot.
 
-## Stop rules, all stages
-Any of these ends the session: an unexpected motion, a sign or name that does not match, a fault code of a motor, a temperature limit, a checksum fault, a gap over 10 ms in the states, a damping nobody asked for, any doubt of anybody present. What happened is written down before the next attempt.
+## Stage 5: stepping in place, supported (no program yet)
+**Prerequisites:** 4, and a review of stages 1 to 4 against the simulation. **What:** stepping in place for 10 s, then 60 s, the
+support slack but ready. **Passes if:** every step taken, no supervisor fault, foot timing within the simulation's spread.
+**Abort:** a stumble, a foot not lifting, any damping. Walking and free standing are not covered by this document.
+
+## After every stop
+What happened is written down, with the recording, before the next attempt.

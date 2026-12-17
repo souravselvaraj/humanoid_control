@@ -85,6 +85,7 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
     std::normal_distribution<double> n(0.0, 1.0);
     for (int j = 0; j < kNj; ++j) bias_dq_(j) = opt_.bias_dq * n(drng);
   }
+  if (opt_.fixed_base && m_->jnt_type[0] != mjJNT_FREE) throw std::invalid_argument("Simulator: fixed_base needs the base's free joint first");
   if (opt_.imu_noise_window < 1 || opt_.imu_noise_window > 100) throw std::invalid_argument("Simulator: imu_noise_window must be 1 to 100");
   if (!(opt_.torque_scale > 0.0)) throw std::invalid_argument("Simulator: torque_scale must be > 0");
   effort_ *= opt_.torque_scale;  // the plant's actuators (the controllers keep the URDF limits)
@@ -172,11 +173,26 @@ void Simulator::step() {
   mju_mat2Quat(o.imu.quat_wxyz.data(), &d_->site_xmat[9 * imu_site_]);
   for (int i = 0; i < 3; ++i) o.imu.gyro(i) = d_->sensordata[gyro_adr_ + i];
   // Acceleration stage (accelerometer at time t with this torque) and integration to t + dt.
-  mj_step2(m_.get(), d_.get());
-  if (opt_.fixed_base) {  // the support holds the base still: the free joint back where it was, at rest
-    for (int i = 0; i < 7; ++i) d_->qpos[i] = base_q0_[static_cast<std::size_t>(i)];
-    for (int i = 0; i < 6; ++i) d_->qvel[i] = 0.0;
+  // The support (fixed_base): a force and torque on the base towards where reset() put it, plus the whole weight. Stiffness
+  // 5e4 N/m and 2e3 N m/rad, damping 2e3 N s/m and 100 N m s/rad: about 40 rad/s, damped (32 kg, about 1 kg m^2). (Resetting
+  // the base instead would let the robot fall freely within every step: no load on the joints, an accelerometer reading zero.)
+  double user_wrench[6] = {0, 0, 0, 0, 0, 0};
+  const int base_body = m_->jnt_bodyid[0];
+  if (opt_.fixed_base) {
+    double* x = d_->xfrc_applied + 6 * base_body;
+    for (int i = 0; i < 6; ++i) user_wrench[i] = x[i];
+    const Eigen::Quaterniond q(d_->qpos[3], d_->qpos[4], d_->qpos[5], d_->qpos[6]), q0(base_q0_[3], base_q0_[4], base_q0_[5], base_q0_[6]);
+    const Eigen::AngleAxisd e(q0 * q.conjugate());
+    const Eigen::Vector3d rot = e.angle() * e.axis(), w_world = q * Eigen::Vector3d(d_->qvel[3], d_->qvel[4], d_->qvel[5]);
+    const double weight = mj_getTotalmass(m_.get()) * -m_->opt.gravity[2];
+    for (int i = 0; i < 3; ++i) {
+      x[i] += 5e4 * (base_q0_[static_cast<std::size_t>(i)] - d_->qpos[i]) - 2e3 * d_->qvel[i] + (i == 2 ? weight : 0.0);
+      x[3 + i] += 2e3 * rot(i) - 100.0 * w_world(i);
+    }
   }
+  mj_step2(m_.get(), d_.get());
+  if (opt_.fixed_base)
+    for (int i = 0; i < 6; ++i) d_->xfrc_applied[6 * base_body + i] = user_wrench[i];
   for (int i = 0; i < 3; ++i) o.imu.accel(i) = d_->sensordata[accel_adr_ + i];
   o.joints.tau = tau_;
   o.t_ns = static_cast<int64_t>(std::llround(t * 1e9));

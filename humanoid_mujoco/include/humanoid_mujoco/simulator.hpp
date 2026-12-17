@@ -69,7 +69,8 @@ struct SimulatorOptions {
   // (filtered sensors: noise correlated over a few ms); 1: white.
   Eigen::Vector3d imu_rotation_offset = Eigen::Vector3d::Zero();
   int imu_noise_window = 1;
-  bool fixed_base = false;          // the base held where reset() put it (a robot hanging in a support; D-073)
+  bool fixed_base = false;          // the base held near where reset() put it by a stiff spring and damper and its weight, as a
+                                    // support or harness carries a hanging robot (D-073); the joints move freely
   double bias_dq = 0.0;             // [rad/s] constant offset per joint of the measured velocity (the robot's read 2 to 5 mrad/s at
                                     // rest), standard deviation, drawn from the seed by its own generator
   // Plant joint-range limits (D-051 experiments): MuJoCo enforces the MJCF ranges with a SOFT constraint (solref,

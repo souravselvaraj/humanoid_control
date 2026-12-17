@@ -26,6 +26,35 @@ In PR mode the firmware turns pitch and roll commands into the two motors A and 
 
 A pair inside this diamond is feasible whatever the linkage is. A pair outside may be feasible or not: in a symmetric linkage, at full pitch torque both motors are at their limit and nothing is left for roll. The same argument holds for speeds with 30 rad/s. The URDF box (35 and 35 at once) is *not* guaranteed. The controller's model has only the box.
 
+**Position.** In PR mode the reachable (pitch, roll) pairs depend on the linkage too. Unitree publishes the parallel ankle's links
+(A, B, rods) only for another robot (the R1's MuJoCo model in `unitree_mujoco` 1eb6642); no G1 file has them. **Observed by hand**
+on this robot (`robot_20261216_163818/guide.raw` and `robot_stops_20261217_155628`, about 227 000 samples per ankle):
+
+| pitch [rad] | roll reached, left | roll reached, right |
+|---|---|---|
+| −0.76 to −0.6 | +0.09 to +0.14 | −0.14 to +0.21 |
+| −0.5 to −0.3 | −0.27 to +0.26 | −0.08 to +0.09 |
+| −0.2 to +0.1 | −0.27 to +0.30 | −0.29 to +0.28 |
+| +0.2 to +0.4 | −0.09 to +0.30 | −0.29 to +0.03 |
+| +0.5 | +0.02 | −0.03 to 0.00 |
+
+- The full roll range (about ±0.27, wider than the model's ±0.262) was reached between pitch −0.5 and +0.2 rad. Near the pitch
+  ends the hand explored little: narrow columns there are gaps in the data, not proven limits. **An inner bound of the coupling,
+  not the coupling.** The controller's walking uses pitch −0.6 to +0.3 and roll ±0.2 (simulation), inside what was reached.
+- The pitch end of −0.873 rad was not reached by hand on either side (−0.71 and −0.76); the other end stops 10 to 13 mrad short
+  of +0.524 on both.
+
+## Simulation limits and confirmed hardware limits are kept apart
+| | used where | value | confirmed by the manufacturer |
+|---|---|---|---|
+| joint torque limits of the model (URDF) | WBC, supervisor, simulated motors | `laptop_v2`: ankles 50; `laptop_v3`: 35; others as the URDF | **none** |
+| certifier envelope (`certifier.conf`) | the last check before a command leaves | measured in simulation, at most the URDF | **none** |
+| motor torque-speed curves | monitor of motor use only (`apps/actuator_use.hpp`) | `unitree_rl_lab` test data | published by Unitree, not stated as limits for this robot |
+| ankle coupling | monitor only | the diamond (guaranteed inner bound) | **none** |
+| stage-2a damping | `config/stage2a_damping.conf` | kd 1 (knees 2), cap 3 | Unitree's own example and passive values, **not** a statement for a hanging robot |
+
+**No command limit is raised on the strength of simulation.** `laptop_v3` only lowers one.
+
 ## What the controller asks for
 Simulated, 80 runs of one minute (walking 0.1 m/s 40; sideways, turning, stepping, standing 10 each), sensor errors as measured on the robot (profile `hardware`), seeds 2101 onwards, paired; torques as applied by the simulated motors (`apps/actuator_use.hpp`, `bench_results/d72`). "Share" is the torque over Unitree's motor curve at the speed of that moment.
 

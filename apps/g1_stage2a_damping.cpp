@@ -81,7 +81,7 @@ int main(int argc, char** argv) try {
   };
   std::vector<Recorded> states;
   states.reserve(static_cast<std::size_t>(1100.0 * (settings.duration_s + settings.wait_s + settings.confirm_s + 10.0)));
-  std::array<long, 10> buckets{};
+  std::array<long, 11> buckets{};  // usable states per 100 ms: the current one and the ten before it
   std::int64_t bucket_start = 0;
   int bucket = 0;
   Link last;
@@ -92,7 +92,7 @@ int main(int argc, char** argv) try {
     const std::uint32_t f = receiver.receive(m, t, obs);
     if (bucket_start == 0) bucket_start = t;
     while (t - bucket_start >= 100000000) {
-      bucket = (bucket + 1) % 10;
+      bucket = (bucket + 1) % 11;
       buckets[static_cast<std::size_t>(bucket)] = 0;
       bucket_start += 100000000;
     }
@@ -103,8 +103,9 @@ int main(int argc, char** argv) try {
       last.have_usable = true;
     }
     long n = 0;
-    for (long b : buckets) n += b;
-    last.usable_rate = static_cast<double>(n);  // per second (ten buckets of 100 ms)
+    for (std::size_t b = 0; b < buckets.size(); ++b)
+      if (static_cast<int>(b) != bucket) n += buckets[b];
+    last.usable_rate = static_cast<double>(n);  // per second: the ten completed buckets of 100 ms (the current one is partial)
     link.back() = last;
     link.publish();
   });
