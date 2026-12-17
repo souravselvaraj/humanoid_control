@@ -13,7 +13,11 @@ if(HC_WITH_SDK2)
   target_link_libraries(humanoid_hw_observer PUBLIC humanoid_hw PRIVATE unitree_sdk2 humanoid_warnings)
   add_library(humanoid_hw_command src/dds_robot_io.cpp src/low_cmd_channel.cpp)
   target_link_libraries(humanoid_hw_command PUBLIC humanoid_hw_observer PRIVATE unitree_sdk2 humanoid_warnings)
-  foreach(t humanoid_hw_observer humanoid_hw_command)  # the SDK's headers are not warning-clean
+  # Ownership (D-073): the mode query (CheckMode only), a LowCmd listener, the damping-only sender of stage 2a, and the simulated
+  # motion_switcher service and foreign controller. Everything that transmits is loopback only.
+  add_library(humanoid_hw_ownership src/ownership_dds.cpp)
+  target_link_libraries(humanoid_hw_ownership PUBLIC humanoid_hw_command PRIVATE unitree_sdk2 humanoid_warnings)
+  foreach(t humanoid_hw_observer humanoid_hw_command humanoid_hw_ownership)  # the SDK's headers are not warning-clean
     target_include_directories(${t} SYSTEM PRIVATE $<TARGET_PROPERTY:unitree_sdk2,INTERFACE_INCLUDE_DIRECTORIES>)
   endforeach()
 endif()
