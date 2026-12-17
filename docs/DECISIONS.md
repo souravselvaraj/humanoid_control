@@ -2107,6 +2107,22 @@ Owner request of 2026-12-16: hardware-calibrated preparation on the baseline `la
 - **Criteria,** those of N1, N5 and N6 in `docs/DEPLOYMENT_ACCEPTANCE.md`: no fall, the supervisor nominal at the end, the task done. Every run has to pass. Stops by the certifier are reported per profile.
 - **Beyond the measured values,** reported and not judged: encoder zero offsets of 5, 10 and 15 mrad (standard deviation per joint), because the zeros of most joints are unchecked and the ankle rolls went 13 to 24 mrad beyond the model's range; standing and walking, 20 seeds each.
 
+### Results of the estimator validation (2026-12-16; `bench_results/d71/seeds`, 640 runs of 60 s; binary built from f33263b with the changes committed as 358c5b8, difference and SHA-256 beside it)
+| sensor errors | runs | falls | refused by the certifier | supervisor nominal | task not done (N6) | stopped early at step 4² | orientation error, median / largest [mrad] | velocity error RMS [m/s] | drift in 60 s, median / largest [m] |
+|---|---|---|---|---|---|---|---|---|---|
+| `acceptance` (until now) | 130 | 0 | 0 | all | **4** (3 walking, 1 sideways) | 5 | 14 / 21 | 0.025 | 0.03 / 0.07 |
+| `hardware` | 130 | 0 | 0 | all | **1** (walking) | 3 | 14 / 21 | 0.026 | 0.11 / 0.26 |
+| `hardware_b` | 130 | 0 | 0 | all | **1** (walking) | 4 | 21 / 37 | 0.026 | 0.11 / 0.26 |
+| `rest` | 130 | 0 | 0 | all | 0 | 0 | 15 / 19 | 0.010 | 0.11 / 0.24 |
+| `hardware`, zeros 5 mrad¹ | 40 | 0 | 0 | all | 2 walking | 2 | 19 / 37 | 0.026 | 0.12 / 0.25 |
+| `hardware`, zeros 10 mrad¹ | 40 | **4** walking | 6 walking | 36 | 2 | | 30 / 69 | 0.027 | |
+| `hardware`, zeros 15 mrad¹ | 40 | **9** walking | 11 walking | 31 | 4 | | 37 / 167 | 0.029 | |
+
+¹ standing and walking only, not judged. ² includes stepping and turning, where N6 asks for 4 steps and does not notice. Orientation and drift of the walking runs.
+- **Verdict by the criteria fixed beforehand: FAIL for `acceptance`, `hardware` and `hardware_b`,** because walks end early (next section); on falls, refusals and the supervisor every profile passes. The sensor errors measured on the robot make none of this worse. They cost position drift (four times as much, from the velocity offsets of the joints) and nothing else that was measured.
+- **It does not matter for falls which frame of the IMU is the pelvis's;** with the quaternion off (`hardware_b`) the orientation error is 7 mrad larger.
+- **Joint zeros are the sensor error that fells the robot.** With 10 mrad per joint 4 of 20 walks fall, with 15 mrad 9 of 20; standing survives both. The acceptance runs use 2 mrad. On the robot most zeros are unchecked, and the left ankle roll reached −257 and +286 mrad against a range of ±262: a shift of about 15 mrad, or a soft stop pushed by hand. **The zeros of the leg joints have to be measured against both stops before the robot stands with this controller.**
+
 ### Message stream and control schedule
 **Measured** (`docs/HARDWARE_FINDINGS.md`): 1 052.6 messages per second, 1 000 with a new tick, gaps between those up to 3.2 ms. The program expected one state per 2 ms, or a multiple of that rate, and would have refused to start.
 
