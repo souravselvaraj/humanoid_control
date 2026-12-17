@@ -27,7 +27,26 @@ In PR mode the firmware turns pitch and roll commands into the two motors A and 
 A pair inside this diamond is feasible whatever the linkage is. A pair outside may be feasible or not: in a symmetric linkage, at full pitch torque both motors are at their limit and nothing is left for roll. The same argument holds for speeds with 30 rad/s. The URDF box (35 and 35 at once) is *not* guaranteed. The controller's model has only the box.
 
 ## What the controller asks for
-RESULTS_PLACEHOLDER
+Simulated, 80 runs of one minute (walking 0.1 m/s 40; sideways, turning, stepping, standing 10 each), sensor errors as measured on the robot (profile `hardware`), seeds 2101 onwards, paired; torques as applied by the simulated motors (`apps/actuator_use.hpp`, `bench_results/d72`). "Share" is the torque over Unitree's motor curve at the speed of that moment.
+
+| largest over all runs | torque [N m] | speed [rad/s] | share of the published limit |
+|---|---|---|---|
+| hip pitch | 54 | 2.9 | 0.67 of 71 to 83 |
+| hip roll | 58 | 1.4 | 0.50 |
+| hip yaw | 40 | 1.1 | 0.55 |
+| knee | 77 | 3.6 | 0.59 of 111 to 131; 0.64 of 120 |
+| waist yaw | 16 | 2.2 | 0.22 |
+| arms | 6 | 0.7 | 0.24 |
+| **ankle pitch, `laptop_v2`** (limit 50) | **39.5** | 3.4 | **1.13 of 35:** above it in 22 of 160 ankle records, 59 of 4.8 million samples, for 12 ms at most |
+| **ankle pitch, `laptop_v3`** (limit 35) | **35.0** | 3.4 | 1.00 |
+| ankle roll | 11.5 | 4.6 | 0.33 |
+| ankle pair, \|pitch\| + \|roll\| over 35 | – | – | 1.31 (`v2`), 1.29 (`v3`): outside the guaranteed diamond in 0.11 % of the samples, for 24 ms at most |
+
+- **Knee and hips stay below every published figure,** at speeds where the motor curve is flat. Which of the knee's figures is right does not matter for these tasks.
+- **Ankles: `laptop_v2` asks for more than Unitree's present limit in normal operation.** Rarely and briefly, but by design: its model allows 50 N m. `laptop_v3` cannot.
+- **Neither respects the coupling.** For 0.11 % of the time both ask for pitch and roll together beyond what is guaranteed. Whether the motors can do it is question 2 below. A constraint in the WBC would be a small change (four linear rows per foot); it is not made without the answer, and it would be a change of the validated controller.
+
+**`laptop_v3` against `laptop_v2`, same seeds:** no falls in either; 75 of 80 runs end in exactly the same state; nothing else differs but the certifier's refusals: 2 runs against 1. Both refuse the same sideways run (right knee above 72 N m for 14 ms; D-070 found this rare stop too). `laptop_v3` also refuses one walk, because the right ankle's torque changes by more than 52 N m within 2 ms (1.5 times the limit, and the limit is lower now).
 
 ## Questions to Unitree
 For the G1 EDU with 23 joints, `mode_machine` 4, firmware as shown in the app:

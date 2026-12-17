@@ -2145,4 +2145,12 @@ Not a fall and not a safety stop: the gait is stopped by the controller's own bo
 - **Likely, not proven:** the single SQP iteration per plan (RTI-1) does not settle after the touchdown has changed its stage, until the foot is down.
 - **A first check that proves little:** with one extra iteration after a rejected plan (`mpc.adaptive_iterations = 1`, D-052, off), or with the gait started 4 or 10 ms later, all seven cases walk on. They were selected because they failed, and almost any change would avoid an event of 2 %.
 - **Test, fixed before its runs:** seeds 2301 to 2400, walking 0.1 m/s, 15 s, profile `hardware`, 1 ms observation delay; `laptop_v2` as it is against the same with `mpc.adaptive_iterations = 1`. Counted: runs that stop early, falls, refusals by the certifier. Whether the option is taken over is the owner's decision: it adds computing time after a rejection, and RTI-1 is the agreed baseline.
+- **Result (2026-12-16, `bench_results/d71/step4`):** as it is 3 of 100 walks stop early (seeds 2317, 2331, 2364, at step 4 again); with the extra iteration none; no falls and no refusals in either. Three against none is not proof (exact test on the discordant pairs, p = 0.25).
+- **Second block, fixed now and judged by itself:** seeds 2401 to 2700, otherwise the same.
+
+## D-072 Motor limits: the official sources disagree; candidate `laptop_v3` (2026-12-16)
+Full comparison, measured use and the questions to Unitree: `docs/MOTOR_LIMITS.md`.
+- **Finding.** Unitree lowered the ankles in `unitree_ros` from 50 N m, 37 rad/s to 35 N m, 30 rad/s on 2025-03-27. This project's model is from `unitree_rl_gym`, which never took that over. `laptop_v2` therefore plans and certifies with ankle torques above Unitree's present limit, and uses them: up to 39.5 N m in normal simulated operation.
+- **Decision.** `laptop_v2` is frozen and stays the baseline the owner named. `laptop_v3` is the same controller with Unitree's newer URDF and the certifier's ankle pitch limit at 35 N m: only lower limits (tested). It behaves the same in 80 paired minutes; its certifier stops one more run. **Recommended for hardware; the owner decides.**
+- **Not changed:** armature and friction (Unitree publishes values that differ from our assumption, D-025), the coupled ankle limit, and no limit was raised.
 
