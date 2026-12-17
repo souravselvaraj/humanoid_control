@@ -75,6 +75,10 @@ class TickPacer {
   std::int64_t waitUntil() const { return expected(k_ + 1) + s_.late_ns; }
   // Sleep until then before looking for a state; following the arrivals, the first acceptable one starts the tick at once.
   std::int64_t notBefore() const { return s_.follow_arrivals ? acceptFrom() : expected(k_ + 1); }
+  // When the next tick starts, given the arrival time of the first state received at or after acceptFrom() (any value after
+  // waitUntil() if there is none): what g1_dds_control does with a clock (sleep until notBefore(), then wait for such a state
+  // until waitUntil()), for offline replays and tests. Wake-up delays are the caller's.
+  std::int64_t startTime(std::int64_t first_acceptable_arrival) const { return std::max(notBefore(), std::min(first_acceptable_arrival, waitUntil())); }
   // The wait is over at now_ns. arrival_ns: receive time of the newest state; new_state: it was not used by an earlier tick.
   Tick begin(std::int64_t now_ns, std::int64_t arrival_ns, bool new_state) {
     Tick r;

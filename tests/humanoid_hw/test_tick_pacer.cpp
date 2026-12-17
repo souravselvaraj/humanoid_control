@@ -36,7 +36,7 @@ Played play(const std::vector<std::int64_t>& arrivals, const std::vector<std::in
     if (until > arrivals.back()) break;
     // the first state of the slot, if it comes in time; otherwise the timeout
     const auto it = std::lower_bound(arrivals.begin(), arrivals.end(), from);
-    std::int64_t start = std::max({now, p.notBefore(), std::min(*it, until)});
+    std::int64_t start = std::max(now, p.startTime(it == arrivals.end() ? until + 1 : *it));
     start += wake[static_cast<std::size_t>(r.ticks) % wake.size()];
     if (!stalled && stall_at >= 0 && start >= stall_at) {
       start += stall;
@@ -254,7 +254,7 @@ TEST(TickPacer, OwnClockNeverRepeatsATickRightBehindADelayedOne) {
       std::size_t used = 0;
       while (p.waitUntil() < a.back()) {
         const auto it = std::lower_bound(a.begin(), a.end(), p.acceptFrom());
-        std::int64_t start = std::max({now, p.notBefore(), std::min(*it, p.waitUntil())}) + 60 * kUs;
+        std::int64_t start = std::max(now, p.startTime(it == a.end() ? p.waitUntil() + 1 : *it)) + 60 * kUs;
         if (start > 1200 * kMs + phase * kUs && start < 1202 * kMs + phase * kUs) start += late * kUs;
         const auto newest = static_cast<std::size_t>(std::upper_bound(a.begin(), a.end(), start) - a.begin()) - 1;
         const bool fresh = newest > used;

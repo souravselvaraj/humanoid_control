@@ -108,11 +108,16 @@ int main(int argc, char** argv) try {
   bool more = readMessage();
   Eigen::Vector2d first_difference = Eigen::Vector2d::Zero(), last_difference = Eigen::Vector2d::Zero();
   while (more) {
-    const std::int64_t now = pacer.waitUntil();
-    while (more && t_message <= now) {
+    // The tick starts as in g1_dds_control (TickPacer::startTime): every message up to the start is received first.
+    while (more && t_message <= pacer.notBefore()) {
       receiver.receive(m, t_message, received);  // writes `received` only if the message is usable
       more = readMessage();
     }
+    while (more && received.t_ns < pacer.acceptFrom() && t_message <= pacer.waitUntil()) {  // no unused state yet: the next ones
+      receiver.receive(m, t_message, received);
+      more = readMessage();
+    }
+    const std::int64_t now = pacer.startTime(received.t_ns >= pacer.acceptFrom() ? received.t_ns : pacer.waitUntil() + 1);
     if (!more || 1e-9 * static_cast<double>(now - t0) > until) break;
     const bool fresh = received.t_ns > last_used;
     const auto tick = pacer.begin(now, received.t_ns, fresh);
