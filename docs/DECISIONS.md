@@ -2169,3 +2169,39 @@ Full comparison, measured use and the questions to Unitree: `docs/MOTOR_LIMITS.m
 - **Decision.** `laptop_v2` is frozen and stays the baseline the owner named. `laptop_v3` is the same controller with Unitree's newer URDF and the certifier's ankle pitch limit at 35 N m: only lower limits (tested). It behaves the same in 80 paired minutes; its certifier stops one more run. **Recommended for hardware; the owner decides.**
 - **Not changed:** armature and friction (Unitree publishes values that differ from our assumption, D-025), the coupled ankle limit, and no limit was raised.
 
+## D-073 Toward the first command: stage 2a, controller ownership, joint-zero tolerances (2026-12-17)
+Owner request of 2026-12-17: complete the offline preparation for physical deployment; no connection, actuation, release of the
+robot's controller, privileged change or removal of the loopback restriction. Procedure: `docs/HARDWARE_COMMISSIONING.md`.
+
+**Stage 2a program** (`apps/g1_stage2a_damping.cpp`, `humanoid_hw/damping_session.hpp`): damping only, independent of the locomotion
+controller; silence as the safe state (unlike the certifier, where damping is the fallback); a state table; a code typed by the
+operator in a terminal, no bypass; duration at most 120 s; kd from Unitree's own example (1, knees 2), capped at Unitree's passive
+value 3. Loopback only. Criteria `docs/STAGE2A_ACCEPTANCE.md`; judged by the simulated robot's witness log.
+- Found while writing the tests: (a) the robot's normal repeated ticks would have aborted it on the real robot within
+  milliseconds (a repeated tick is not a fault; a frozen stream is caught by the age of the newest usable state); (b) its rate
+  count included the partial 100 ms bucket and read 900 instead of 1000; (c) the simulated hanging robot fell freely within each
+  step (the base was reset, not carried); now a support force holds it. All three fixed before any matrix run.
+
+**Controller ownership** (`docs/CONTROLLER_OWNERSHIP.md`, `apps/g1_hw_ownership.cpp`): sources separated (SDK, Unitree's deployment
+code, observed, community, unknown). The query client registers CheckMode only; the SDK refuses every other call before sending
+(code 3103), tested against a simulated motion_switcher that counts calls (none of release, select, silence arrived).
+
+**Joint-zero tolerances** (simulation, walking 0.1 m/s, 30 s, profile `hardware`, seeds 2801 to 2815, fixed offsets on top of the
+random 2 mrad; `bench_results/d73/zeros`):
+| offset of 10 mrad | falls of 15 |
+|---|---|
+| hip pitch, hip roll, knee, ankle pitch: same on both legs (+ and −) or opposite | 0 in every case |
+| ankle roll, opposite on the two legs | 0 |
+| **ankle roll, the same on both legs** | **7 (+) and 8 (−)** |
+
+| ankle roll, the same on both legs | 3 mrad | 5 mrad | 7 mrad | 10 mrad |
+|---|---|---|---|---|
+| falls of 30 (+ and −) | 0 | 0 | 1 | 15 |
+| refused by the certifier, of 30 | 1 | 1 | 10 | 23 |
+- **The one zero that matters is the common offset of the two ankle rolls; tolerance in simulation about 5 mrad.** Mechanism
+  likely, not verified: the controller keeps the soles flat by the ankle roll readings, and a common offset tilts both soles the
+  same way, which the estimator's flat-sole rows and the narrow sole (±21 mm usable) do not survive.
+- **On the robot** (stops by hand, D-071 findings): this common offset is −0.7 to +3.2 mrad by three pairs of stops, assuming
+  mirror-symmetric ankles. Inside the tolerance, **with little margin**; the standing session (stage 1b) measures it directly.
+- Ankle pitch and hips, unchecked on the robot, tolerate 10 mrad here: their uncertainty does not block.
+
