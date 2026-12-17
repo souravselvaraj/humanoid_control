@@ -446,3 +446,15 @@ An independent source review raised ten findings. Each was reproduced or verifie
 | (1) Latency | per stage over DDS and for the MPC alone; no deadline missed walking for 10 min, 0.1–0.2 % late (none lost) while standing, caused by the low-power cores | 5e6314c | BENCHMARKS |
 | (7) Integrators | closed: midpoint and hybrid meet the rule, no benefit, Euler stays | 5e6314c | D-066 |
 | (7) QP warm start | closed: **rejected** by its fixed rule (more rejected plans on all four seed sets, rare requests of 42 to 49 ms) although the median falls by 13 to 36 % | 312bcf4 | D-059 |
+
+## M12 — 2026-12-16/17: after the first read-only session
+- **Robot read.** Revision 4, PR mode, 23 joints named and signed as in the model, IMU axes, 1.4 million messages without a checksum fault (`docs/HARDWARE_FINDINGS.md`).
+- **Its message stream** (1 052 messages, 1 000 usable states per second) would have been refused at the start. The controller now ticks on the laptop's own 2 ms clock for such a stream (D-071); the simulated robot sends like the real one.
+- **IMU:** the 18 mrad between quaternion and accelerometer are a rotation between the quaternion's and the raw sensors' frames, not an accelerometer bias (three independent checks). Joint velocities have offsets of up to 5 mrad/s. Both are in the simulation now; with them nothing falls (520 simulated minutes).
+- **Joint zeros** of 10 mrad make simulated walks fall; they are unchecked on the robot.
+- **Motor limits:** `laptop_v2` uses ankle torque above Unitree's present limit; candidate `laptop_v3` does not (D-072, `docs/MOTOR_LIMITS.md`).
+- **Start command:** every signal reaches the controller now.
+- **Found:** walks stop at the 4th step in 2 to 3 % of the runs, also before; one extra iteration after a rejected plan removes it (300 fresh seeds); not taken over.
+- **Second acceptance:** 4 of 131 runs of `laptop_v2` and 3 of 131 of `laptop_v3` fail (`docs/DEPLOYMENT_READINESS.md`).
+- Owner's decisions pending: envelope (`laptop_v2` or `laptop_v3`), the extra iteration, the scenario "every third slot missing", stage 1b.
+
