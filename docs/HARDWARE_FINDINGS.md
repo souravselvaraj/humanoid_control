@@ -98,3 +98,23 @@ Run by the owner; robot in zero-torque mode on its support. No command was sent.
 4. **Unitree's procedure for releasing the robot's own controller** (`humanoid` publishes on `rt/lowcmd` all the time), and what its firmware does when commands stop.
 5. The launch gate and the support arrangement (`docs/HARDWARE_COMMISSIONING.md`, between stages 1 and 2).
 
+## 2026-12-17, 15:54: joint zeros by hand (`robot_stops_20261217_155628`, 17 recordings)
+Owner at the robot, hanging in zero-torque mode, `scripts/joint_stops_session.sh`: each joint moved slowly to its stops and held there. No command was sent; the robot's own controller still publishes on `rt/lowcmd`.
+
+| joint | end towards the model's lower limit | end towards the upper limit | reading |
+|---|---|---|---|
+| left knee | −0.0864 (model −0.0873) | +2.859 (model +2.880), folded | straight end **0.9 mrad** from the model; folded end probably thigh against calf |
+| right knee | −0.0858 | not tried | straight end **1.5 mrad** from the model |
+| left ankle pitch | not reachable by hand (−0.70 at most; model −0.873) | +0.5101 to +0.5102 (twice) | 13.4 mrad inside the model's range |
+| right ankle pitch | not reachable (−0.76, held 0.3 s) | +0.5107, +0.5134 | 10.2 to 12.9 mrad inside |
+| left ankle roll | −0.2633 (model −0.2618) | +0.2832, +0.2872 | 1.5 and 21 to 25 mrad beyond |
+| right ankle roll | −0.2845 | +0.2696 | 23 and 8 mrad beyond |
+
+- **Knees:** the straight stop agrees with the model to 1 to 2 mrad, provided the model's −0.0873 is that stop.
+- **Ankle roll: the stops are asymmetric by design, mirrored between the legs,** and wider than the model's ±0.2618 by 23 to 31 mrad in all. Under the assumption that the two ankles are mirror images, the sum of their zero offsets (taken with the same sign convention) is +2.5 ± 4 mrad from the two pairs of stops, which tilts the base by about half of that, 1 to 2 mrad. Their difference cannot be seen in stops (a shift of one ankle one way and the other the other way changes no pair); standing on a level floor shows it, as feet that disagree. Yesterday's suspicion of a 15 mrad offset of the left ankle roll was the asymmetry of its stops.
+- **Ankle pitch:** one end each, 10 to 13.5 mrad inside the model's range on both sides alike. Two zero errors that happen to agree are less likely than a stop that is a little narrower than the model's; not decided. The other end is out of reach by hand. **Unchecked.**
+- **Hips:** stops out of reach by hand; not checked.
+- Repeatability of a stop pushed by hand: 0.1 to 4 mrad.
+
+**For the simulation's question (zeros of 10 mrad fell 4 of 20 walks):** knees and the ankle rolls' common offset are well inside the 5 mrad that never fell a simulated walk. Ankle pitch and hips remain open, and so does the difference between the two ankle rolls. The standing session (stage 1b) measures the leg chains as a whole.
+

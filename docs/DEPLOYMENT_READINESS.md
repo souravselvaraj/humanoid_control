@@ -33,7 +33,7 @@ Criteria: `docs/DEPLOYMENT_ACCEPTANCE.md`, second part, written before the runs.
 2. **`allocation_churn` with `laptop_v2`, 1 of 3 (N8: MPC P99 16.05 ms, limit 16.0).** Six processes allocating and freeing 400 MB in a loop beside the controller. The other five runs: 15.4 to 16.0 ms; in the first acceptance 15.5 ms. Little margin under this load, none without it being needed (normal operation 9 to 11 ms).
 3. **Lockstep statistics (D-071): early stops at the 4th step,** 2 to 3 % of walking runs, all profiles, also before. Under test (second block of 300 seeds).
 
-Also from D-071: **joint zeros of 10 mrad make 4 of 20 simulated walks fall**; they are unchecked on the robot for most joints.
+Also from D-071: **joint zeros of 10 mrad make 4 of 20 simulated walks fall.** Measured by hand on 2026-12-17 (`docs/HARDWARE_FINDINGS.md`): knees within 1 to 2 mrad, the common offset of the ankle rolls 1 to 2 mrad; ankle pitch, hips and the difference between the ankle rolls unchecked.
 
 ## First acceptance (2026-12-16, D-070): one state per 2 ms
 ## What was judged

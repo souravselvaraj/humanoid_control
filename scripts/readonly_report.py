@@ -100,6 +100,9 @@ def stops(path, joint):
         if held.sum() < 200: print(f'  {side} stop: held too briefly at its outermost place ({held.sum() / 1052:.2f} s)'); continue
         x = np.median(q[held]); found[side] = x
         print(f'  {side} stop: {x:+.4f} rad, model {lim_q:+.4f}: {1e3 * (x - lim_q) * (1 if side == "high" else -1):+5.1f} mrad beyond the model | held {held.sum() / 1052:.1f} s, spread {1e3 * np.ptp(q[held]):.1f} mrad')
+    if len(found) == 2 and max(abs(found['low'] - lo), abs(found['high'] - hi)) > 0.05:
+        print(f'  => {joint}: one end is more than 50 mrad from the model\'s: not a stop that can be compared, no zero offset from it')
+        return False
     if len(found) == 2:
         c = 0.5 * (found['low'] + found['high']) - mid; span = (found['high'] - found['low']) - (hi - lo)
         print(f'  => {joint}: middle of the stops {1e3 * c:+.1f} mrad from the model\'s (zero offset if the model\'s range is the stops), span {1e3 * span:+.1f} mrad against the model')
