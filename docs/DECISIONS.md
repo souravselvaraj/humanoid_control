@@ -2147,6 +2147,9 @@ Not a fall and not a safety stop: the gait is stopped by the controller's own bo
 - **Test, fixed before its runs:** seeds 2301 to 2400, walking 0.1 m/s, 15 s, profile `hardware`, 1 ms observation delay; `laptop_v2` as it is against the same with `mpc.adaptive_iterations = 1`. Counted: runs that stop early, falls, refusals by the certifier. Whether the option is taken over is the owner's decision: it adds computing time after a rejection, and RTI-1 is the agreed baseline.
 - **Result (2026-12-16, `bench_results/d71/step4`):** as it is 3 of 100 walks stop early (seeds 2317, 2331, 2364, at step 4 again); with the extra iteration none; no falls and no refusals in either. Three against none is not proof (exact test on the discordant pairs, p = 0.25).
 - **Second block, fixed now and judged by itself:** seeds 2401 to 2700, otherwise the same.
+- **Result of the second block (2026-12-17, `bench_results/d71/step4b`): as it is 9 of 300 walks stop early, all at step 4; with the extra iteration none** (exact test on the discordant pairs, p = 0.004). No falls in either; the certifier refuses 2 runs as it is (feed-forward torque), none with the extra iteration.
+- **What the option costs:** extra iterations in 18 to 42 of 2 950 plans per minute of walking (29 of them after a rejection, 13 at a contact change in the busiest run), and only if the end-to-end deadline of the request leaves room (D-053); computing time in real time has not been measured with it.
+- **Not taken over: RTI-1 is the baseline the owner fixed.** Proposal to the owner: `mpc.adaptive_iterations = 1` as a new deployment, with the acceptance repeated.
 
 ## D-072 Motor limits: the official sources disagree; candidate `laptop_v3` (2026-12-16)
 Full comparison, measured use and the questions to Unitree: `docs/MOTOR_LIMITS.md`.
