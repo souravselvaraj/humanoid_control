@@ -134,6 +134,16 @@ enum class PlanFault {
   SolverFailure,      // the solver's status reported as failed (the gate still runs)
 };
 
+// Where stage k of a plan starting at t samples the contact schedule: its midpoint, plus 1 us (D-071). Contact changes lie on the
+// 2 ms grid of the control ticks, stage midpoints on a 20 ms grid offset by 10 ms: every tenth possible change falls exactly on
+// a midpoint. Without the offset, round-off then decided its stage differently from one plan to the next (a touchdown at
+// 5.770 s counted from stage 5 of the plan of 5.66 s and from stage 5 of the plan of 5.68 s alternately, i.e. 5.76 and 5.78),
+// RTI-1 could not follow, seven plans in a row were rejected, and the gait stopped at the 4th step in 2 to 3 % of walks.
+// The offset is far above round-off (1e-12 s after hours) and far below a control tick: a change exactly on a midpoint counts
+// from that stage, every time, and nothing else moves. The terminal node samples at its own time.
+constexpr double kStageSampleOffset = 1e-6;  // [s]
+inline double stageSampleTime(double t, int k, int N, double dt) { return k < N ? t + (k + 0.5) * dt + kStageSampleOffset : t + k * dt; }
+
 class CentroidalMpc {
  public:
   // q_nominal: the joint posture reference (its joints are used; base pose comes from the planner).

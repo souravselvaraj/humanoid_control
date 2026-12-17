@@ -4,6 +4,8 @@
 #include "humanoid_mpc/policy.hpp"
 #include "humanoid_planning/gait_planner.hpp"
 
+#include <set>
+
 #include <pinocchio/algorithm/center-of-mass.hpp>
 #include <pinocchio/algorithm/centroidal.hpp>
 #include <pinocchio/algorithm/crba.hpp>
@@ -636,4 +638,45 @@ TEST(CentroidalMpc, AdaptiveKeepsTheCertifiedCandidateWhenAnExtraIterationFails)
   }
   std::printf("  [adaptive candidate] restored %d\n", restored);
   EXPECT_GE(restored, 1);
+}
+
+// D-071: a contact change exactly on a stage midpoint (the 2 ms tick grid meets the midpoints every 20 ms) is assigned to the same
+// absolute stage by every plan, whatever round-off its time and the plans' start times carry. The rule without the offset
+// (plain midpoint) is shown to fail on the same numbers, so this test can tell the two apart.
+TEST(CentroidalMpc, AContactChangeOnAStageMidpointBelongsToTheSameStageInEveryPlan) {
+  const double dt = 0.02;
+  const int N = 25;
+  long inconsistent_plain = 0, inconsistent_now = 0, cases = 0;
+  for (int step = 0; step < 400; ++step) {
+    // touchdown measured at a control tick 10 ms after the plan grid, by accumulated 2 ms ticks, then one gait cycle later
+    double tick = 0.0;
+    for (int i = 0; i < 2 * (1000 + 30 * step) + 5 + 10 * (step % 3); ++i) tick += 0.002;  // ends 10 ms after a 20 ms grid point
+    const double change = tick + 0.5 + 0.6;
+    std::set<long> stage_plain, stage_now;
+    for (int p = 0; p < N - 1; ++p) {  // every plan that sees the change, started on the 20 ms grid two ways
+      const long n0 = std::lround((change - 0.5 * dt) / dt) - N + 1 + p;
+      for (const double t0 : {1.0 + static_cast<double>(n0 - 50) * dt, [&] { double a = 1.0; for (long i = 50; i < n0; ++i) a += dt; return a; }()}) {
+        for (int k = 0; k < N; ++k) {
+          if (t0 + (k + 0.5) * dt >= change) {  // the plain midpoint
+            stage_plain.insert(std::lround(t0 / dt) + k);
+            break;
+          }
+        }
+        for (int k = 0; k < N; ++k)
+          if (hc::mpc::stageSampleTime(t0, k, N, dt) >= change) {
+            stage_now.insert(std::lround(t0 / dt) + k);
+            break;
+          }
+      }
+    }
+    ++cases;
+    inconsistent_plain += stage_plain.size() > 1;
+    inconsistent_now += stage_now.size() > 1;
+    EXPECT_EQ(stage_now.size(), 1u) << "step " << step;
+    if (!stage_now.empty()) {
+      EXPECT_NEAR(static_cast<double>(*stage_now.begin()) * dt, change - 0.5 * dt, 1e-6);  // counted from the stage it halves
+    }
+  }
+  std::printf("  [stage sampling] %ld changes on a midpoint: plain midpoint inconsistent in %ld, with the offset in %ld\n", cases, inconsistent_plain, inconsistent_now);
+  EXPECT_GT(inconsistent_plain, 0) << "the test does not reproduce the round-off it guards against";
 }

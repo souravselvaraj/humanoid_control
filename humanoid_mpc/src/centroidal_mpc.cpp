@@ -100,9 +100,10 @@ void CentroidalMpc::configure(double t, const planning::GaitPlanner& plan) {
   transition_near_ = false;
   for (int k = 0; k <= N; ++k) {
     // Contact mode and foot targets of stage k from the plan at the stage MIDPOINT (the mode holding over
-    // most of [t_k, t_k+1); robust to round-off at the boundaries); state reference at the node t_k.
+    // most of [t_k, t_k+1); robust to round-off at the boundaries; just after it, for a change exactly there: see
+    // stageSampleTime); state reference at the node t_k.
     const auto t_s = std::chrono::steady_clock::now();
-    const planning::PlanSample pm = plan.sample(t + (k < N ? (k + 0.5) * dt : k * dt));
+    const planning::PlanSample pm = plan.sample(stageSampleTime(t, k, N, dt));
     const planning::PlanSample ps = plan.sample(t + k * dt);
     sampling_us += usSince(t_s);
     ocp_->setStance(k, pm.foot[0].stance, pm.foot[1].stance);
