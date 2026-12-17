@@ -25,6 +25,8 @@ DampingSettings loadDampingSettings(const std::string& path, const std::vector<s
   const common::Config c = common::Config::fromFile(path);
   DampingSettings s;
   s.duration_s = c.getDouble("stage2a.duration");
+  s.confirm_s = c.getDouble("stage2a.confirm_within", s.confirm_s);
+  if (!(s.confirm_s > 0.0 && s.confirm_s <= 120.0)) throw std::invalid_argument("stage2a.confirm_within must be in (0, 120] s");
   if (!(s.duration_s > 0.0 && s.duration_s <= kStage2aMaxDuration)) throw std::invalid_argument("stage2a.duration must be in (0, 120] s");
   for (const std::string& j : joints) {
     const int slot = slotOf(j);
@@ -105,7 +107,9 @@ DampingSession::DampingSession(DampingSettings s) : s_(std::move(s)) {
 
 const char* DampingSession::notOk(const DampingInputs& in) const {
   if (!in.have_state) return "no usable state";
-  if (in.state_faults & kStateRejects) return "the newest message is not usable";
+  // A repeated tick is normal for the robot (every twentieth message, with new data; D-071): not a fault of the newest message.
+  // A stream that repeats itself only is caught by the age of the newest usable state below.
+  if (in.state_faults & kStateRejects & ~static_cast<std::uint32_t>(kStateRepeated)) return "the newest message is not usable";
   if (in.state_faults & kStateMotorFault) return "a motor reports a fault code";
   if (in.state_faults & kStateUnusedSlot) return "a slot this robot does not have reports motion";
   if (!(static_cast<double>(in.now_ns - in.state_ns) <= 1e9 * s_.max_state_age_s)) return "the newest usable state is too old";
@@ -138,11 +142,12 @@ bool DampingSession::tick(const DampingInputs& in) {
         return false;
       }
       if (ok_since_ < 0) ok_since_ = in.now_ns;
-      if (static_cast<double>(in.now_ns - ok_since_) >= 1e9 * s_.settle_s) phase_ = DampingPhase::Ready;
+      if (static_cast<double>(in.now_ns - ok_since_) >= 1e9 * s_.settle_s) phase_ = DampingPhase::Ready, ready_ns_ = in.now_ns;
       return false;
     case DampingPhase::Ready:
       if (in.signal) return finish(DampingEnd::Stopped, "signal before confirmation"), false;
       if (bad) return finish(DampingEnd::Refused, bad), false;
+      if (!in.confirmed && static_cast<double>(in.now_ns - ready_ns_) > 1e9 * s_.confirm_s) return finish(DampingEnd::Refused, "no confirmation"), false;
       if (in.confirmed) {
         phase_ = DampingPhase::Active;
         active_ns_ = in.now_ns;

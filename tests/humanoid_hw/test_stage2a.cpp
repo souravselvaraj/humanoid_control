@@ -135,7 +135,7 @@ TEST(Stage2aSession, EveryFaultEndsInSilence) {
       {"rejected message", [](hw::DampingInputs& in) { in.state_faults = hw::kStateCrc; }},
       {"revision", [](hw::DampingInputs& in) { in.state_faults = hw::kStateModeMachine; }},
       {"ankle mode", [](hw::DampingInputs& in) { in.state_faults = hw::kStateModePr; }},
-      {"frozen", [](hw::DampingInputs& in) { in.state_faults = hw::kStateRepeated; }},
+      {"frozen", [](hw::DampingInputs& in) { in.state_faults = hw::kStateRepeated, in.state_ns = in.now_ns - 11 * kMs; }},
       {"motor fault", [](hw::DampingInputs& in) { in.state_faults = hw::kStateMotorFault; }},
       {"unused slot moving", [](hw::DampingInputs& in) { in.state_faults = hw::kStateUnusedSlot; }},
       {"stale", [](hw::DampingInputs& in) { in.state_ns = in.now_ns - 11 * kMs; }},
@@ -169,6 +169,13 @@ TEST(Stage2aSession, EveryFaultEndsInSilence) {
   }
 }
 
+// The physical robot repeats a tick in every twentieth message, with new data (D-071): that alone must not stop anything.
+TEST(Stage2aSession, ARepeatedTickIsNotAFault) {
+  hw::DampingSession s(settings());
+  EXPECT_EQ(run(s, 2.5, [](std::int64_t t) { hw::DampingInputs in = good(t); in.confirmed = t >= 2100 * kMs; if ((t / (2 * kMs)) % 10 == 0) in.state_faults = hw::kStateRepeated; return in; }), 201);  // 2.100 to 2.500 s, both included
+  EXPECT_EQ(s.phase(), DampingPhase::Active);
+}
+
 TEST(Stage2aSession, SignalsDelaysAndConfirmationTiming) {
   // a signal while active
   hw::DampingSession a(settings());
@@ -191,6 +198,13 @@ TEST(Stage2aSession, SignalsDelaysAndConfirmationTiming) {
   for (int i = 0; i < 100; ++i, t += 2 * kMs) sent += c.tick(good(t));
   EXPECT_EQ(sent, 251);
   EXPECT_EQ(c.end(), DampingEnd::Aborted);
+  // no confirmation within its time: refused, nothing sent
+  hw::DampingSettings quick = settings();
+  quick.confirm_s = 1.0;
+  hw::DampingSession e(quick);
+  EXPECT_EQ(run(e, 4.0, [](std::int64_t u) { return good(u); }), 0);
+  EXPECT_EQ(e.end(), DampingEnd::Refused);
+  EXPECT_STREQ(e.reason(), "no confirmation");
   // a confirmation before the conditions have settled does not count early
   hw::DampingSession d(settings());
   long early = 0;

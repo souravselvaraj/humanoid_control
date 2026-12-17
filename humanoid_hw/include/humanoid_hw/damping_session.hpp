@@ -12,6 +12,7 @@
 //   Waiting        | ok has held for settle_s                          | Ready         | nothing
 //   Waiting        | not ok after wait_s                               | Ended(refused)| nothing
 //   Ready          | operator signal                                   | Ended(stopped)| nothing
+//   Ready          | no confirmation within confirm_s                  | Ended(refused)| nothing
 //   Ready          | not ok                                            | Ended(refused)| nothing
 //   Ready          | operator confirmed (ok)                           | Active        | at once
 //   Active         | operator signal (SIGINT, SIGTERM, SIGHUP)         | Ended(stopped)| nothing more
@@ -21,7 +22,8 @@
 //   Active         | otherwise                                         | Active        | one damping command
 //   Ended          | anything                                          | Ended         | nothing, ever
 // ok = a usable state (checksum, revision, ankle mode, finite, unit quaternion, joints in range, tick advancing) at most
-//      max_state_age_s old; no motor fault code; nothing on the unused slots; at least min_rate usable states per second;
+//      max_state_age_s old, and the newest message not refused for another reason than a repeated tick (normal for the
+//      robot, D-071); no motor fault code; nothing on the unused slots; at least min_rate usable states per second;
 //      nobody else known to write on rt/lowcmd (unknown counts as somebody), no LowCmd message from anybody else seen;
 //      the robot's motion controller reported released (unknown counts as not released).
 #pragma once
@@ -63,6 +65,7 @@ struct DampingSettings {
   double duration_s = 30.0;        // in (0, kStage2aMaxDuration]
   double settle_s = 2.0;           // all conditions must hold this long before the operator is asked
   double wait_s = 20.0;            // ... and within this time after the start
+  double confirm_s = 120.0;        // the operator's confirmation within this time after Ready
   double max_state_age_s = 0.010;
   double min_rate = 900.0;         // usable states per second (the robot sends 1000)
   double max_gap_s = 0.020;        // longest interval between two commands while active
@@ -111,7 +114,7 @@ class DampingSession {
   DampingPhase phase_ = DampingPhase::Waiting;
   DampingEnd end_ = DampingEnd::None;
   const char* reason_ = "";
-  std::int64_t start_ns_ = -1, ok_since_ = -1, active_ns_ = -1, last_sent_ = -1;
+  std::int64_t start_ns_ = -1, ok_since_ = -1, ready_ns_ = -1, active_ns_ = -1, last_sent_ = -1;
 };
 
 }  // namespace hc::hw

@@ -6,6 +6,13 @@
 //                                       every 0.950 ms with jitter, tick = its clock in whole milliseconds before the jitter (every
 //                                       twentieth message repeats a tick, with new data), IMU values that repeat now and then
 //                                       Without it, or with --publish-ms: every --publish-ms, tick = number of the state
+//                [--hang]               the base held in the air (a robot hanging in its support, feet free), physics running from
+//                                       the start; commands act as they arrive (stage 2a, D-073)
+//                [--motion-mode NAME]   answer as the robot's motion_switcher service with this controller active ("released":
+//                                       none); every call is counted and reported
+//                [--own-controller T0 T1]  the robot's own controller, simulated: a second writer on rt/lowcmd from T0 to T1 s
+//                                       after the start (wall clock), sending damping; the simulated robot itself ignores it
+//                [--witness PREFIX]     every command received from the start, with what it asks for: PREFIX.witness.csv
 //                [--push T0 DUR FX FY FZ] [--mode-machine 4] [--mode-pr 0] [--clock-ppm P] [--cpu C] [--mlock] [--log PREFIX]
 //                [--show-joints T0 S]   while held still: each joint in slot order moves once in S seconds, from T0 after the
 //                                       start (to rehearse g1_hw_observe --guide)
@@ -26,6 +33,7 @@
 #include "humanoid_hw/dds_robot_io.hpp"
 #include "humanoid_hw/low_cmd_channel.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
+#include "humanoid_hw/ownership_dds.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "sim_config.hpp"
@@ -43,6 +51,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -55,7 +64,9 @@ int main(int argc, char** argv) try {
   double duration = 20.0, wait_s = 30.0;
   double push[5] = {-1, 0, 0, 0, 0}, clock_ppm = 0.0, show[2] = {-1, 0};
   int cpu = -1;
-  bool lock_memory = false, robot_stream = false, fixed_rate = false;
+  bool lock_memory = false, robot_stream = false, fixed_rate = false, hang = false;
+  std::string motion_mode = "-", witness_prefix;
+  double own_controller[2] = {-1, -1};
   std::string log_prefix;
   struct Fault {
     std::string kind;
@@ -84,6 +95,10 @@ int main(int argc, char** argv) try {
     else if (a == "--cpu") cpu = std::stoi(next());
     else if (a == "--mlock") lock_memory = true;
     else if (a == "--robot-stream") robot_stream = true;
+    else if (a == "--hang") hang = true;
+    else if (a == "--motion-mode") motion_mode = next();
+    else if (a == "--witness") witness_prefix = next();
+    else if (a == "--own-controller") many(own_controller, 2);
     else if (a == "--fault") {
       Fault f;
       f.kind = next();
@@ -107,9 +122,11 @@ int main(int argc, char** argv) try {
   }
   const std::string desc = HC_G1_DESCRIPTION_DIR;
   const model::RobotModel robot(desc + "/" + cfg.getString("robot.urdf"), cfg.getDouble("robot.armature"));
-  sim::Simulator sim(desc + "/" + cfg.getString("robot.mjcf"), HC_G1_MESH_DIR, robot.model(), robot.limits().effort, simulatorOptions(cfg));
+  sim::SimulatorOptions sim_options = simulatorOptions(cfg);
+  sim_options.fixed_base = hang;
+  sim::Simulator sim(desc + "/" + cfg.getString("robot.mjcf"), HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim_options);
   Eigen::VectorXd q0 = robot.standingConfiguration(cfg.getDouble("standing.hip_pitch"), cfg.getDouble("standing.knee"), cfg.getDouble("standing.shoulder_roll"));
-  q0(2) += cfg.getDouble("standing.clearance");
+  q0(2) += cfg.getDouble("standing.clearance") + (hang ? 0.3 : 0.0);  // hanging: the feet 0.3 m above the floor
   sim.reset(q0, Eigen::VectorXd::Zero(robot.model().nv));
   if (std::abs(sim.model().opt.timestep - 0.001) > 1e-12) throw std::runtime_error("g1_dds_plant: 1 ms physics steps expected");
   const std::vector<int> slots = hw::slotsOf(robot.jointNames());
@@ -139,7 +156,44 @@ int main(int argc, char** argv) try {
   long per_state[3] = {0, 0, 0};  // states followed by no, one, more commands before the next state
   std::atomic<std::int64_t> last_state{0};
   std::atomic<bool> released{false};
+  // The witness: every command from the first one on, with what it asks of each used slot (judged by scripts/stage2a_matrix.py).
+  struct Witnessed {
+    std::int64_t ns = 0;
+    bool foreign = false, crc_ok = false, damping = false, unused_zero = true, reserved_zero = true, modes_one = true;
+    int mode_machine = 0, mode_pr = 0;
+    float max_kp = 0, max_tau = 0, max_dq = 0, min_kd = 1e9f, max_kd = 0;
+  };
+  std::vector<Witnessed> witness;
+  if (!witness_prefix.empty()) witness.reserve(static_cast<std::size_t>(1100.0 * (duration + wait_s)) + 20000);
+  std::vector<bool> used_slot(hw::kSlots, false);
+  for (int k : slots) used_slot[static_cast<std::size_t>(k)] = true;
   auto channel = std::make_unique<hw::SimulatedRobotChannel>(domain, "lo", [&](const hw::LowCmdImage& c, std::int64_t t) {  // SDK thread
+    const bool foreign = c.reserve[3] == hw::kForeignMarker;
+    if (witness.size() < witness.capacity()) {
+      Witnessed w;
+      w.ns = t;
+      w.foreign = foreign;
+      w.crc_ok = hw::crcOf(c) == c.crc;
+      w.damping = hw::CommandCertifier::isDamping(c);
+      w.mode_machine = c.mode_machine;
+      w.mode_pr = c.mode_pr;
+      w.reserved_zero = c.pad[0] == 0 && c.pad[1] == 0 && (foreign ? c.reserve[0] == 0 && c.reserve[1] == 0 && c.reserve[2] == 0 : c.reserve == std::array<std::uint32_t, 4>{});
+      for (std::size_t k = 0; k < static_cast<std::size_t>(hw::kSlots); ++k) {
+        const auto& m = c.motor[k];
+        if (!used_slot[k]) {
+          w.unused_zero = w.unused_zero && m.mode == 0 && m.q == 0.0f && m.dq == 0.0f && m.tau == 0.0f && m.kp == 0.0f && m.kd == 0.0f;
+          continue;
+        }
+        w.modes_one = w.modes_one && m.mode == 1;
+        w.max_kp = std::max(w.max_kp, std::abs(m.kp));
+        w.max_tau = std::max(w.max_tau, std::abs(m.tau));
+        w.max_dq = std::max(w.max_dq, std::abs(m.dq));
+        w.min_kd = std::min(w.min_kd, m.kd);
+        w.max_kd = std::max(w.max_kd, m.kd);
+      }
+      witness.push_back(w);
+    }
+    if (foreign) return;  // the simulated robot's own controller: not obeyed here
     ++received;
     if (hw::crcOf(c) != c.crc) {
       ++bad_checksum;
@@ -155,6 +209,25 @@ int main(int argc, char** argv) try {
     commands.back() = {c, t};
     commands.publish();
   });
+  // The robot's motion_switcher service and its own controller, simulated (D-073).
+  std::unique_ptr<hw::SimulatedMotionSwitcher> switcher;
+  if (motion_mode != "-") switcher = std::make_unique<hw::SimulatedMotionSwitcher>(domain, "lo", "0", motion_mode == "released" ? "" : motion_mode);
+  std::atomic<bool> plant_running{true};
+  std::thread own_thread;
+  if (own_controller[0] >= 0.0) {
+    own_thread = std::thread([&] {
+      hw::ForeignCommandPublisher own(domain, "lo");
+      hw::DampingSettings d;
+      for (int k : slots) d.used[static_cast<std::size_t>(k)] = true, d.kd[static_cast<std::size_t>(k)] = 1.0f;
+      const hw::LowCmdImage damping = hw::dampingImage(d);
+      const std::int64_t t0 = hw::monotonicNs();
+      for (std::int64_t next = t0; plant_running.load(); next += 2000000) {
+        const double since = 1e-9 * static_cast<double>(hw::monotonicNs() - t0);
+        if (since >= own_controller[0] && since < own_controller[1]) own.publish(damping);
+        apps::sleepUntil(next);
+      }
+    });
+  }
   common::MotorCommand cmd;
   cmd.resize(robot.kNj);
   auto fault = [&](const char* kind, double at) -> const Fault* {  // the active fault of this kind
@@ -278,7 +351,7 @@ int main(int argc, char** argv) try {
       }
       have_command = true;
     }
-    if (released && have_command) {
+    if (hang || (released && have_command)) {
       t = sim.time();
       Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
       if (push[0] >= 0.0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
@@ -298,8 +371,8 @@ int main(int argc, char** argv) try {
         message_due = std::max(message_due + step_ns / 4, t_start + static_cast<std::int64_t>(kMessagePeriod * static_cast<double>(messages) * static_cast<double>(step_ns) + jitter_ns));
       }
     }
-    if (released && t >= duration - 1e-9) break;
-    if (!released && hw::monotonicNs() > wait_end) {
+    if ((released || hang) && t >= duration - 1e-9) break;
+    if (!released && !hang && hw::monotonicNs() > wait_end) {
       std::printf("no command within %.0f s\n", wait_s);
       return 1;
     }
@@ -308,7 +381,21 @@ int main(int argc, char** argv) try {
     if (released) lateness.add(late);
     if (late > 1000.0) ++overruns;
   }
+  plant_running = false;
+  if (own_thread.joinable()) own_thread.join();
   channel.reset();  // no more callbacks: the samples are ours
+  if (switcher)
+    std::printf("motion_switcher calls: check %ld, select %ld, release %ld, set_silent %ld, get_silent %ld | controller now \"%s\"\n", switcher->calls(hw::kModeApiCheck),
+                switcher->calls(hw::kModeApiSelect), switcher->calls(hw::kModeApiRelease), switcher->calls(hw::kModeApiSetSilent), switcher->calls(hw::kModeApiGetSilent), switcher->name().c_str());
+  if (!witness_prefix.empty()) {
+    std::FILE* f = std::fopen((witness_prefix + ".witness.csv").c_str(), "w");
+    if (!f) throw std::runtime_error("cannot write " + witness_prefix + ".witness.csv");
+    std::fprintf(f, "receive_ns,foreign,crc_ok,damping,mode_machine,mode_pr,modes_one,unused_zero,reserved_zero,max_kp,max_tau,max_dq,min_kd,max_kd\n");
+    for (const Witnessed& w : witness)
+      std::fprintf(f, "%lld,%d,%d,%d,%d,%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g\n", static_cast<long long>(w.ns), w.foreign, w.crc_ok, w.damping, w.mode_machine, w.mode_pr, w.modes_one,
+                   w.unused_zero, w.reserved_zero, w.max_kp, w.max_tau, w.max_dq, w.min_kd, w.max_kd);
+    std::fclose(f);
+  }
   const auto g = sim.groundTruth();
   const double heading = std::atan2(2.0 * (g.q(6) * g.q(5) + g.q(3) * g.q(4)), 1.0 - 2.0 * (g.q(4) * g.q(4) + g.q(5) * g.q(5)));
   std::printf("plant result: %s", fell ? "FELL" : "upright");

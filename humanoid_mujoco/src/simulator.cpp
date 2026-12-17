@@ -109,6 +109,7 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   mj_resetData(m_.get(), d_.get());
   if (q.size() == 30 && v.size() == 29) map_.toMujoco(q, v, d_->qpos, d_->qvel);
   mj_forward(m_.get(), d_.get());
+  for (int i = 0; i < 7; ++i) base_q0_[static_cast<std::size_t>(i)] = d_->qpos[i];
   steps_ = 0;
   cmd_head_ = cmd_count_ = 0;
   active_.resize(kNj);  // zero torque, zero gains until the first command arrives
@@ -172,6 +173,10 @@ void Simulator::step() {
   for (int i = 0; i < 3; ++i) o.imu.gyro(i) = d_->sensordata[gyro_adr_ + i];
   // Acceleration stage (accelerometer at time t with this torque) and integration to t + dt.
   mj_step2(m_.get(), d_.get());
+  if (opt_.fixed_base) {  // the support holds the base still: the free joint back where it was, at rest
+    for (int i = 0; i < 7; ++i) d_->qpos[i] = base_q0_[static_cast<std::size_t>(i)];
+    for (int i = 0; i < 6; ++i) d_->qvel[i] = 0.0;
+  }
   for (int i = 0; i < 3; ++i) o.imu.accel(i) = d_->sensordata[accel_adr_ + i];
   o.joints.tau = tau_;
   o.t_ns = static_cast<int64_t>(std::llround(t * 1e9));

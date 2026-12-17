@@ -25,6 +25,7 @@
 
 #include <Eigen/Core>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <random>
@@ -68,6 +69,7 @@ struct SimulatorOptions {
   // (filtered sensors: noise correlated over a few ms); 1: white.
   Eigen::Vector3d imu_rotation_offset = Eigen::Vector3d::Zero();
   int imu_noise_window = 1;
+  bool fixed_base = false;          // the base held where reset() put it (a robot hanging in a support; D-073)
   double bias_dq = 0.0;             // [rad/s] constant offset per joint of the measured velocity (the robot's read 2 to 5 mrad/s at
                                     // rest), standard deviation, drawn from the seed by its own generator
   // Plant joint-range limits (D-051 experiments): MuJoCo enforces the MJCF ranges with a SOFT constraint (solref,
@@ -147,6 +149,7 @@ class Simulator {
   std::mt19937_64 walk_rng_;  // bias random walks (D-057)
   Eigen::Vector3d bias_gyro0_ = Eigen::Vector3d::Zero(), bias_accel0_ = Eigen::Vector3d::Zero();  // biases at reset
   Eigen::VectorXd bias_q_, bias_dq_;
+  std::array<double, 7> base_q0_{};  // MuJoCo free joint at reset (fixed_base)
   Eigen::Vector3d bias_gyro_ = Eigen::Vector3d::Zero(), bias_accel_ = Eigen::Vector3d::Zero(), bias_ori_ = Eigen::Vector3d::Zero();
   void applyBiases(common::RobotObservation& o) const;
   void rotateImu(common::RobotObservation& o) const;
