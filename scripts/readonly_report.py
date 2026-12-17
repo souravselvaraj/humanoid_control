@@ -2,6 +2,7 @@
 """Offline evaluation of raw recordings of g1_hw_observe (docs/HARDWARE_READONLY.md): stream and gaps, noise at rest, IMU axes and
 consistency, joints that moved. Usage: scripts/readonly_report.py FILE.raw [FILE.raw ...]
        scripts/readonly_report.py --expect forward|left|turn_left FILE.raw    (one movement by hand; exit code 0 if it was that one)
+       scripts/readonly_report.py --stops JOINT FILE.raw    (a joint held at its stops by hand: where are they against the model's range?)
 Quaternion (w, x, y, z), base in world; gyro and accelerometer in base axes (x forward, y left, z up)."""
 import os, re, sys
 import numpy as np
@@ -80,6 +81,32 @@ def expect(path, what, least=3.0):
     return word == 'OK'
 
 
+def stops(path, joint):
+    """A joint pushed by hand to each of its stops and held there. A stop is the outermost place where the joint rests (within 5 mrad, at
+    least 0.2 s), beyond 80 % of the way from the middle of its range. If the model's range is the mechanical one, the middle between the two stops minus the
+    middle of the range is the encoder's zero offset. Exit code 0 if both stops were found."""
+    import xml.etree.ElementTree as ET
+    urdf = __file__.replace('scripts/readonly_report.py', 'humanoid_examples/humanoid_g1/description/g1_23dof_rev_1_0.urdf')
+    lim = {j.get('name'): (float(j.find('limit').get('lower')), float(j.find('limit').get('upper'))) for j in ET.parse(urdf).getroot().iter('joint') if j.find('limit') is not None}
+    lo, hi = lim[joint + '_joint']; mid = 0.5 * (lo + hi); slot = SLOTS[[NAMES[x] for x in SLOTS].index(joint)]
+    d = read(path); t = (d['ns'] - d['ns'][0]) * 1e-9; q = np.array(d['s']['m']['q'][:, slot], float); dq = np.array(d['s']['m']['dq'][:, slot], float)
+    still = np.convolve(np.abs(dq) < 0.03, np.ones(31) / 31, 'same') > 0.95
+    found = {}
+    for side, lim_q, beyond in (('low', lo, q < mid + 0.8 * (lo - mid)), ('high', hi, q > mid + 0.8 * (hi - mid))):
+        held = still & beyond; idx = np.where(held)[0]
+        if len(idx) == 0 or (t[idx[-1]] - t[idx[0]]) < 0.3 or held.sum() < 300: print(f'  {side} stop: NOT REACHED or not held (closest {q.min() if side == "low" else q.max():+.4f}, model {lim_q:+.4f})'); continue
+        edge = q[held].min() if side == 'low' else q[held].max()
+        held &= np.abs(q - edge) < 0.005  # resting at the outermost place it was held, not anywhere near the stop
+        if held.sum() < 200: print(f'  {side} stop: held too briefly at its outermost place ({held.sum() / 1052:.2f} s)'); continue
+        x = np.median(q[held]); found[side] = x
+        print(f'  {side} stop: {x:+.4f} rad, model {lim_q:+.4f}: {1e3 * (x - lim_q) * (1 if side == "high" else -1):+5.1f} mrad beyond the model | held {held.sum() / 1052:.1f} s, spread {1e3 * np.ptp(q[held]):.1f} mrad')
+    if len(found) == 2:
+        c = 0.5 * (found['low'] + found['high']) - mid; span = (found['high'] - found['low']) - (hi - lo)
+        print(f'  => {joint}: middle of the stops {1e3 * c:+.1f} mrad from the model\'s (zero offset if the model\'s range is the stops), span {1e3 * span:+.1f} mrad against the model')
+    return len(found) == 2
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == '--stops': sys.exit(0 if stops(sys.argv[3], sys.argv[2]) else 1)
     if len(sys.argv) == 4 and sys.argv[1] == '--expect': sys.exit(0 if expect(sys.argv[3], sys.argv[2]) else 1)
     for p in sys.argv[1:]: report(p)
