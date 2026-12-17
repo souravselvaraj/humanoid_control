@@ -48,6 +48,16 @@ Simulated, 80 runs of one minute (walking 0.1 m/s 40; sideways, turning, steppin
 
 **`laptop_v3` against `laptop_v2`, same seeds:** no falls in either; 75 of 80 runs end in exactly the same state; nothing else differs but the certifier's refusals: 2 runs against 1. Both refuse the same sideways run (right knee above 72 N m for 14 ms; D-070 found this rare stop too). `laptop_v3` also refuses one walk, because the right ankle's torque changes by more than 52 N m within 2 ms (1.5 times the limit, and the limit is lower now).
 
+**Pushes while standing** (0.1 s, sensor errors `hardware`, 20 seeds each, seeds 2201 onwards):
+| push | falls `v2` / `v3` | refused by the certifier `v2` / `v3` | ankle pitch, largest [N m] |
+|---|---|---|---|
+| 5 N s forward | 0 / 0 | 0 / 0 | 25 / 25 |
+| 10 N s forward | 8 / 7 (one seed differs) | 8 / 8 | 50 / 35 |
+| 10 N s backward | 4 / 4 | 20 / 20 | 50 / 35 |
+| 10 N s to the left | 0 / 0 | 0 / 0 | 29 / 29 |
+
+No disadvantage of the lower limit was seen; 20 seeds could not show a small one. Pushes of 10 N s forward or backward are beyond what either can be trusted with: known limit, D-067.
+
 ## Questions to Unitree
 For the G1 EDU with 23 joints, `mode_machine` 4, firmware as shown in the app:
 1. Ankle pitch and roll: is 35 N m, 30 rad/s the valid limit (URDF since March 2025), or 50 N m, 37 rad/s? Is it a peak or a continuous value?
