@@ -1,12 +1,41 @@
-# Deployment readiness of the laptop controller (2026-12-16)
+# Deployment readiness of the laptop controller (2026-12-17)
 
 **Software preparation, judged against a simulated robot on loopback. Nothing has been connected to the physical robot, and nothing here is a statement about its safety.** Criteria: `docs/DEPLOYMENT_ACCEPTANCE.md`, written before the runs. Decisions and causes: D-067, D-068, D-070.
 
-## Verdict
-- **The software is ready for the read-only session** (`docs/HARDWARE_READONLY.md`), which sends no command.
-- **It is not cleared to command a robot.** That needs the items marked PENDING below, the launch gate, and the owner's authorization for each stage (`docs/HARDWARE_COMMISSIONING.md`).
-- **Two command envelopes are on the table; the owner decides.** Both can stop the robot without need: `laptop_v1` in 7 of 40 simulated minutes of walking; `laptop_v2`, which differs in one number, in 1 of 200 minutes of all tasks. On a support an unneeded stop costs a restart. A free-standing robot falls.
+## Verdict (2026-12-17, after the read-only session and the second acceptance)
+- **Stage 1 (read-only) is done.** The physical robot is the model's robot (revision, joints, IMU axes, checksums).
+- **The software is ready for a second read-only session** with the robot standing under its own controller (`docs/HARDWARE_COMMISSIONING.md`, stage 1b). It sends nothing.
+- **It is not cleared to command a robot.** The second acceptance against a robot that sends like the physical one has **failures** (below). And these are open: the launch gate and a stage-2 program (not built), Unitree's answers (`docs/MOTOR_LIMITS.md`), the joint zeros, the owner's choice of envelope.
+- **Envelope:** `laptop_v3` is recommended over `laptop_v2`, because `laptop_v2` asks for more ankle torque than Unitree's present limit (D-072). **The owner decides.**
 
+## Second acceptance: a robot that sends like the physical one (2026-12-16 night; D-071)
+Criteria: `docs/DEPLOYMENT_ACCEPTANCE.md`, second part, written before the runs. Programs of commit `26c7f2f` frozen in `bench_results/d71/accept_bin` (SHA256SUMS there; `g1_dds_control` `f545cb61…`). Simulated robot `--robot-stream`; sensor errors `hardware`; started with `scripts/start_controller.sh`; laptop otherwise idle.
+
+| | `laptop_v2` | `laptop_v3` |
+|---|---|---|
+| runs, passed, failed (killed: documented) | 131: 124, **4**, 3 | 131: 125, **3**, 3 |
+| nominal operation (56 runs each): control rate at the robot | 499.88 to 500.18 Hz | 499.69 to 500.14 Hz |
+| missing commands, at most (limit 0.5 %) | 0.05 % | 0.08 % |
+| longest gap between commands (limit 10 ms) | 7.4 ms | 7.6 ms |
+| state sent to its command received, P99, worst run | 3.0 ms | 2.9 ms |
+| 10 min walking / standing: MPC P99 | 11.1 / 9.0 ms | 11.1 / 8.4 ms |
+| lost, frozen, corrupt, late stream; stopped controller; bad commands; motor fault: damping after at most | 11.8 ms | 10.3 ms |
+| Ctrl-C, SIGINT, SIGTERM, closed terminal, regular end (in the matrix and 15 runs in a real terminal) | 0.4 to 2.1 ms | – |
+| second controller on the topic | 115 ms (limit 1 s) | 120 ms |
+| refusals: wrong revision, ankle mode, posture, motor fault, busy laptop, 333 states per s | all | all |
+| half of the CPUs busy (`cpu_load`) | 3 of 3 pass | 3 of 3 pass |
+| overload from the 10th second (`overload_during_the_run`) | safe, and nominal to the end in 3 of 3 | safe; damping in 1 of 3 |
+| the earlier robot (one state per 2 ms, controller following the arrivals), 7 nominal scenarios | 7 pass | – |
+| the earlier sensor errors on the new stream, walking | 3 pass | – |
+
+**Failures, none of them a fall in normal operation:**
+1. **`every_3rd_missing`, 3 of 3 for both (D1: the supervisor does not act within 0.5 s).** Every third 2 ms slot of the robot's messages is left out. With the physical robot's stream that still leaves 700 states per second; the controller finds a fresh state in 95 to 99.6 % of its ticks, the newest state is at most 4.5 ms old, and the supervisor rightly stays in normal operation. The scenario no longer makes the condition its criterion was written for (a third of the control ticks without a state). **Not redefined after the fact;** a definition by ticks without a state is proposed to the owner.
+2. **`allocation_churn` with `laptop_v2`, 1 of 3 (N8: MPC P99 16.05 ms, limit 16.0).** Six processes allocating and freeing 400 MB in a loop beside the controller. The other five runs: 15.4 to 16.0 ms; in the first acceptance 15.5 ms. Little margin under this load, none without it being needed (normal operation 9 to 11 ms).
+3. **Lockstep statistics (D-071): early stops at the 4th step,** 2 to 3 % of walking runs, all profiles, also before. Under test (second block of 300 seeds).
+
+Also from D-071: **joint zeros of 10 mrad make 4 of 20 simulated walks fall**; they are unchecked on the robot for most joints.
+
+## First acceptance (2026-12-16, D-070): one state per 2 ms
 ## What was judged
 | | |
 |---|---|
