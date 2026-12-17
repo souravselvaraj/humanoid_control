@@ -40,7 +40,11 @@ on this robot (`robot_20261216_163818/guide.raw` and `robot_stops_20261217_15562
 
 - The full roll range (about ±0.27, wider than the model's ±0.262) was reached between pitch −0.5 and +0.2 rad. Near the pitch
   ends the hand explored little: narrow columns there are gaps in the data, not proven limits. **An inner bound of the coupling,
-  not the coupling.** The controller's walking uses pitch −0.6 to +0.3 and roll ±0.2 (simulation), inside what was reached.
+  not the coupling.**
+- **The controller's ankles in simulation** (20 s each of walking 0.1 m/s, sideways, turning, stepping, profile `hardware`, seed
+  2201): pitch −0.56 to −0.04 rad, roll −0.21 to +0.21 rad. For the right ankle at pitch −0.5 to −0.3 the hand reached only roll
+  −0.08 to +0.09, so **the controller's range is not covered by the observations there**. Not shown to be unreachable either: the
+  hand did not try. To be measured in stage 2b (pitch and roll together) or answered by Unitree (question 2).
 - The pitch end of −0.873 rad was not reached by hand on either side (−0.71 and −0.76); the other end stops 10 to 13 mrad short
   of +0.524 on both.
 
