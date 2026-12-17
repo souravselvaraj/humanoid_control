@@ -1,6 +1,8 @@
 // g1_hw_ownership: who controls the robot's motors? A diagnostic (D-073). Listens, and with --query-mode asks the robot's
 // motion_switcher service which motion controller is active (CheckMode only; the code cannot release or select one).
-//   g1_hw_ownership --interface IFACE [--domain 0] [--seconds 5] [--query-mode]
+//   g1_hw_ownership --interface IFACE [--domain 0] [--seconds 5] [--query-mode] [--record-lowcmd FILE]
+// --record-lowcmd: every LowCmd message that arrives, with its receive time (header "HCLOWCMD1", then int64 ns and the message
+// image, 1004 bytes each): what the robot's own controller commands, read without sending anything.
 // Listening (LowState, the writers on rt/lowcmd, the LowCmd messages that arrive) is read-only and works on any interface, like
 // g1_hw_observe. The mode query transmits a request: like every transmitting part it is limited to the loopback interface until
 // its use on the robot has been reviewed and authorized (docs/HARDWARE_COMMISSIONING.md).
@@ -35,6 +37,7 @@ int main(int argc, char** argv) try {
   int domain = 0;
   double seconds = 5.0;
   bool query_mode = false;
+  std::string record_path;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -45,6 +48,7 @@ int main(int argc, char** argv) try {
     else if (a == "--domain") domain = std::stoi(next());
     else if (a == "--seconds") seconds = std::stod(next());
     else if (a == "--query-mode") query_mode = true;
+    else if (a == "--record-lowcmd") record_path = next();
     else throw std::runtime_error("unknown option " + a);
   }
   if (iface.empty()) throw std::runtime_error("--interface IFACE is required");
@@ -69,7 +73,17 @@ int main(int argc, char** argv) try {
     version = m.version;
   });
   hw::PublisherWatch watch(domain, iface);
-  hw::LowCmdListener listener(domain, iface);
+  struct Cmd {
+    std::int64_t ns;
+    hw::LowCmdImage image;
+  };
+  std::vector<Cmd> commands;
+  if (!record_path.empty()) commands.reserve(static_cast<std::size_t>(2100.0 * seconds) + 1000);
+  std::mutex cmd_mutex;
+  hw::LowCmdListener listener(domain, iface, [&](const hw::LowCmdImage& c, std::int64_t t) {
+    const std::lock_guard<std::mutex> lock(cmd_mutex);
+    if (commands.size() < commands.capacity()) commands.push_back({t, c});
+  });
   std::unique_ptr<hw::ModeQuery> query = query_mode ? std::make_unique<hw::ModeQuery>(domain, iface, 2.0) : nullptr;
   int max_writers = -1;
   std::vector<hw::Publisher> writers;
@@ -84,6 +98,18 @@ int main(int argc, char** argv) try {
   hw::ModeAnswer mode;
   if (query) mode = query->check();
   const long lowcmd = listener.received();
+  if (!record_path.empty()) {
+    const std::lock_guard<std::mutex> lock(cmd_mutex);
+    std::FILE* f = std::fopen(record_path.c_str(), "wb");
+    if (!f) throw std::runtime_error("cannot write " + record_path);
+    std::fwrite("HCLOWCMD1", 1, 9, f);
+    for (const Cmd& c : commands) {
+      std::fwrite(&c.ns, sizeof c.ns, 1, f);
+      std::fwrite(&c.image, sizeof c.image, 1, f);
+    }
+    std::fclose(f);
+    std::printf("LowCmd messages recorded: %zu in %s\n", commands.size(), record_path.c_str());
+  }
   std::lock_guard<std::mutex> lock(mutex);
   const double rate = static_cast<double>(usable) / seconds;
   auto word = [](int v) { return v > 0 ? "PASS" : v == 0 ? "FAIL" : "UNKNOWN"; };

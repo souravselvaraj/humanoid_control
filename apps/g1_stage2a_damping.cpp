@@ -37,6 +37,9 @@ using namespace hc;
 
 namespace {
 volatile std::sig_atomic_t signalled = 0;
+// Read by the thread that waits for the operator's line; it is never joined (blocked in getline), so its state outlives main.
+std::atomic<bool> g_run{true}, g_confirmed{false}, g_asked{false};
+std::string g_code;
 
 // What the receive thread hands over: the newest message's faults, the newest usable state's time, the usable rate.
 struct Link {
@@ -137,14 +140,16 @@ int main(int argc, char** argv) try {
     }
   });
   // The confirmation: a code shown once the session is ready, typed back.
-  std::atomic<bool> confirmed{false}, asked{false};
   std::mt19937 rng(static_cast<unsigned>(hw::monotonicNs()));
-  const std::string code = std::to_string(1000 + rng() % 9000);
-  std::thread reader([&] {
+  g_code = std::to_string(1000 + rng() % 9000);
+  const std::string code = g_code;
+  std::atomic<bool>& confirmed = g_confirmed;
+  std::atomic<bool>& asked = g_asked;
+  std::thread reader([] {
     std::string line;
-    while (run.load() && std::getline(std::cin, line))
-      if (asked.load() && line == code) {
-        confirmed.store(true);
+    while (g_run.load() && std::getline(std::cin, line))
+      if (g_asked.load() && line == g_code) {
+        g_confirmed.store(true);
         return;
       }
   });
@@ -208,6 +213,7 @@ int main(int argc, char** argv) try {
   }
   const std::int64_t end_ns = hw::monotonicNs();
   run = false;
+  g_run = false;
   watcher.join();
   asker.join();
   observer.reset();  // no more callbacks: `states` is ours (the SDK's subscription itself is never closed, D-067)

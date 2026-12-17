@@ -9,7 +9,7 @@ nothing in them. Reports refusals and, per joint, the largest torque and the lar
 the joint's limit. Since D-071 also: falls, unfinished tasks (less than half of the way after the first 4 s, as N6 of
 docs/DEPLOYMENT_ACCEPTANCE.md; stepping: fewer than 4 steps), the supervisor's mode, and the estimator's errors.
 """
-import argparse, concurrent.futures as cf, json, os, re, subprocess, sys
+import argparse, concurrent.futures as cf, json, os, re, shlex, subprocess, sys
 
 sys.dont_write_bytecode = True
 import sweep_jobs
@@ -22,7 +22,7 @@ TASKS = {'walk': ['--gait', 'walk', '--vx', '0.1'], 'sideways': ['--gait', 'walk
 def run(job, a):
     task, seed = job
     cmd = [a.bin, '--config', os.path.join(ROOT, 'humanoid_examples/humanoid_g1/config/simulation.conf'), '--wbc-config', f'{a.deployment}/wbc.conf', '--mpc-config', f'{a.deployment}/mpc.conf', '--estimator', 'ekf',
-           '--duration', str(a.duration), '--certify', a.deployment, '--set', f'simulation.seed={seed}'] + TASKS[task] + sensor_profiles.args(a.sensors) + (['--set', f'robot.urdf={a.urdf}'] if a.urdf else []) + a.extra.split()
+           '--duration', str(a.duration), '--certify', a.deployment, '--set', f'simulation.seed={seed}'] + TASKS[task] + sensor_profiles.args(a.sensors) + (['--set', f'robot.urdf={a.urdf}'] if a.urdf else []) + shlex.split(a.extra)
     t = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True).stdout
     m = re.search(r'certifier \(observer\): (\d+) commands, refused(.*)', t)
     peaks = {n: (float(x), float(y)) for n, x, y in re.findall(r' (\w+_joint)=([0-9.]+),([0-9.]+)', re.search(r'certifier peaks .*', t)[0])}

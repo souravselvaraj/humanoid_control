@@ -64,6 +64,8 @@ std::int32_t ModeQuery::probeOtherApi(std::int32_t api_id) {
 }
 
 struct LowCmdListener::Impl {
+  std::mutex mutex;
+  bool closed = false;  // set by the destructor: the SDK's subscription is never closed and may still deliver (D-067)
   Handler handler;
   std::atomic<long> received{0};
   std::atomic<std::int64_t> last{0};
@@ -78,6 +80,8 @@ LowCmdListener::LowCmdListener(int domain, const std::string& interface, Handler
   p->subscriber->InitChannel(
       [p](const void* message) {
         const std::int64_t now = monotonicNs();
+        const std::lock_guard<std::mutex> lock(p->mutex);
+        if (p->closed) return;
         p->received.fetch_add(1, std::memory_order_relaxed);
         p->last.store(now, std::memory_order_relaxed);
         if (p->handler) {
@@ -87,7 +91,13 @@ LowCmdListener::LowCmdListener(int domain, const std::string& interface, Handler
       },
       1);
 }
-LowCmdListener::~LowCmdListener() { (void)impl_.release(); }
+LowCmdListener::~LowCmdListener() {
+  {
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->closed = true;  // from now on its handler (and whatever it refers to) is never called again
+  }
+  (void)impl_.release();
+}
 long LowCmdListener::received() const { return impl_->received.load(std::memory_order_relaxed); }
 std::int64_t LowCmdListener::lastNs() const { return impl_->last.load(std::memory_order_relaxed); }
 
