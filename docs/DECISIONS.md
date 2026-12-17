@@ -2150,6 +2150,18 @@ Not a fall and not a safety stop: the gait is stopped by the controller's own bo
 - **Result of the second block (2026-12-17, `bench_results/d71/step4b`): as it is 9 of 300 walks stop early, all at step 4; with the extra iteration none** (exact test on the discordant pairs, p = 0.004). No falls in either; the certifier refuses 2 runs as it is (feed-forward torque), none with the extra iteration.
 - **What the option costs:** extra iterations in 18 to 42 of 2 950 plans per minute of walking (29 of them after a rejection, 13 at a contact change in the busiest run), and only if the end-to-end deadline of the request leaves room (D-053); computing time in real time has not been measured with it.
 - **Not taken over: RTI-1 is the baseline the owner fixed.** Proposal to the owner: `mpc.adaptive_iterations = 1` as a new deployment, with the acceptance repeated.
+- **Cause found (2026-12-17), and fixed without the extra iteration.** The plan samples the gait at the middle of each 20 ms stage. A
+  touchdown is planned one gait cycle (1.100 s) after the last measured one, which lies on the 2 ms grid of the control ticks; when
+  that one fell 10 ms after the 20 ms grid (in all eight cases examined at 4.670 s), the next one lies exactly on a stage midpoint,
+  and round-off decided anew in every plan whether that stage was already stance: the touchdown moved between 5.76 and 5.78 s from
+  one plan to the next, and RTI-1 could not follow. Seen in the logged plans (seed 2013: stage of the touchdown alternating; seed
+  2014: fixed). **Fix:** the stage is sampled 1 us after its midpoint (`stageSampleTime`, `humanoid_mpc/centroidal_mpc.hpp`), so a
+  change exactly on a midpoint counts from that stage in every plan. A test reproduces the round-off with the plain midpoint (13
+  of 400 changes assigned to two stages) and shows none with the offset. RTI-1, the gate and every threshold unchanged.
+- **Result on the same 400 seeds (2301 to 2700, pure RTI-1, `bench_results/d71/fix4`): early stops 12 before, 0 after;** no falls;
+  refusals by the certifier 2 before, 1 after. 185 of the 400 runs end exactly as before (no tie in them); the others differ
+  because a tie changed their course somewhere.
+- **The extra iteration (`mpc.adaptive_iterations`) is not needed for this and stays off.**
 
 ## D-072 Motor limits: the official sources disagree; candidate `laptop_v3` (2026-12-16)
 Full comparison, measured use and the questions to Unitree: `docs/MOTOR_LIMITS.md`.

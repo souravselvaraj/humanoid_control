@@ -55,3 +55,18 @@ The criteria and every threshold above stay as they are. New are the object, the
 
 **Also run, judged by the same criteria:** the nominal scenarios with the former robot (one state per 2 ms, controller following the arrivals), because that schedule is still in the program; the former noise (`acceptance`) on the new stream for walking.
 
+# Third acceptance, after the fixes of 2026-12-17 (written before its runs; D-071, D-073)
+Object: `laptop_v2` and `laptop_v3`, the binaries of the commit named in the result, which contain the fix of the stage sampling
+(D-071: a contact change on a stage midpoint) and record the MPC thread's CPU. Everything else as in the second acceptance:
+`--robot-stream`, sensor profile `hardware`, `scripts/start_controller.sh`, seeds 1001 to 1003, every run has to pass.
+
+**Amendment: "every third slot missing" (`every_3rd_missing`).** Written for one state per 2 ms, where it leaves a third of the
+control ticks without a state, and the supervisor has to act within 0.5 s. With the robot's stream it leaves at most 5 % of the
+ticks without one (second acceptance: 0.4 to 5.1 %), so it no longer makes the condition its criterion is about. **It stays in
+the matrix with its criterion unchanged, and its failures stay reported.** Added beside it, `sparse_stream`: the robot silent for
+5 ms of every 6 ms, which leaves a third of the ticks without a new state (each tick waits up to 1 ms for one); criterion D1
+unchanged: the supervisor acts within 0.5 s.
+
+**`allocation_churn` (N8, MPC P99 at most 16 ms):** unchanged. Investigated separately with the CPU of every MPC request recorded
+(20 runs, judged by the same N8; no repeat until it passes).
+

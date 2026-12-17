@@ -107,6 +107,7 @@ struct MpcWbcStatus {
     std::int64_t solve_done_ns = 0;         // worker: CentroidalMpc returned (plan copied into the output policy)
     std::int64_t output_published_ns = 0;   // worker: output handed over
     std::int64_t received_ns = 0;           // RT thread: output collected
+    int cpu_start = -1, cpu_end = -1;       // worker: the CPU it ran on when it took the request and when it finished (D-071)
   };
   RequestTiming last_request;
   bool policy_activated = false;       // a pending policy became active this tick
@@ -247,6 +248,7 @@ class MpcWbcController {
     double t0 = 0.0;
     bool published = false;
     std::int64_t request_ns = 0, request_published_ns = 0, worker_start_ns = 0, solve_done_ns = 0, output_published_ns = 0;
+    int cpu_start = -1, cpu_end = -1;
     mpc::MpcTickInfo info;
     mpc::MpcPolicy policy;
   };

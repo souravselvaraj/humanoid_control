@@ -306,10 +306,12 @@ void MpcWbcController::workerLoop() {
     o.request_ns = in.request_ns;
     o.request_published_ns = in.request_published_ns;
     o.worker_start_ns = start_ns;
+    o.cpu_start = sched_getcpu();
     o.info = in.initialize ? mpc_->initialize(in.t, in.q, in.v, in.planner, o.policy)
                            : mpc_->update(in.t, in.q, in.v, in.planner, o.policy, in.request_ns);
     o.published = o.info.published;
     o.solve_done_ns = mpc::monotonicNs();
+    o.cpu_end = sched_getcpu();
     o.output_published_ns = o.solve_done_ns;  // the hand-over itself is an index exchange (no copy)
     out_->publish();
   }
@@ -336,7 +338,7 @@ void MpcWbcController::collectWorkerOutput(double t) {
   st_.outputs_lost += static_cast<long>(gap > o.skipped_inputs ? gap - o.skipped_inputs : 0);
   last_taken_seq_ = o.seq;
   st_.last_request = {o.seq, o.request_ns, o.request_published_ns, o.worker_start_ns, o.solve_done_ns, o.output_published_ns,
-                      mpc::monotonicNs()};
+                      mpc::monotonicNs(), o.cpu_start, o.cpu_end};
   st_.max_shift = std::max(st_.max_shift, o.info.shifted);
   st_.mpc_info = o.info;
   st_.mpc_ticked = true;

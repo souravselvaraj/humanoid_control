@@ -524,6 +524,20 @@ TEST(Simulator, ImuFrameOffsetAndFilteredNoise) {
   EXPECT_LT((with->observe().joints.dq - without->observe().joints.dq - offset).norm(), 1e-12);  // constant
   EXPECT_NEAR(std::sqrt(offset.squaredNorm() / 23.0), 0.003, 0.0015);
   EXPECT_EQ((with->observe().joints.q - without->observe().joints.q).norm(), 0.0);               // and no other draw moves
+  // fixed joint offsets (D-073): exactly on the named joint, on top of the seed's draws, which do not change
+  sim::SimulatorOptions z;
+  z.bias_q = 0.003;
+  z.seed = 9;
+  auto drawn = makeSim(z);
+  z.bias_q_offset = Eigen::VectorXd::Zero(23);
+  z.bias_q_offset(4) = 0.010;  // left ankle pitch
+  auto shifted = makeSim(z);
+  for (auto* x : {drawn.get(), shifted.get()}) x->reset(standing(), Eigen::VectorXd::Zero(29));
+  Eigen::VectorXd expected = Eigen::VectorXd::Zero(23);
+  expected(4) = 0.010;
+  EXPECT_LT((shifted->observe().joints.q - drawn->observe().joints.q - expected).norm(), 1e-15);
+  z.bias_q_offset = Eigen::VectorXd::Zero(5);
+  EXPECT_THROW(makeSim(z), std::invalid_argument);
   w.imu_noise_window = 0;
   EXPECT_THROW(makeSim(w), std::invalid_argument);
 }

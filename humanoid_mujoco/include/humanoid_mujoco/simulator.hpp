@@ -71,6 +71,7 @@ struct SimulatorOptions {
   int imu_noise_window = 1;
   bool fixed_base = false;          // the base held near where reset() put it by a stiff spring and damper and its weight, as a
                                     // support or harness carries a hanging robot (D-073); the joints move freely
+  Eigen::VectorXd bias_q_offset;   // [rad] fixed encoder offsets per joint (model order; empty: none), added to the drawn ones
   double bias_dq = 0.0;             // [rad/s] constant offset per joint of the measured velocity (the robot's read 2 to 5 mrad/s at
                                     // rest), standard deviation, drawn from the seed by its own generator
   // Plant joint-range limits (D-051 experiments): MuJoCo enforces the MJCF ranges with a SOFT constraint (solref,

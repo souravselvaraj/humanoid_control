@@ -419,10 +419,10 @@ int main(int argc, char** argv) try {
                    x.rejected_policies, x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches);
     }
     std::fclose(f);
-    f = open(".mpc.csv", "seq,arrival,request_ns,request_published_ns,worker_start_ns,solve_done_ns,output_published_ns,received_ns");
+    f = open(".mpc.csv", "seq,arrival,request_ns,request_published_ns,worker_start_ns,solve_done_ns,output_published_ns,received_ns,cpu_start,cpu_end");
     for (const MpcRow& x : mpc_rows)
-      std::fprintf(f, "%llu,%d,%lld,%lld,%lld,%lld,%lld,%lld\n", static_cast<unsigned long long>(x.timing.seq), x.arrival, ns(x.timing.request_ns), ns(x.timing.request_published_ns),
-                   ns(x.timing.worker_start_ns), ns(x.timing.solve_done_ns), ns(x.timing.output_published_ns), ns(x.timing.received_ns));
+      std::fprintf(f, "%llu,%d,%lld,%lld,%lld,%lld,%lld,%lld,%d,%d\n", static_cast<unsigned long long>(x.timing.seq), x.arrival, ns(x.timing.request_ns), ns(x.timing.request_published_ns),
+                   ns(x.timing.worker_start_ns), ns(x.timing.solve_done_ns), ns(x.timing.output_published_ns), ns(x.timing.received_ns), x.timing.cpu_start, x.timing.cpu_end);
     std::fclose(f);
     f = open(".states.csv", "receive_ns,sent_ns,robot_tick,seq,faults,majflt,minflt,nivcsw");
     for (const hw::StateRecord& x : io.stateLog()) {

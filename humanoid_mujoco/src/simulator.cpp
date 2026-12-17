@@ -67,6 +67,8 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
       }
     bias_q_.setZero(kNj);
     for (int j = 0; j < kNj; ++j) bias_q_(j) = opt_.bias_q * n(prng);
+    if (opt_.bias_q_offset.size() == kNj) bias_q_ += opt_.bias_q_offset;
+    else if (opt_.bias_q_offset.size() != 0) throw std::invalid_argument("Simulator: bias_q_offset needs one value per joint");
     for (int i = 0; i < 3; ++i) {
       bias_gyro_(i) = opt_.bias_gyro * n(prng);
       bias_accel_(i) = opt_.bias_accel * n(prng);

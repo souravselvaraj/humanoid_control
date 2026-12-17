@@ -49,6 +49,7 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   o.bias_orientation_offset = vec3("simulation.bias_orientation_offset");
   o.imu_rotation_offset = vec3("simulation.imu_rotation_offset");
   o.bias_dq = c.getDouble("simulation.bias_dq", 0.0);
+  if (c.has("simulation.bias_q_offset")) o.bias_q_offset = c.getVector("simulation.bias_q_offset");
   o.imu_noise_window = static_cast<int>(c.getDouble("simulation.imu_noise_window", 1.0));
   o.joint_limits = c.getBool("simulation.joint_limits", true);
   return o;

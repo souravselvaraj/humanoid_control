@@ -21,6 +21,7 @@
 //                    drop N         missing in every Nth slot     duplicate N    sent twice in every Nth slot
 //                    corrupt N      bad checksum in every Nth     delay MS       sent MS later, in order
 //                    motor SLOT     that motor reports a fault code
+//                    sparse MS      silent MS ms of every 6 ms (3 control periods); 5: a third of the control ticks see no new state
 //                    (slots: 2 ms of the robot's clock, the control period, whatever the number of messages in them)
 // The robot is held still in the standing posture (physics paused, states published) until the first command that is not
 // damping; times count from that release. --clock-ppm: the robot's clock runs this much slower than the host's (its 2 ms last
@@ -105,7 +106,7 @@ int main(int argc, char** argv) try {
       f.t0 = std::stod(next());
       f.duration = std::stod(next());
       f.param = std::stod(next());
-      if (f.kind != "silence" && f.kind != "freeze" && f.kind != "drop" && f.kind != "duplicate" && f.kind != "corrupt" && f.kind != "delay" && f.kind != "motor")
+      if (f.kind != "silence" && f.kind != "freeze" && f.kind != "drop" && f.kind != "duplicate" && f.kind != "corrupt" && f.kind != "delay" && f.kind != "motor" && f.kind != "sparse")
         throw std::runtime_error("unknown --fault kind " + f.kind);
       faults.push_back(f);
     }
@@ -311,7 +312,8 @@ int main(int argc, char** argv) try {
     };
     const Fault* late = fault("delay", t);
     if (late != nullptr) delayed.emplace_back(planned + static_cast<std::int64_t>(1e6 * late->param), state);
-    else if (!fault("silence", t) && !every(fault("drop", t), slot)) {
+    else if (!fault("silence", t) && !every(fault("drop", t), slot) &&
+             ![&] { const Fault* f = fault("sparse", t); return f && static_cast<double>((planned - t_start) % 6000000) >= 1e6 * (6.0 - f->param); }()) {
       delayed.clear();  // overtaken
       send(state);
       if (every(fault("duplicate", t), slot)) send(state);
