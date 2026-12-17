@@ -4,7 +4,7 @@ The criteria are fixed in docs/DEPLOYMENT_ACCEPTANCE.md and only applied here.
 
 Usage: scripts/hw_sim_matrix.py OUT_DIR --deployment DIR [--only NAME,...] [--repeat 3] [--groups short,load,extended]
                                 [--control "extra arguments"] [--plant "extra arguments"] [--sensors PROFILE] [--report-only]
-As the physical robot (D-071): --plant "--robot-stream" --sensors hardware --control-prefix scripts/start_controller.sh
+As the physical robot (D-071): --plant=--robot-stream --sensors hardware --control-prefix scripts/start_controller.sh
 Two processes per scenario, in real time, one scenario after the other. Everything is judged from the ROBOT's logs where the
 robot can know it (scripts/hw_timing_report.py). Exit code 1 if any scenario fails.
 """

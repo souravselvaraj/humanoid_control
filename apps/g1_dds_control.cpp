@@ -293,10 +293,9 @@ int main(int argc, char** argv) try {
   ekf.reset(init.q.head<3>(), Eigen::Vector3d::Zero(), obs);
   std::int64_t previous = 0;
   while (!interrupted) {
-    const std::int64_t accept = pacer.acceptFrom(), until = pacer.waitUntil();
-    bool got = false;  // own clock: the tick starts by time, not by a state
-    if (own_clock) apps::sleepUntil(until);
-    else got = io.waitForState(accept, until);
+    const std::int64_t accept = pacer.acceptFrom(), not_before = pacer.notBefore(), until = pacer.waitUntil();
+    if (own_clock) apps::sleepUntil(not_before);  // the tick starts by time, on the newest state
+    const bool got = io.waitForState(accept, until);
     if (stall_at >= 0.0 && 1e-9 * static_cast<double>(hw::monotonicNs() - epoch) >= stall_at) {
       apps::sleepUntil(hw::monotonicNs() + static_cast<std::int64_t>(1e6 * stall_ms));
       stall_at = -1.0;
@@ -312,7 +311,7 @@ int main(int argc, char** argv) try {
     if (row.tick.k >= n_ticks || (kill_at >= 0.0 && t >= kill_at)) break;
     if (ticks > 0) period.add(1e-6 * static_cast<double>(row.start_ns - previous));
     previous = row.start_ns;
-    row.wake_us = 1e-3 * static_cast<double>(row.start_ns - (got ? std::max(accept, obs.t_ns) : until));
+    row.wake_us = 1e-3 * static_cast<double>(row.start_ns - (got ? std::max(not_before, obs.t_ns) : until));
     skipped += row.tick.skipped;
     without_state += row.new_states == 0;
     late_states += row.new_states > 0 && !row.tick.on_time;

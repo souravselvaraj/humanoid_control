@@ -36,7 +36,7 @@ Played play(const std::vector<std::int64_t>& arrivals, const std::vector<std::in
     if (until > arrivals.back()) break;
     // the first state of the slot, if it comes in time; otherwise the timeout
     const auto it = std::lower_bound(arrivals.begin(), arrivals.end(), from);
-    std::int64_t start = std::max(now, follow ? std::min(*it, until) : until);
+    std::int64_t start = std::max({now, p.notBefore(), std::min(*it, until)});
     start += wake[static_cast<std::size_t>(r.ticks) % wake.size()];
     if (!stalled && stall_at >= 0 && start >= stall_at) {
       start += stall;
@@ -217,11 +217,11 @@ TEST(TickPacer, OwnClockOnTheRobotsStream) {
     const Played r = play(a, kWake, 600 * kUs, -1, 0, false);
     EXPECT_NEAR(static_cast<double>(r.ticks), 95000.0 / 2.0, 5.0);
     EXPECT_EQ(r.skipped, 0);
-    EXPECT_LE(r.without_new, 0.006 * static_cast<double>(r.ticks));  // gaps just above 2 ms; in the recordings 0.06 to 0.14 %
-    EXPECT_LE(r.max_age_ms, 2.6);              // the longest gap of the stream plus the wake-up delay
-    EXPECT_GE(r.min_gap_ms, 1.9);              // evenly spaced, whatever the arrivals do: 2 ms, less or more the wake-up delay
-    EXPECT_LE(r.max_gap_ms, 2.1);
-    EXPECT_LE(r.max_abs_t_error_ms, 0.13);     // only the wake-up delay
+    EXPECT_EQ(r.without_new, 0);               // gaps just above 2 ms: the tick waits for the state instead of repeating itself
+    EXPECT_LE(r.max_age_ms, 2.3);
+    EXPECT_GE(r.min_gap_ms, 1.4);              // evenly spaced but for those few
+    EXPECT_LE(r.max_gap_ms, 2.6);
+    EXPECT_LE(r.max_abs_t_error_ms, 0.7);
     const Played follow = play(a, kWake);      // what the arrival-following schedule would make of it
     EXPECT_LT(follow.min_gap_ms, 1.5);
     EXPECT_GT(follow.max_gap_ms, 2.5);
@@ -236,6 +236,35 @@ TEST(TickPacer, OwnClockAfterAStall) {
   EXPECT_LE(r.skipped, 15);
   EXPECT_GE(r.min_gap_ms, 0.6);
   EXPECT_LE(r.max_age_ms, 2.6);
+}
+
+// A tick delayed by 1.6 ms on a stream with a gap: the next one does not follow 0.5 ms later on the same state (found in a trial of
+// the acceptance scenarios, 2026-12-16).
+TEST(TickPacer, OwnClockNeverRepeatsATickRightBehindADelayedOne) {
+  for (std::int64_t late = 0; late <= 1900; late += 100)
+    for (std::int64_t phase = 0; phase < 2000; phase += 100) {
+      std::vector<std::int64_t> a;
+      for (int i = 0; i < 400; ++i) a.push_back(1000 * kMs + i * kMs);
+      a.erase(std::remove_if(a.begin(), a.end(), [&](std::int64_t x) { return x > 1200 * kMs + phase * kUs && x < 1204 * kMs + phase * kUs; }), a.end());  // 4 ms without a state
+      hc::hw::TickPacerSettings settings;
+      settings.follow_arrivals = false;
+      TickPacer p(settings);
+      p.start(a[0]);
+      std::int64_t now = a[0], last = 0;
+      std::size_t used = 0;
+      while (p.waitUntil() < a.back()) {
+        const auto it = std::lower_bound(a.begin(), a.end(), p.acceptFrom());
+        std::int64_t start = std::max({now, p.notBefore(), std::min(*it, p.waitUntil())}) + 60 * kUs;
+        if (start > 1200 * kMs + phase * kUs && start < 1202 * kMs + phase * kUs) start += late * kUs;
+        const auto newest = static_cast<std::size_t>(std::upper_bound(a.begin(), a.end(), start) - a.begin()) - 1;
+        const bool fresh = newest > used;
+        p.begin(start, a[newest], fresh);
+        if (last > 0 && !fresh) { EXPECT_GE(start - last, 1 * kMs) << "late " << late << " phase " << phase; }
+        used = newest;
+        last = start;
+        now = start + 400 * kUs;
+      }
+    }
 }
 
 TEST(TickPacer, ScheduleFollowsFromTheUsableRate) {

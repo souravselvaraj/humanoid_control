@@ -19,7 +19,8 @@
 // 0.950 ms, 1000 usable ones per second, gaps between usable ones up to 2.7 ms). Its arrivals have no fixed place in a 2 ms
 // slot; following them, tick starts were 1.0 to 3.1 ms apart (replayed recordings). With follow_arrivals = false the schedule
 // is the host's clock alone: tick k starts at expected(k) = start + k * period on the newest state there is, whose age is
-// bounded by the stream's gaps. The clocks need no agreement then, because no tick waits for a particular state.
+// bounded by the stream's gaps. Only if no state has come since the last tick it waits for one, until expected(k) + late: a tick
+// right behind a delayed one would compute the same thing again. The two computers' clocks need no agreement.
 //
 // No clock access, no allocation: all times are arguments.
 #pragma once
@@ -70,14 +71,15 @@ class TickPacer {
   }
   // For the next tick: states received at or after acceptFrom() belong to it; wait for one until waitUntil().
   // Never a state that a tick has used already (it may have arrived early for the next slot while its tick started late).
-  std::int64_t acceptFrom() const { return std::max(expected(k_ + 1) - s_.early_ns, used_ + 1); }
-  // On the host's clock alone no arrival starts a tick: sleep until waitUntil().
-  std::int64_t waitUntil() const { return expected(k_ + 1) + (s_.follow_arrivals ? s_.late_ns : 0); }
+  std::int64_t acceptFrom() const { return s_.follow_arrivals ? std::max(expected(k_ + 1) - s_.early_ns, used_ + 1) : used_ + 1; }
+  std::int64_t waitUntil() const { return expected(k_ + 1) + s_.late_ns; }
+  // Sleep until then before looking for a state; following the arrivals, the first acceptable one starts the tick at once.
+  std::int64_t notBefore() const { return s_.follow_arrivals ? acceptFrom() : expected(k_ + 1); }
   // The wait is over at now_ns. arrival_ns: receive time of the newest state; new_state: it was not used by an earlier tick.
   Tick begin(std::int64_t now_ns, std::int64_t arrival_ns, bool new_state) {
     Tick r;
     const std::int64_t accept = acceptFrom();
-    r.on_time = new_state && (arrival_ns >= accept || !s_.follow_arrivals);
+    r.on_time = new_state && arrival_ns >= accept;
     r.skipped = std::max<std::int64_t>(0, (now_ns - expected(k_ + 1)) / s_.period_ns);
     k_ += 1 + static_cast<long>(r.skipped);
     r.k = k_;
