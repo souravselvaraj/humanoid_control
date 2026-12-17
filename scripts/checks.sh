@@ -3,7 +3,8 @@
 #   suite  every test, -O2 with assertions, SDK2 parts included, without debug information (the dev preset's compilers need up
 #          to 5.5 GB each with it)
 #   tsan   ThreadSanitizer: triple buffer, worker pool, realtime scheduler, DdsRobotIO
-#   asan   AddressSanitizer, ubsan: UndefinedBehaviorSanitizer: hardware interface, supervisor, estimator
+#   asan   AddressSanitizer, ubsan: UndefinedBehaviorSanitizer: hardware interface, supervisor, estimator, and since 2026-12-17
+#          the MPC (with its plan check) and the WBC (both formulations)
 # One compiler at a time, at low priority; stops its own build when less than GUARD_MB of memory are available. Needs
 # build/release configured before (its fetched sources are reused). Not beside real-time runs.
 set -uo pipefail
@@ -11,14 +12,15 @@ cd "$(dirname "$0")/.."; R=$PWD; MODE=${1:?suite, tsan, asan or ubsan}; B=${2:-$
 [ -d build/release/_deps ] || { echo "configure first: uv run --locked cmake --preset release"; exit 1; }
 A=(-DCMAKE_BUILD_TYPE=RelWithDebInfo -DHC_WITH_SDK2=ON -DHC_BUILD_BENCHMARKS=OFF)
 for n in BLASFEO GOOGLETEST HPIPM MUJOCO UNITREE_RL_GYM; do A+=("-DFETCHCONTENT_SOURCE_DIR_$n=$R/build/release/_deps/$(echo $n | tr A-Z a-z)-src"); done
+CORE="test_mpc test_plan_dynamics test_wbc test_lexicographic"
 HW="test_tick_pacer test_triple_buffer test_hw_dds test_hw_wire test_hw_deployment test_hw_semantics test_safety_supervisor test_error_state_ekf"
 case $MODE in
   suite) F=""; OPT="-O2"; T=all ;;
   tsan) F="-fsanitize=thread"; OPT="-O1 -g1 -fno-omit-frame-pointer"; T="test_triple_buffer test_worker_pool test_realtime test_hw_dds"
         A+=("-DCMAKE_CROSSCOMPILING_EMULATOR=setarch;x86_64;-R") ;;
   # Eigen lays out memory differently when compiled with AddressSanitizer, the prebuilt Pinocchio does not: one layout for both.
-  asan) F="-fsanitize=address -DEIGEN_MALLOC_ALREADY_ALIGNED=1"; OPT="-O1 -fno-omit-frame-pointer"; T=$HW ;;
-  ubsan) F="-fsanitize=undefined -fno-sanitize-recover=undefined"; OPT="-O1 -fno-omit-frame-pointer"; T=$HW ;;
+  asan) F="-fsanitize=address -DEIGEN_MALLOC_ALREADY_ALIGNED=1"; OPT="-O1 -fno-omit-frame-pointer"; T="$HW $CORE" ;;
+  ubsan) F="-fsanitize=undefined -fno-sanitize-recover=undefined"; OPT="-O1 -fno-omit-frame-pointer"; T="$HW $CORE" ;;
   *) echo "unknown check $MODE"; exit 1 ;;
 esac
 [ -n "$F" ] && A+=("-DCMAKE_CXX_FLAGS=$F" "-DCMAKE_EXE_LINKER_FLAGS=${F%% -D*}" "-DCMAKE_SHARED_LINKER_FLAGS=${F%% -D*}")
