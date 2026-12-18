@@ -458,3 +458,14 @@ An independent source review raised ten findings. Each was reproduced or verifie
 - **Second acceptance:** 4 of 131 runs of `laptop_v2` and 3 of 131 of `laptop_v3` fail (`docs/DEPLOYMENT_READINESS.md`).
 - Owner's decisions pending: envelope (`laptop_v2` or `laptop_v3`), the extra iteration, the scenario "every third slot missing", stage 1b.
 
+## M12 — 2026-12-17: toward the first command (D-071 to D-073)
+- **Walking stops at the 4th step, found and fixed:** a contact change on a stage midpoint; 400 seeds 12 stops before, 0 after.
+- **Stage 2a** (damping only): program, state table, ownership diagnostic, simulated motion_switcher; matrix 69 of 69 after fixes.
+  Loopback only; a robot-network build is a proposal for review (`docs/STAGE2A_ROBOT_BUILD.md`).
+- **Joint zeros:** knees and the common ankle-roll offset measured on the robot (1 to 3 mrad); only the latter matters in simulation
+  (tolerance about 5 mrad).
+- **Motor limits:** official sources compared; `laptop_v3` with Unitree's lower ankle limit; questions to Unitree ready.
+- **Third acceptance:** 127 of 134 per version (FAIL); failures from an obsolete scenario, a laptop hiccup and swapping.
+- Open: sanitizers of the model-heavy parts (memory), the MPC core restriction (experiment), lockstep statistics with the fix,
+  the full acceptance of the current version; every physical step needs its own authorization.
+

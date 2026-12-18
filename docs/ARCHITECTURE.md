@@ -119,6 +119,9 @@ humanoid_mujoco                  PUBLIC humanoid_common, MuJoCo, Pinocchio, Eige
 humanoid_hw                      -> humanoid_common (no SDK, no network)
 humanoid_hw_observer             -> humanoid_hw; PRIVATE unitree_sdk2 (HC_WITH_SDK2; no LowCmd code)
 humanoid_hw_command              -> humanoid_hw_observer; PRIVATE unitree_sdk2 (HC_WITH_SDK2; loopback only)
+humanoid_hw_ownership            -> humanoid_hw_command; PRIVATE unitree_sdk2 (D-073: CheckMode-only query, LowCmd listener,
+                                    damping-only sender; simulated motion_switcher and foreign controller; loopback only)
+g1_stage2a_damping, g1_hw_ownership -> humanoid_hw_ownership, humanoid_model (no controller, MPC, WBC, estimator, simulator)
 humanoid_warnings                INTERFACE: warning flags for our own targets only
 humanoid_test_support            (tests and benchmarks only) -> humanoid_optimization
 ```
