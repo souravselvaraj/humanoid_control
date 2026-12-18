@@ -92,7 +92,8 @@ def run(s, k, a):
 def judge(s, k, a):
     base = os.path.join(a.out, f'{s.name}_{k}')
     info = json.load(open(base + '.run.json')); bad = []
-    w = load(base + '.witness.csv') if open(base + '.witness.csv').read().count('\n') > 1 else None
+    # no witness file: the plant ended with "no command within 30 s" (checked below), so nothing arrived
+    w = load(base + '.witness.csv') if os.path.exists(base + '.witness.csv') and open(base + '.witness.csv').read().count('\n') > 1 else None
     ours = w[w['foreign'] == 0] if w is not None else None
     n = 0 if ours is None else len(ours)
     if info['exit'] != s.expect: bad.append(f"exit {info['exit']} instead of {s.expect}")
@@ -101,6 +102,7 @@ def judge(s, k, a):
     if n and ('typed' not in info or ours['receive_ns'][0] < info['typed']): bad.append('G1 a command before the confirmation')
     facts = f'{n} commands'
     plant = open(base + '.plant.txt').read()
+    if not os.path.exists(base + '.witness.csv') and 'no command within' not in plant: bad.append('no witness log and no "no command" from the plant')
     if s.expect == 0 and not s.dry:
         # G2 the controller ran: commands at about 500 per s for the run, the robot upright, damping as the last word
         span = 1e-9 * (ours['receive_ns'][-1] - ours['receive_ns'][0]) if n else 0.0
@@ -160,7 +162,8 @@ def refusals(a):
         failed += not ok; rows.append(dict(name=name, exit=code, seconds=dt, message=msg))
         print(f"{'PASS' if ok else 'FAIL'} refused: {name:36s} exit {code} after {dt:.1f} s | {msg[:120]}", flush=True)
     p.wait(timeout=90)
-    w = open(base + '.witness.csv').read().count('\n') - 1
+    plant_says = open(base + '.plant.txt').read()
+    w = open(base + '.witness.csv').read().count('\n') - 1 if os.path.exists(base + '.witness.csv') else (0 if 'no command within' in plant_says else -1)
     ok = w == 0; failed += not ok
     print(f"{'PASS' if ok else 'FAIL'} refused: nothing reached the simulated robot meanwhile ({w} commands)", flush=True)
     json.dump(rows, open(base + '.json', 'w'), indent=1)
