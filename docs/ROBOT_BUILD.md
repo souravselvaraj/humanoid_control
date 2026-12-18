@@ -87,6 +87,26 @@ On the robot build's binaries, loopback only.
    result reported as it comes, like the fourth acceptance (which FAILED: every_3rd_missing and two refused starts).
 
 ## Results
+**Symbols (4), 2026-12-18:** default build: `openRobotNetwork`/`grantRobotLink` in none of `g1_stage2a_damping`, `g1_dds_control`,
+`g1_dds_plant`, `g1_hw_ownership`, `g1_hw_observe`; robot build: only in `g1_stage2a_damping` and `g1_dds_control` (4 symbols
+each); the simulated services only in `g1_dds_plant` in both builds (`bench_results/d74/symbols.txt`). The robot build's
+`g1_hw_observe` is byte-identical to the default build's.
+
+**Tests (5):** robot build: `test_robot_link` 4/4, `test_launch_gate` 5/5, `test_stage2a` 6/6, `test_hw_ownership` 3/3,
+`test_hw_dds` 4/4, `test_tick_pacer` 14/14, `test_hw_wire` 11/11, `test_hw_deployment` 5/5. Default build: the same minus
+`test_robot_link`.
+
+**First round (binaries of `c3b3d23`, `bench_results/d74/*_first`): FAILED, two causes, both fixed:**
+- **Stage 2a sent a burst at its start (a regression of D-074):** creating the writer at the confirmation takes about 100 ms on
+  loopback, and the 2 ms schedule then caught up: 3 051 commands in 6 s instead of 3 000, about 50 of them less than 1 ms apart.
+  Failed W4 (`normal_end`, 3 of 6 runs) and W5 (`program_descheduled_30ms`, 6 of 6). Fix: the schedule restarts after the writer
+  exists. Rehearsal 67/75 pass + 3 notes before the fix; default 65/72 + 3 notes.
+- **Gate test `competing_publisher` 0/3:** the controller refused correctly every time, but the simulated robot aborted on its way
+  out (its simulated foreign controller's thread still running), so nothing confirmed independently that no command arrived. A
+  fault of the test rig; fixed. Everything else of the gate test passed (27 runs and 10 refusals).
+- One amendment before any acceptance run, after a smoke run: G2 above.
+
+**Second round (binaries of `2715b5b`, `bench_results/d74/`; the controller binary identical to the first round's):**
 (filled in after the runs)
 
 ## What the owner must know before using it
