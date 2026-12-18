@@ -2,11 +2,54 @@
 
 **Software preparation, judged against a simulated robot on loopback. Nothing has been connected to the physical robot, and nothing here is a statement about its safety.** Criteria: `docs/DEPLOYMENT_ACCEPTANCE.md`, written before the runs. Decisions and causes: D-067, D-068, D-070.
 
-## Verdict (2026-12-17, after the read-only session and the second acceptance)
-- **Stage 1 (read-only) is done.** The physical robot is the model's robot (revision, joints, IMU axes, checksums).
-- **The software is ready for a second read-only session** with the robot standing under its own controller (`docs/HARDWARE_COMMISSIONING.md`, stage 1b). It sends nothing.
-- **It is not cleared to command a robot.** The second acceptance against a robot that sends like the physical one has **failures** (below). And these are open: the launch gate and a stage-2 program (not built), Unitree's answers (`docs/MOTOR_LIMITS.md`), the joint zeros, the owner's choice of envelope.
-- **Envelope:** `laptop_v3` is recommended over `laptop_v2`, because `laptop_v2` asks for more ankle torque than Unitree's present limit (D-072). **The owner decides.**
+## Readiness matrix (2026-12-17, 23:00; programs of commit `1ead8eb`)
+Nothing here has commanded the physical robot. "Passed" means against the simulated robot on loopback, or read-only on the robot.
+
+### Passed
+| item | evidence |
+|---|---|
+| the robot is the model's robot: revision 4, PR mode, 23 joints by name and sign, IMU axes, checksums | read-only sessions of 16 and 17 December, 1.4 million messages without a checksum fault |
+| the robot's message stream (1 052 messages, 1 000 usable states per second) | control on the laptop's own 2 ms clock; on the recorded stream every one of 570 000 ticks has a fresh state, at most 2.0 ms old (D-071) |
+| sensor errors as measured (IMU frame offset, filtered noise, biases, velocity offsets) | 520 simulated minutes without a fall; the estimator on 21 min of real data rejects nothing (D-071) |
+| walks stopping at the 4th step | cause found (a contact change on a stage midpoint), fixed; 400 seeds: 12 stops before, 0 after; RTI-1 unchanged (D-071) |
+| third acceptance, `laptop_v2` and `laptop_v3` (robot-like stream, measured sensor errors, the checklist's start command) | 127 of 134 runs each; failures below |
+| MPC computing time | with the MPC on the fast cores (`--mpc-cpus 0-5`): P99 8.4 to 12.2 ms in every load and normal run (limit 16; before up to 16.3) |
+| ending: Ctrl-C, SIGINT, SIGTERM, closed terminal, regular end | 15 of 15 in a real terminal and in the matrix: damping as the last word within 2.1 ms |
+| stage-2a program (damping only, silence on any fault, operator's code, at most 120 s) | 69 of 69 runs of its matrix after the fixes; no forbidden command ever reached the robot (D-073) |
+| controller ownership diagnostic | asks CheckMode only and cannot release; reports writers, traffic, controller, each PASS, FAIL or UNKNOWN |
+| test suite | 282 of 282 tests with assertions |
+| motor limits | the official sources compared; `laptop_v3` only lowers limits and behaves the same (D-072) |
+| joint zeros | only the common offset of the two ankle rolls matters (simulated tolerance about 5 mrad); measured on the robot −0.7 to +3.2 mrad (D-073) |
+
+### Open, software
+| item | state |
+|---|---|
+| `every_3rd_missing`, 3 of 3 per version | **FAIL by its unchanged criterion**: with the robot's stream it no longer leaves a third of the ticks without a state; its replacement `sparse_stream` passes 6 of 6 (supervisor after 154 to 158 ms) |
+| `cpu_load`, 1 of 3 (`laptop_v2`) | **FAIL**: the known rare laptop hiccup, 0.62 % missing, one gap of 10.3 ms (D-070 defect 2) |
+| `memory_pressure`, 1 of 3 (`laptop_v3`) | **FAIL**: with the laptop swapping (75 000 page faults) the first command took 26 ms to send; the certifier refused, the robot was never released (safe) |
+| memory churn without the core restriction | 5 of 20 over the 16 ms limit, 1 fall beside 11 000 page faults (the receive thread 11 ms late, the watchdog damped) |
+| the full acceptance with `--mpc-cpus 0-5` | not run; load and normal subsets (22 runs) only: 20 pass, 2 starts refused by the CPU check |
+| address, undefined-behaviour and thread sanitizers on the new code | **not run**: a sanitized compile needs about 5 GB free, the laptop has 3 to 4 |
+| memory-pressure start check | added; its 2 % bound is not calibrated by measurement |
+| stage-2a criterion W4 | no allowance for delivery time: one run 92 us over 6.000 s |
+| programs for stages 2b to 5, the robot-network build of stage 2a | not written (proposal for the latter: `docs/STAGE2A_ROBOT_BUILD.md`) |
+
+**Operating condition, now measured:** the laptop must not swap. With large programs open it does, and then a run can end in damping.
+
+### Decisions for the owner
+1. `laptop_v3` (recommended: `laptop_v2` asks for more ankle torque than Unitree's limit) or `laptop_v2`.
+2. The MPC on the fast cores in the start command (recommended), then the full acceptance with it.
+3. Building the robot-network version of the stage-2a program (`docs/STAGE2A_ROBOT_BUILD.md`).
+
+### Needs the manufacturer
+`docs/UNITREE_QUESTIONS.md`, above all: what the motors do when commands stop; how the built-in controller is released and restored.
+
+### Needs a physical authorization, in this order
+1. Read-only, the robot standing under its own controller (`scripts/standing_session.sh`): IMU frame, the ankle rolls' zero directly, real ground contact for the estimator, Unitree's own commands recorded.
+2. The mode query on the robot (a transmission).
+3. The release of the robot's own controller by its operator, robot fully supported.
+4. Stage 2a, damping only (after the robot-network build has been reviewed); lab: support, emergency stop, three people.
+5. The command-loss test (reviewed separately), then stages 2b to 5.
 
 ## Second acceptance: a robot that sends like the physical one (2026-12-16 night; D-071)
 Criteria: `docs/DEPLOYMENT_ACCEPTANCE.md`, second part, written before the runs. Programs of commit `26c7f2f` frozen in `bench_results/d71/accept_bin` (SHA256SUMS there; `g1_dds_control` `f545cb61…`). Simulated robot `--robot-stream`; sensor errors `hardware`; started with `scripts/start_controller.sh`; laptop otherwise idle.

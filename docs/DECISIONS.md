@@ -2205,3 +2205,20 @@ random 2 mrad; `bench_results/d73/zeros`):
   mirror-symmetric ankles. Inside the tolerance, **with little margin**; the standing session (stage 1b) measures it directly.
 - Ankle pitch and hips, unchecked on the robot, tolerate 10 mrad here: their uncertainty does not block.
 
+**Third acceptance and the second real-time block (2026-12-17; `bench_results/d73`):**
+- `laptop_v2` and `laptop_v3`, 134 runs each: 127 pass, 3 notes (SIGKILL), 4 fail: `every_3rd_missing` 3 of 3 in each (see the
+  amendment; `sparse_stream` passes 6 of 6), `cpu_load` 1 of 3 in v2 (laptop hiccup), `memory_pressure` 1 of 3 in v3 (swapping,
+  never released). Old robot (one state per 2 ms) 7 of 7; terminal ends 15 of 15.
+- Memory churn, 20 runs: 5 over the MPC limit (16.1 to 16.3 ms), 1 fall beside 11 180 page faults. **Every MPC request ran on
+  the E-cores (6 to 13): computing 12.8 ms median against 6.3 ms on a P-core in normal walking.** With the MPC restricted to the
+  P-cores (`--mpc-cpus 0-5`, new): 10 of 10 runs under churn at P99 12.3 to 13.2 ms; in the load and normal scenarios 8.4 to 12.2
+  ms. Not a paired comparison (9 of 10 unrestricted starts were refused by the CPU check at that hour); the gap is large. Not taken
+  into a deployment yet: the owner decides; the full acceptance with it is open.
+- **Stage-2a matrix, first run: 5 of 72 failed**: the foreign controller of the simulated robot was visible as a writer from its
+  start (a test fault); a command decided before a 30 ms freeze was sent after it (a real gap: now the time is checked again right
+  before the send); a normal end lasted 6.000092 s (no allowance for delivery time in the criterion, kept as a failure). **After
+  the fixes: 69 of 69.**
+- **Start refused under memory pressure** (Linux pressure stall information, more than 2 % of the last 10 s): added beside the
+  CPU check after the two runs that failed beside swapping. Its bound is not calibrated.
+- **Sanitizers not run on the new code:** the laptop had 3 to 4 GB free; a sanitized compile of a Pinocchio-heavy file needs more.
+
