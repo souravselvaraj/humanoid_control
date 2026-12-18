@@ -8,14 +8,12 @@
 Acceptance: `docs/DEPLOYMENT_ACCEPTANCE.md`; results and open items: `docs/DEPLOYMENT_READINESS.md`.
 
 ### The laptop, every time a controller runs
-- [ ] No other heavy program. The controller refuses to start while tasks wait for a CPU more than 2 % of the time; it cannot prevent a program from starting later (the robot then gets damping).
+- [ ] No other heavy program, and the laptop not swapping (D-073: a run beside heavy swapping ended in damping). The controller refuses to start while tasks wait for a CPU or stall on memory more than 2 % of the time; it cannot prevent a program from starting later (the robot then gets damping).
 - [ ] On mains power; not allowed to sleep: a sleeping laptop stops sending commands, and what the robot does then is unknown. Start it like this (no privileges; keeps the MPC off the two low-power cores, D-070):
   ```bash
   scripts/start_controller.sh build/release-sdk2/apps/g1_dds_control --deployment DIR --mpc-cpus 0-5 ...
   ```
   (`--mpc-cpus 0-5`: the MPC on this laptop's P-cores, recommended in D-073, not yet in a full acceptance.)
-  ```
-  ```
 - [ ] Ctrl-C in its terminal, closing that terminal, `kill -INT`, `kill -TERM` or the regular end sends damping last. (The started process is the controller itself; until 2026-12-17 it was `systemd-inhibit`, which ignored `kill -INT`.) The emergency stop of the robot comes before any of these. `kill -9`, a crash, a power cut and a pulled cable do not.
 
 ## Stage 1: read-only observation (`docs/HARDWARE_READONLY.md`)
