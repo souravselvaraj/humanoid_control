@@ -14,7 +14,7 @@ std::string describeDampingFaults(std::uint32_t mask) {
       {kDampCrc, "checksum"},           {kDampHeader, "header (mode_machine, mode_pr)"}, {kDampStiffness, "kp not zero"},
       {kDampTorque, "tau not zero"},    {kDampVelocity, "dq not zero"},                  {kDampGain, "kd outside (0, configured]"},
       {kDampMode, "motor mode not 1"},  {kDampUnusedSlot, "unused slot not zero"},       {kDampReserved, "reserved field not zero"},
-      {kDampNonFinite, "non-finite value"}};
+      {kDampNonFinite, "non-finite value"}, {kDampLate, "late: decided more than 1 ms before"}};
   std::string out;
   for (const auto& [bit, name] : names)
     if (mask & bit) out += (out.empty() ? "" : ", ") + std::string(name);

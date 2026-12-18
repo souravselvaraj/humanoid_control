@@ -217,14 +217,17 @@ int main(int argc, char** argv) try {
   std::thread own_thread;
   if (own_controller[0] >= 0.0) {
     own_thread = std::thread([&] {
-      hw::ForeignCommandPublisher own(domain, "lo");
+      std::unique_ptr<hw::ForeignCommandPublisher> own;  // created at T0: before, nobody can see it as a writer
       hw::DampingSettings d;
       for (int k : slots) d.used[static_cast<std::size_t>(k)] = true, d.kd[static_cast<std::size_t>(k)] = 1.0f;
       const hw::LowCmdImage damping = hw::dampingImage(d);
       const std::int64_t t0 = hw::monotonicNs();
       for (std::int64_t next = t0; plant_running.load(); next += 2000000) {
         const double since = 1e-9 * static_cast<double>(hw::monotonicNs() - t0);
-        if (since >= own_controller[0] && since < own_controller[1]) own.publish(damping);
+        if (since >= own_controller[0] && since < own_controller[1]) {
+          if (!own) own = std::make_unique<hw::ForeignCommandPublisher>(domain, "lo");
+          own->publish(damping);
+        }
         apps::sleepUntil(next);
       }
     });

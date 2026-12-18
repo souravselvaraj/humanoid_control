@@ -5,7 +5,7 @@
 //   g1_dds_control [--wbc-config F] [--mpc-config F] [--config simulation.conf] [--set section.key=value ...]
 //                  [--torque-fraction 1.0] [task] [run]
 // task: [--vx V --vy V --wz V | --step] [--walk-at T] [--stop-at T]   stands until walk-at, stops walking at stop-at
-// run:  [--domain 77] [--duration 20] [--cpu-rt C] [--cpu-mpc C] [--cpu-writer C] [--mlock] [--log PREFIX] [--envelope FILE]
+// run:  [--domain 77] [--duration 20] [--cpu-rt C] [--cpu-mpc C] [--mpc-cpus A-B] [--cpu-writer C] [--mlock] [--log PREFIX] [--envelope FILE]
 //       faults, for tests: [--kill-at T] [--stall-at T MS] [--inject nan|torque|gain|position T]
 // --log writes PREFIX.ticks.csv, .mpc.csv, .states.csv, .wire.csv after the run (scripts/hw_timing_report.py reads them).
 // No simulator is linked and no ground truth exists here: the estimator starts from the encoders and the IMU (position from
@@ -57,6 +57,16 @@ struct TickRow {  // --log, written after the run
 // Start conditions [rad, rad, rad/s]: what the acceptance runs start from, with room for their sensor noise and biases.
 constexpr double kStartPosture = 0.10, kStartTilt = 0.10, kStartVelocity = 0.5;
 constexpr double kMaxCpuPressure = 2.0;  // [%]
+constexpr double kMaxMemoryPressure = 2.0;  // [%] not calibrated by a measurement yet: the same bound as the CPU's (D-073)
+// The share of the last 10 s in which some task waited for a CPU, or stalled on memory (Linux pressure stall information).
+double pressure(const char* path) {
+  double v = -1.0;
+  if (std::FILE* f = std::fopen(path, "r")) {
+    if (std::fscanf(f, "some avg10=%lf", &v) != 1) v = -1.0;
+    std::fclose(f);
+  }
+  return v;
+}
 volatile std::sig_atomic_t interrupted = 0;  // SIGINT, SIGTERM: leave the loop; DdsRobotIO then ends with damping
 }  // namespace
 
@@ -65,6 +75,7 @@ int main(int argc, char** argv) try {
   std::string wbc_config = dir + "/wbc_weighted.conf", mpc_config = dir + "/mpc.conf", robot_config = dir + "/simulation.conf", log_prefix, envelope_path, deployment_dir, inject;
   std::vector<std::string> overrides;
   int domain = 77, cpu_rt = -1, cpu_mpc = -1, cpu_writer = -1;
+  std::vector<int> mpc_cpus;
   double duration = 20.0, vx = 0.0, vy = 0.0, wz = 0.0, torque_fraction = 1.0, kill_at = -1.0, stall_at = -1.0, stall_ms = 0.0, inject_at = -1.0, walk_at = 0.0, stop_at = -1.0;
   bool walk = false, step = false, lock_memory = false, configured = false;  // configured: a configuration file or an override was given
   for (int i = 1; i < argc; ++i) {
@@ -92,6 +103,13 @@ int main(int argc, char** argv) try {
     else if (a == "--inject") inject = next(), inject_at = std::stod(next());
     else if (a == "--cpu-rt") cpu_rt = std::stoi(next());
     else if (a == "--cpu-mpc") cpu_mpc = std::stoi(next());
+    else if (a == "--mpc-cpus") {  // A-B: the MPC worker on any of these CPUs
+      const std::string v = next();
+      const auto dash = v.find('-');
+      const int lo = std::stoi(v.substr(0, dash)), hi = dash == std::string::npos ? lo : std::stoi(v.substr(dash + 1));
+      if (lo < 0 || hi < lo) throw std::runtime_error("--mpc-cpus A-B");
+      for (int c = lo; c <= hi; ++c) mpc_cpus.push_back(c);
+    }
     else if (a == "--cpu-writer") cpu_writer = std::stoi(next());
     else if (a == "--torque-fraction") torque_fraction = std::stod(next()), configured = true;
     else if (a == "--kill-at") kill_at = std::stod(next());        // the control thread stops computing (writes no more)
@@ -132,6 +150,7 @@ int main(int argc, char** argv) try {
   ctl.use_policy_references = cfg.getBool("mpc.use_policy_references", true);
   ctl.use_policy_feedforward = cfg.getBool("mpc.use_policy_feedforward", true);
   ctl.setWorkerCpu(cpu_mpc);
+  if (!mpc_cpus.empty()) ctl.setWorkerCpus(mpc_cpus);
   ctl.setScheduler(controllers::MpcScheduler::Realtime);
   const planning::GaitMode moving = walk ? planning::GaitMode::Walk : step ? planning::GaitMode::StepInPlace : planning::GaitMode::Stand;
   ctl.setGait(walk_at > 0.0 ? planning::GaitMode::Stand : moving, vx, vy, wz);
@@ -260,14 +279,17 @@ int main(int argc, char** argv) try {
   // A busy laptop preempts the controller for longer than the robot waits (D-070): not started at all then. The kernel's CPU
   // pressure: share of the last 10 s in which some task waited for a CPU. Measured: idle 0.3 %, half of the CPUs busy 0.1 %
   // (both fine), all CPUs busy 5 to 15 % (the robot falls).
-  if (std::FILE* f = std::fopen("/proc/pressure/cpu", "r")) {
-    double waiting = 0.0;
-    const bool known = std::fscanf(f, "some avg10=%lf", &waiting) == 1;
-    std::fclose(f);
-    if (known && waiting > kMaxCpuPressure) {
-      std::printf("the laptop is busy: tasks waited for a CPU during %.1f %% of the last 10 s (at most %.1f %%); close other programs, refusing to start\n", waiting, kMaxCpuPressure);
-      return 1;
-    }
+  // Likewise memory: a laptop that swaps stalls every thread now and then (D-073: a run fell beside 11 000 page faults, another
+  // never armed beside 75 000).
+  const double cpu_pressure = pressure("/proc/pressure/cpu"), memory_pressure = pressure("/proc/pressure/memory");
+  std::printf("# pressure over the last 10 s: CPU %.2f %%, memory %.2f %%\n", cpu_pressure, memory_pressure);
+  if (cpu_pressure > kMaxCpuPressure) {
+    std::printf("the laptop is busy: tasks waited for a CPU during %.1f %% of the last 10 s (at most %.1f %%); close other programs, refusing to start\n", cpu_pressure, kMaxCpuPressure);
+    return 1;
+  }
+  if (memory_pressure > kMaxMemoryPressure) {
+    std::printf("the laptop is short of memory: tasks stalled on memory during %.1f %% of the last 10 s (at most %.1f %%); close other programs, refusing to start\n", memory_pressure, kMaxMemoryPressure);
+    return 1;
   }
   // Start-up either arms or ends here, loudly. Nothing is sent before the first write().
   io.requestArm();

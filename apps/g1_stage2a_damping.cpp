@@ -194,7 +194,7 @@ int main(int argc, char** argv) try {
     if (send) {
       // the writer's own bound, independent of the session's
       if (static_cast<double>(in.now_ns - session.activeSince()) >= 1e9 * settings.duration_s) throw std::logic_error("send past the duration");
-      const std::uint32_t f = sender.send(damping);
+      const std::uint32_t f = sender.send(damping, in.now_ns);
       if (sent.size() < sent.capacity()) sent.push_back({hw::monotonicNs(), f});
     }
     if (session.phase() != shown) {
@@ -220,18 +220,18 @@ int main(int argc, char** argv) try {
   std::printf("ENDED: %s (%s) | commands sent %ld, refused by the sender %ld, DDS write failures %ld | LowCmd messages not ours %ld\n", hw::endName(session.end()), session.reason(),
               sender.sent(), sender.refused(), sender.writeFailures(), foreign_messages.load());
   if (!log_prefix.empty()) {
-    std::FILE* f = std::fopen((log_prefix + ".commands.csv").c_str(), "w");
-    if (!f) throw std::runtime_error("cannot write " + log_prefix + ".commands.csv");
+    std::FILE* f = std::fopen((log_prefix + ".stage2a_commands.csv").c_str(), "w");  // its own names: beside the simulated robot's
+    if (!f) throw std::runtime_error("cannot write " + log_prefix + ".stage2a_commands.csv");
     std::fprintf(f, "sent_ns,faults\n");
     for (const Sent& x : sent) std::fprintf(f, "%lld,0x%x\n", static_cast<long long>(x.ns), x.faults);
     std::fclose(f);
-    f = std::fopen((log_prefix + ".session.txt").c_str(), "w");
+    f = std::fopen((log_prefix + ".stage2a_session.txt").c_str(), "w");
     if (f) {
       std::fprintf(f, "end %s\nreason %s\nactive_ns %lld\nend_ns %lld\nsent %ld\nrefused %ld\n", hw::endName(session.end()), session.reason(), static_cast<long long>(session.activeSince()),
                    static_cast<long long>(end_ns), sender.sent(), sender.refused());
       std::fclose(f);
     }
-    f = std::fopen((log_prefix + ".states.raw").c_str(), "wb");  // as g1_hw_observe --raw: scripts/readonly_report.py reads it
+    f = std::fopen((log_prefix + ".stage2a_states.raw").c_str(), "wb");  // as g1_hw_observe --raw: scripts/readonly_report.py reads it
     if (f) {
       std::fwrite("HCLOWST1", 1, 8, f);
       for (const Recorded& r : states) {

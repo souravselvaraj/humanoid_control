@@ -125,8 +125,8 @@ DampingSender::DampingSender(int domain, const std::string& interface, const Dam
   impl_->channel = std::make_unique<LowCmdChannel>(domain, interface, *certifier_);  // loopback only
 }
 DampingSender::~DampingSender() { (void)impl_.release(); }
-std::uint32_t DampingSender::send(const LowCmdImage& c) {
-  const std::uint32_t f = dampingFaults(c, s_);
+std::uint32_t DampingSender::send(const LowCmdImage& c, std::int64_t decided_ns) {
+  const std::uint32_t f = dampingFaults(c, s_) | (monotonicNs() - decided_ns > 1000000 ? kDampLate : 0u);
   if (f != 0) {
     ++refused_;
     return f;

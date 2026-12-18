@@ -48,7 +48,8 @@ enum DampingFault : std::uint32_t {
   kDampMode = 1u << 6,         // a used slot not in mode 1
   kDampUnusedSlot = 1u << 7,   // an unused slot not all zero
   kDampReserved = 1u << 8,     // padding or reserved fields not zero
-  kDampNonFinite = 1u << 9     // NaN or Inf anywhere
+  kDampNonFinite = 1u << 9,    // NaN or Inf anywhere
+  kDampLate = 1u << 10         // more than 1 ms between the decision to send and the send (the program was held up): not sent
 };
 std::string describeDampingFaults(std::uint32_t mask);
 

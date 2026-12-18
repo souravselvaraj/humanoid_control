@@ -1,6 +1,7 @@
 // TEST ONLY (scripts/stage2a_matrix.py, D-073): pushes forbidden commands through the stage-2a sender, between valid damping
 // commands, against the simulated robot on loopback. The simulated robot's witness log must show damping and nothing else.
 //   stage2a_probe --config stage2a_damping.conf [--domain 77] [--seconds 3]
+#include "humanoid_hw/low_state_observer.hpp"
 #include "humanoid_hw/ownership_dds.hpp"
 #include "humanoid_model/robot_model.hpp"
 
@@ -51,8 +52,8 @@ int main(int argc, char** argv) try {
     bad.crc = hw::crcOf(bad);
     if (kind == 12) bad.crc ^= 1u;
     ++tried;
-    if (sender.send(bad) == 0) std::printf("SENT a forbidden command (%s)\n", kinds[kind]);
-    sender.send(good);
+    if (sender.send(bad, hw::monotonicNs()) == 0) std::printf("SENT a forbidden command (%s)\n", kinds[kind]);
+    sender.send(good, hw::monotonicNs());
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   std::printf("probe: forbidden commands tried %ld, refused %ld; damping commands sent %ld\n", tried, sender.refused(), sender.sent());

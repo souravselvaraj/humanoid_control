@@ -72,8 +72,10 @@ class DampingSender {
   ~DampingSender();
   DampingSender(const DampingSender&) = delete;
   DampingSender& operator=(const DampingSender&) = delete;
-  // Sends `c` if dampingFaults(c) == 0 and returns 0; otherwise sends nothing and returns the faults.
-  std::uint32_t send(const LowCmdImage& c);
+  // Sends `c` if dampingFaults(c) == 0 and returns 0; otherwise sends nothing and returns the faults. decided_ns: when the caller
+  // decided to send (its session's tick); more than 1 ms ago and nothing is sent (kDampLate). What remains between this check and
+  // the wire is the DDS write itself.
+  std::uint32_t send(const LowCmdImage& c, std::int64_t decided_ns);
   long sent() const { return sent_; }
   long refused() const { return refused_; }
   long writeFailures() const;

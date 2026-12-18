@@ -148,7 +148,10 @@ class MpcWbcController {
   void injectWorkerStall(double seconds) { stall_s_.store(seconds, std::memory_order_release); }
   // Realtime scheduler: pin the MPC worker thread to this CPU (pthread affinity of our own thread; unprivileged).
   // -1: no pinning. Call before setScheduler().
-  void setWorkerCpu(int cpu) { worker_cpu_ = cpu; }
+  void setWorkerCpu(int cpu) { worker_cpus_ = cpu >= 0 ? std::vector<int>{cpu} : std::vector<int>{}; }
+  // The MPC worker may run on these CPUs only (any of them; D-071: on a hybrid CPU the scheduler may keep it on the slower
+  // cores). Empty: no restriction.
+  void setWorkerCpus(std::vector<int> cpus) { worker_cpus_ = std::move(cpus); }
   // Fault injection (D-043): the next kinematic touchdown of `side` is accepted `seconds` after it is first detected
   // (a late detection: the foot is on the ground, the WBC keeps it swinging); or the next swing of `side` is declared
   // touched down as soon as the planner accepts touchdowns (phase >= touchdown_window), wherever the foot is (a
@@ -232,7 +235,7 @@ class MpcWbcController {
   std::array<bool, kPendingSlots> pending_used_{};
   std::array<std::uint64_t, kPendingSlots> pending_seq_{};       // request sequence number (D-053)
   std::array<std::int64_t, kPendingSlots> pending_request_ns_{};  // request time, monotonic (D-053)
-  int worker_cpu_ = -1;
+  std::vector<int> worker_cpus_;
   // Realtime scheduler: inputs to and outputs from the MPC worker (preallocated slots).
   struct MpcInput {
     std::uint64_t seq = 0;

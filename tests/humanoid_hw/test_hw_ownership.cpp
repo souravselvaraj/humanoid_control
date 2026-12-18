@@ -1,6 +1,7 @@
 // Ownership parts over loopback DDS (D-073): the mode query answers and can do nothing but ask; the damping sender sends nothing
 // but damping; the listener sees what arrives on rt/lowcmd. One process, one DDS participant (domain 79, loopback).
 #include "humanoid_hw/low_cmd_channel.hpp"
+#include "humanoid_hw/low_state_observer.hpp"
 #include "humanoid_hw/ownership_dds.hpp"
 #include "humanoid_model/robot_model.hpp"
 
@@ -71,8 +72,8 @@ TEST(HwOwnership, TheDampingSenderSendsDampingAndNothingElse) {
       case 4: bad.motor[13].kd = 1.0f; break;
     }
     bad.crc = hw::crcOf(bad);
-    refused += sender.send(bad) != 0;
-    EXPECT_EQ(sender.send(good), 0u);
+    refused += sender.send(bad, hw::monotonicNs()) != 0;
+    EXPECT_EQ(sender.send(good, hw::monotonicNs()), 0u);
     sleepMs(2);
   }
   sleepMs(300);

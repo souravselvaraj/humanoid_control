@@ -276,12 +276,12 @@ void MpcWbcController::setScheduler(MpcScheduler sched) {
   out_ = std::make_unique<common::TripleBuffer<MpcOutput>>(out);
   stop_.store(false, std::memory_order_release);
   worker_ = std::thread([this] { workerLoop(); });
-  if (worker_cpu_ >= 0) {  // our own thread's affinity (no privilege, no scheduler or system change)
+  if (!worker_cpus_.empty()) {  // our own thread's affinity (no privilege, no scheduler or system change)
     cpu_set_t set;
     CPU_ZERO(&set);
-    CPU_SET(worker_cpu_, &set);
+    for (int c : worker_cpus_) CPU_SET(c, &set);
     if (pthread_setaffinity_np(worker_.native_handle(), sizeof(set), &set) != 0)
-      throw std::runtime_error("MpcWbcController: cannot pin the MPC worker to CPU " + std::to_string(worker_cpu_));
+      throw std::runtime_error("MpcWbcController: cannot restrict the MPC worker to the CPUs asked for");
   }
 }
 
