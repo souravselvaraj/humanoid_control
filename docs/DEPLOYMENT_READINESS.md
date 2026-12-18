@@ -133,7 +133,8 @@ PASS: every run met the criteria. FAIL: at least one did not. PENDING: needs the
 6. **Loss of the sensors while walking always ends in a fall** (D-052, D-068).
 7. **The SDK's CycloneDDS aborts when a subscription is closed while messages arrive;** worked around by never closing one. ThreadSanitizer reports five races inside the SDK while a reader is set up, none on our data.
 8. **`kill -INT` on the wrapper does not stop the controller** (above). From another window: `kill -TERM`.
-9. **No launch gate** (`--hardware`, confirmation): not built on purpose; the command channel is loopback-only.
+9. **Launch gate:** built on 2026-12-18 in the robot build only (D-074, `docs/ROBOT_BUILD.md`), for the owner's review; default
+   builds stay loopback-only.
 
 ## Only the physical robot can answer
 **Stage 1, read-only, was done on 2026-12-16 (`docs/HARDWARE_FINDINGS.md`).**

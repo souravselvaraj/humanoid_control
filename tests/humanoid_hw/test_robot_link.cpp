@@ -80,6 +80,8 @@ TEST(RobotLink, ALinkOpensExactlyItsNetworkAndNothingElse) {
   EXPECT_THROW(hw::requireCommandChannel(kDomain, "enx00e04c771a5d", &link), std::invalid_argument);
   EXPECT_THROW(hw::requireQueryChannel(0, "lo", &n), std::invalid_argument);
   hw::CertifierSettings c;
+  c.limits[0] = {true, -1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f};  // a certifier needs at least one slot
+  c.damping_kd = 1.0f;                                      // ... and a damping gain within its limits
   hw::CommandCertifier certifier(c);
   EXPECT_THROW(hw::LowCmdChannel(kDomain + 1, "lo", certifier, "rt/lowcmd", &link), std::invalid_argument);
   EXPECT_THROW(hw::DampingSender(0, "lo", settings(), &link), std::invalid_argument);

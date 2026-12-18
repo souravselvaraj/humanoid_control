@@ -2245,3 +2245,28 @@ random 2 mrad; `bench_results/d73/zeros`):
   is for while the laptop swaps. The deployment laptop has to run without large programs open; with them, the checks refuse, and
   when they do not, a run can fail (D-073, the fall of the churn study).
 
+
+## D-074 The robot build: two programs that can command the robot, behind a launch gate (2026-12-18)
+**Owner's permission of 2026-12-18:** build hardware-capable versions of the damping program and of the controller, each behind
+a start lock, only for use with the robot in its support, reviewed by the owner before the first run. Not a permission to run
+them; the stage order of `docs/HARDWARE_COMMISSIONING.md` stands (2a, the command-loss test, 2b, 3, 4, 5). Review branch
+`hw/robot-network-build`; the merge is the owner's.
+
+**Decision.** A CMake option `HC_ROBOT_NETWORK` (preset `robot`, `build/robot`), off everywhere else. Two permission types
+(`humanoid_hw/launch_gate.hpp`): `RobotNetwork` (checked before DDS: domain 0, an interface up with an address in
+192.168.123.0/24; allows the CheckMode query only) and `RobotLink` (allows commands; granted only with the stage-2a ownership
+conditions holding and the operator's confirmation). Their factories exist only in the robot build. Without a permission every
+transmitting class is loopback-only, as before. Both programs: `--hardware --interface`, `--rehearsal` (the same path on
+loopback, for tests), `--dry-run` (the gate to READY, no writer ever). The writer is created only at the confirmation. The
+controller adds its start conditions to the gate and refuses configuration overrides, fault injection, `--mpc-cpus` and runs over
+120 s. The ownership observations moved, unchanged, from the 2a program into `OwnershipMonitor`; the conditions into
+`ownershipNotOk`; the simulated services into their own library, which no commanding program links.
+
+**Why this shape.** Reviewable: the boundary is a type, greppable, and absent from default builds (checked with `nm`). Testable:
+the rehearsal runs the robot path against the simulated robot; the refusals of `--hardware` are tested only with interfaces that
+do not exist or with `lo`, so that nothing in the tests ever joins the robot's network.
+
+**Known limits, for the owner (not changed here; each change needs its own acceptance):** the controller cannot start from a limp
+robot (no posture stage); the fallback is a joint hold at kp 300; on a second writer during a run it sends about 1 s of damping
+before it ends; the mode is not asked again during a run; no torque cap exists (`--torque-fraction` is refused with a
+deployment; an earlier statement of mine that it caps torques was wrong). Acceptance criteria and results: `docs/ROBOT_BUILD.md`.

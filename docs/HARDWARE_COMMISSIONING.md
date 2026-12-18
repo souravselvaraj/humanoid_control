@@ -1,6 +1,6 @@
 # Physical commissioning: checklist by stage
 
-**State: stage 1 (read-only) done on 2026-12-16, joint zeros by hand on 2026-12-17 (`docs/HARDWARE_FINDINGS.md`). No later stage has been authorized. Stage 2a has a program, validated on loopback only.** Every stage needs its own explicit authorization by the owner after the results of the one before have been reviewed (PLAN §13). Nothing in this repository can command a robot today: the command channel accepts only the loopback interface and refuses DDS domain 0, without any switch to lift it. Lifting it is part of stage 2 and a reviewed code change, not a convenience.
+**State: stage 1 (read-only) done on 2026-12-16, joint zeros by hand on 2026-12-17 (`docs/HARDWARE_FINDINGS.md`). No later stage has been authorized. Stage 2a has a program, validated on loopback only.** Every stage needs its own explicit authorization by the owner after the results of the one before have been reviewed (PLAN §13). **Default builds cannot command a robot:** the command channel accepts only the loopback interface and refuses DDS domain 0. **The robot build can** (preset `robot`, `HC_ROBOT_NETWORK=ON`; D-074, `docs/ROBOT_BUILD.md`): `g1_stage2a_damping` and `g1_dds_control` with `--hardware --interface IFACE`, behind a launch gate and a typed confirmation. Built on the owner's permission of 2026-12-18 for use with the robot in its support, on the review branch `hw/robot-network-build`; **not run on the robot**; the owner reviews it before the first run.
 
 **Damping is the reaction to every fault, latched until an operator arms again. It is not a recovery strategy:** a free-standing robot falls within half a second (D-052, D-068). It is meant for a robot on a support. Stages 2 to 5 are for a supported robot only; this document does not cover free standing or walking without support.
 
@@ -59,15 +59,16 @@ The same observation as in stage 1, nothing sent, while the robot stands on a le
   releasing and restoring the robot's own controller, the IMU's quaternion frame.
 - [ ] The emergency stop: which function, what it does to the motors, whether it needs the network.
 - [ ] The support arrangement, approved by the lab (above).
-- [ ] **Reviewed by the owner, built only then:** a build of `g1_stage2a_damping` that may send on the robot's interface, with a
-  launch gate (`--hardware`, the robot's revision, an interactive confirmation; exists only as the code-typing confirmation). Today
-  it is loopback only. The locomotion controller stays loopback only regardless.
+- [ ] **The robot build reviewed by the owner** (`docs/ROBOT_BUILD.md`; built 2026-12-18 on the owner's permission, D-074): stage 2a
+  and the controller with `--hardware`, the launch gate, `--dry-run`. Its loopback results are in that file.
 - [ ] Controller ownership (`docs/CONTROLLER_OWNERSHIP.md`): how the robot's own controller is released and restored on this
   firmware.
 
 ## Stage 2a: damping only, robot fully supported, feet free (program exists, loopback-validated: `scripts/stage2a_matrix.py`)
 **Prerequisites:** the items above; stage 1 repeated for 1 min the same day with the same result; the robot's own controller
-released by its operator (`docs/CONTROLLER_OWNERSHIP.md`); `g1_hw_ownership` shows no other writer and no LowCmd traffic.
+released by its operator (`docs/CONTROLLER_OWNERSHIP.md`); the dry run of step 2 READY.
+**Program:** the robot build's `build/robot/apps/g1_stage2a_damping --config humanoid_examples/humanoid_g1/config/stage2a_damping.conf
+--hardware --interface IFACE --log PREFIX`; the operator types the shown code, then `DAMPING ONLY`.
 **What the program does:** `g1_stage2a_damping`: kp 0, tau 0, dq 0, kd 1 (knees 2; Unitree's example gains, capped at 3) on every
 joint, every 2 ms, for at most 120 s (30 s configured), only after the operator types the shown code; silence on any fault.
 **Every 2a run ends with the robot receiving no more commands.** Its last command is damping, and with the feet free and the
@@ -79,7 +80,7 @@ depends on what the firmware does.
 |---|---|---|---|
 | 0 | read-only for 1 min | revision 4, PR mode, no checksum fault, longest gap under 5 ms, temperatures as on 2026-12-16 | anything differs |
 | 1 | emergency stop under the robot's own controller, three times, by the stop holder | motors limp at once every time | a second try needed |
-| 2 | the robot's own controller released by its operator; `g1_hw_ownership` for 10 s | all prerequisites PASS (writer none, traffic none, controller released, states) | any FAIL or UNKNOWN; a writer that comes back |
+| 2 | the robot's own controller released by its operator; then `g1_stage2a_damping ... --hardware --interface IFACE --dry-run` (asks CheckMode, creates no writer, sends nothing) | READY: stream, revision, nobody else on rt/lowcmd (discovery and traffic), controller released | refused for any reason; a writer that comes back |
 | 3 | `g1_stage2a_damping`, 30 s, nobody touches the robot | the limbs settle; no motion by themselves; `tau_est` ≈ −kd × joint speed (sign and size within 50 %) on the joints that move | any motion not explained by gravity, any sound, a joint over 60 °C |
 | 4 | the same, and the support person moves one wrist slowly by hand (stage 2a's only touch, the arm farthest from the legs) | resistance proportional to speed, none at rest | resistance at rest, or growing with time |
 
@@ -107,7 +108,9 @@ in 2a; torque and gain bounds in its own configuration; the same ownership, conf
 in the air. **Passes if:** steady errors under 0.05 rad at the final gains; temperatures under 60 °C after 5 min; the drift of
 gravity compensation explained by the measured friction and zero offsets. **Abort:** oscillation, temperature, a drift that grows.
 
-## Stage 4: standing and load transfer, supported (no program yet)
+## Stage 4: standing and load transfer, supported (program: the robot build's `g1_dds_control --hardware`; cannot start yet)
+**It cannot start from a limp robot:** it refuses outside the standing posture (0.10 rad per joint, upright, still, soles level),
+and nothing holds that posture after the release. A posture program (stage 3) that hands over to it is needed first; not built.
 **Prerequisites:** 3; the standing read-only session (stage 1b), which shows the legs' tilt against the IMU and the joints' zeros
 as a whole. **What:** the feet put on a level floor while the support carries the weight; the weight passed to the legs in steps
 (25, 50, 75, 100 %) by lowering the support, with the controller standing (the locomotion controller, then cleared for the robot

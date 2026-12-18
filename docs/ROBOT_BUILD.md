@@ -71,8 +71,10 @@ On the robot build's binaries, loopback only.
 3. **Controller gate** (`scripts/robot_gate_test.py OUT --deployment DIR`), each scenario 3 times, through
    `scripts/start_controller.sh` in a pseudo-terminal, judged from the simulated robot's witness log:
    - G1: no command of ours before the operator's last line; none at all when the gate refuses and in a dry run;
-   - G2 (stand, walk 0.1 m/s): commands for at least the run's duration less 1 s, at least 97 % of 500 per s, upright, no
-     damping before the end, damping as the last word;
+   - G2 (stand, walk 0.1 m/s): commands for at least the run's duration less 1 s, at least 97 % of 500 per s, upright **while the
+     controller runs (no fall before its last active command)**, no damping before the end, damping as the last word;
+     (amended after one smoke run, before the acceptance runs: the simulated robot keeps running after the controller's
+     regular end, and damping on a free-standing robot falls within 0.5 s, D-052; in the smoke run 0.40 s after the end);
    - G3 (another writer appears during the run): no active command later than 200 ms after its first message, damping as
      the last word;
    - G4 (dry run): READY reported, exit 0, nothing sent;

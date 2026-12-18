@@ -106,7 +106,13 @@ def judge(s, k, a):
         span = 1e-9 * (ours['receive_ns'][-1] - ours['receive_ns'][0]) if n else 0.0
         facts += f', {span:.2f} s'
         if not (span >= RUN_S - 1.0 and n >= 0.97 * 500 * span): bad.append(f'G2 {n} commands over {span:.2f} s')
-        if 'FELL' in plant: bad.append('G2 fell')
+        # upright while the controller runs: the plant goes on after its end, and damping on a free-standing robot falls (D-052)
+        fell = re.search(r'FELL at ([0-9.]+)', plant)
+        if fell and n:
+            pub = load(base + '.published.csv'); off = np.median(pub['planned_ns'] - pub['t'] * 1e9)
+            active = ours[ours['damping'] == 0]; t_last = (int(active['receive_ns'][-1]) - off) * 1e-9 if len(active) else 0.0
+            facts += f', fell {float(fell.group(1)) - t_last:+.2f} s after the last active command'
+            if float(fell.group(1)) <= t_last: bad.append('G2 fell while the controller ran')
         if n and ours['damping'][-1] != 1: bad.append('G2 the last word is not damping')
         if n and (ours['damping'][:-5] == 1).any(): bad.append(f"G2 {int((ours['damping'][:-5] == 1).sum())} damping commands during the run")
     if s.ours_until_ms is not None:
@@ -122,7 +128,7 @@ def judge(s, k, a):
     if s.dry and 'DRY RUN, READY' not in info['output']: bad.append('G4 no READY in the dry run')
     tail = [l for l in info['output'].splitlines() if l.strip()]
     why = next((l for l in tail if l.startswith('not started') or 'refusing' in l or l.startswith('not armed')), tail[-1] if tail else '')
-    facts += f" | {'FELL' if 'FELL' in plant else 'upright'} | program: {why.strip()[:110]}"
+    facts += f" | program: {why.strip()[:110]}"
     return not bad, bad, facts
 
 

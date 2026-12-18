@@ -52,3 +52,9 @@ holds, it is the operator's way to release; `ReleaseMode` is the program's.
   the operator's action, with the robot fully supported, after explicit authorization.
 - **A release does not by itself prove exclusive ownership.** Stage 2a requires all three: the controller reported released, no
   other writer known, and no LowCmd message from anybody else. Any of them failing, or unknown, means no command.
+- **The robot build's launch gates (D-074, `docs/ROBOT_BUILD.md`)** apply the same three conditions in both programs that may
+  command the robot (`g1_stage2a_damping`, `g1_dds_control` with `--hardware`), from the same code (`OwnershipMonitor`,
+  `ownershipNotOk`), before their command writer exists: all three holding for 2 s, then the operator's typed confirmation.
+  `--dry-run` runs the gate on the robot and stops at READY: the way to ask the robot's mode without anything that could command.
+  After the controller has armed, only discovery is watched (another writer disarms it); the mode is not asked again and the
+  traffic is not checked, because its own messages cannot be told from another's.
