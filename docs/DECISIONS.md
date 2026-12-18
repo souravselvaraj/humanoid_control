@@ -2231,4 +2231,8 @@ random 2 mrad; `bench_results/d73/zeros`):
 - **The lockstep statistics of D-071 (falls, refusals, early stops) predate the stage-sampling fix,** which changes the course of
   about half the runs. To be rerun with the fixed binary.
 - **Sanitizers not run on the new code:** the laptop had 3 to 4 GB free; a sanitized compile of a Pinocchio-heavy file needs more.
+- **The D-071 protocol again, with the fixed binary (`b9095b0`; same seeds, profile `hardware`; `bench_results/d73/seeds_fixed`):**
+  130 one-minute runs, 0 falls, 0 refusals by the certifier, 0 early stops, every task done, supervisor nominal at the end of
+  every run. Before the fix the same seeds had 3 runs stopped at step 4. 24 of 130 runs end exactly as before.
+- **Suite at `c0b3876`:** 282 of 282 tests with assertions.
 

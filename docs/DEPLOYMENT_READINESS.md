@@ -4,20 +4,20 @@
 
 ## Readiness matrix (2026-12-17, corrected 23:30)
 **Not cleared to command a robot.** Nothing here has commanded the physical robot. "Passed" means against the simulated robot on
-loopback, or read-only on the robot. Each row names the program version it was measured with; **the current controller (`1ead8eb`
-and later: stage-2a fixes, `--mpc-cpus`, memory-pressure start check) has no full acceptance and no suite run of its own yet.**
+loopback, or read-only on the robot. Each row names the program version it was measured with; **the current controller (`1ead8eb` and later: stage-2a fixes, `--mpc-cpus`, memory-pressure start check) has its suite run;
+its full acceptance is running (fourth acceptance, below when done).**
 
 ### Passed
 | item | evidence |
 |---|---|
 | the robot is the model's robot: revision 4, PR mode, 23 joints by name and sign, IMU axes, checksums | read-only sessions of 16 and 17 December, 1.4 million messages without a checksum fault |
 | the robot's message stream (1 052 messages, 1 000 usable states per second) | control on the laptop's own 2 ms clock; on the recorded stream every one of 570 000 ticks has a fresh state, at most 2.0 ms old (D-071) |
-| sensor errors as measured (IMU frame offset, filtered noise, biases, velocity offsets) | 520 simulated minutes without a fall **with the binary before the stage-sampling fix** (rerun with the fix: below); the estimator on 21 min of real data rejects nothing (D-071) |
+| sensor errors as measured (IMU frame offset, filtered noise, biases, velocity offsets) | **with the fixed binary (`b9095b0`), the D-071 protocol on its seeds: 130 one-minute runs, 0 falls, 0 refusals, 0 early stops, every task done, supervisor nominal** (before the fix: 3 stopped at step 4); the estimator on 21 min of real data rejects nothing |
 | walks stopping at the 4th step | cause found (a contact change on a stage midpoint), fixed; 400 seeds: 12 stops before, 0 after; RTI-1 unchanged (D-071) |
 | ending: Ctrl-C, SIGINT, SIGTERM, closed terminal, regular end (`b19436b`) | 15 of 15 in a real terminal and in the matrix: damping as the last word within 2.1 ms |
 | stage-2a program (damping only, silence on any fault, operator's code, at most 120 s; `1ead8eb`) | 69 of 69 runs of its matrix after the fixes; no forbidden command ever reached the robot (D-073). Its foreign-traffic check was never what stopped it: every abort for another writer came from discovery first |
 | controller ownership diagnostic | asks CheckMode only and cannot release; reports writers, traffic, controller, each PASS, FAIL or UNKNOWN |
-| test suite (`eafc4c2`) | 282 of 282 tests with assertions |
+| test suite (`c0b3876`, the current version) | 282 of 282 tests with assertions; 0 compiler warnings in our code in the incremental build |
 | motor limits | the official sources compared; `laptop_v3` only lowers limits and behaves the same (D-072) |
 | joint zeros | only the common offset of the two ankle rolls matters (simulated tolerance about 5 mrad); measured on the robot −0.7 to +3.2 mrad (D-073) |
 
@@ -34,7 +34,6 @@ and later: stage-2a fixes, `--mpc-cpus`, memory-pressure start check) has no ful
 | sanitizers on the new code (2026-12-17, `8ebb024`) | **partly.** UBSan: stage 2a, ownership, pacer, wire format, deployments: 0 findings. TSan: triple buffer, ownership 0 reports; DDS test 5, all inside the SDK (as before). **Not built:** supervisor, estimator, MPC and WBC under any sanitizer, and every test under ASan: the heavy model files do not compile in the 3 to 4 GB the laptop leaves (the build stops itself below 900 MB) |
 | memory-pressure start check (`1ead8eb`) | added, **unverified**: nothing shows it would have refused either failing run (pressure read 0.00 at rest with 10 GB in swap); its 2 % bound is not calibrated |
 | `sparse_stream`, the replacement of `every_3rd_missing` | passed 6 of 6 with 5 ms of silence, which left 66 % of the ticks without a state, not a third; rerun with 4 ms (34 %) pending |
-| lockstep statistics after the stage-sampling fix | the fix changes the course of about half the runs: the D-071 protocol (falls, unfinished tasks, refusals) rerun with the fixed binary pending |
 | stage-2a criterion W4 | no allowance for delivery time: one run 92 us over 6.000 s |
 | programs for stages 2b to 5, the robot-network build of stage 2a | not written (proposal for the latter: `docs/STAGE2A_ROBOT_BUILD.md`) |
 
