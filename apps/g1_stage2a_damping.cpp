@@ -169,8 +169,9 @@ int main(int argc, char** argv) try {
 #endif
       sender = std::make_unique<hw::DampingSender>(domain, iface, settings, link ? &*link : nullptr);
       writer_exists = true;
-      monitor.observe(in);  // creating the writer took time: the session decides on what is true after it
+      monitor.observe(in);  // creating the writer took time (about 100 ms on loopback): the session decides on what is true after it
       in.now_ns = hw::monotonicNs();
+      next = in.now_ns;     // and the 2 ms schedule starts again here: no catch-up of the ticks spent creating it
     }
     const bool send = session.tick(in);
     if (send) {

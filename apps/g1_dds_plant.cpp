@@ -380,6 +380,9 @@ int main(int argc, char** argv) try {
     if ((released || hang) && t >= duration - 1e-9) break;
     if (!released && !hang && hw::monotonicNs() > wait_end) {
       std::printf("no command within %.0f s\n", wait_s);
+      std::fflush(stdout);
+      plant_running = false;  // the simulated foreign controller's thread ends first (a joinable thread at exit aborts)
+      if (own_thread.joinable()) own_thread.join();
       return 1;
     }
     next += step_ns;
