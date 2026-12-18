@@ -35,14 +35,14 @@ loopback, or read-only on the robot. Each row names the program version it was m
 | memory-pressure start check (`1ead8eb`) | added, **unverified**: nothing shows it would have refused either failing run (pressure read 0.00 at rest with 10 GB in swap); its 2 % bound is not calibrated |
 | `sparse_stream`, the replacement of `every_3rd_missing` | passed 6 of 6 with 5 ms of silence, which left 66 % of the ticks without a state, not a third; rerun with 4 ms (34 %) pending |
 | stage-2a criterion W4 | no allowance for delivery time: one run 92 us over 6.000 s |
-| programs for stages 2b to 5, the robot-network build of stage 2a | not written (proposal for the latter: `docs/STAGE2A_ROBOT_BUILD.md`) |
+| programs for stages 2b to 5, the robot-network build of stage 2a | not written (proposal for the latter: `docs/ROBOT_BUILD.md`) |
 
 **Operating condition:** no large programs beside the controller. Two runs failed while the laptop swapped heavily; the cause of the fall among them is not established.
 
 ### Decisions for the owner
 1. `laptop_v3` (recommended: `laptop_v2` asks for more ankle torque than Unitree's limit) or `laptop_v2`.
 2. (none on the MPC cores yet: an open experiment, see above.)
-3. Building the robot-network version of the stage-2a program (`docs/STAGE2A_ROBOT_BUILD.md`).
+3. Building the robot-network version of the stage-2a program (`docs/ROBOT_BUILD.md`).
 
 ### Needs the manufacturer
 `docs/UNITREE_QUESTIONS.md`, above all: what the motors do when commands stop; how the built-in controller is released and restored.

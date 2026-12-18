@@ -2,7 +2,7 @@
 // but damping; the listener sees what arrives on rt/lowcmd. One process, one DDS participant (domain 79, loopback).
 #include "humanoid_hw/low_cmd_channel.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
-#include "humanoid_hw/ownership_dds.hpp"
+#include "humanoid_hw/ownership_sim.hpp"
 #include "humanoid_model/robot_model.hpp"
 
 #include <gtest/gtest.h>

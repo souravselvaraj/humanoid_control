@@ -15,14 +15,16 @@ target_link_libraries(g1_mpc_sim PRIVATE Threads::Threads)
 add_executable(g1_estimator_replay g1_estimator_replay.cpp)
 target_link_libraries(g1_estimator_replay PRIVATE humanoid_hw humanoid_estimation humanoid_model humanoid_common humanoid_warnings)
 
-# M12 (HC_WITH_SDK2). g1_hw_observe links no motor-command code; g1_dds_control links no simulator; commands stay on loopback.
+# M12 (HC_WITH_SDK2). g1_hw_observe links no motor-command code; g1_dds_control links no simulator. Commands stay on loopback,
+# except in the robot build (HC_ROBOT_NETWORK, D-074): there g1_stage2a_damping and g1_dds_control link humanoid_hw_robot_link
+# and accept --hardware behind their launch gate.
 if(HC_WITH_SDK2)
   add_executable(g1_hw_observe g1_hw_observe.cpp)
   target_link_libraries(g1_hw_observe PRIVATE humanoid_hw_observer humanoid_model humanoid_common humanoid_warnings)
   add_executable(g1_dds_plant g1_dds_plant.cpp)
-  target_link_libraries(g1_dds_plant PRIVATE humanoid_hw_ownership humanoid_hw_command humanoid_mujoco humanoid_model humanoid_common humanoid_warnings)
+  target_link_libraries(g1_dds_plant PRIVATE humanoid_hw_simulated humanoid_hw_ownership humanoid_hw_command humanoid_mujoco humanoid_model humanoid_common humanoid_warnings)
   add_executable(g1_dds_control g1_dds_control.cpp)
-  target_link_libraries(g1_dds_control PRIVATE humanoid_hw_command humanoid_controllers humanoid_estimation humanoid_safety humanoid_model humanoid_common
+  target_link_libraries(g1_dds_control PRIVATE humanoid_hw_ownership humanoid_hw_command humanoid_controllers humanoid_estimation humanoid_safety humanoid_model humanoid_common
                                                humanoid_warnings Threads::Threads)
   # Stage 2a (D-073): damping only; no controller, MPC, WBC, estimator or simulator. Ownership diagnostic: listens, and asks the
   # motion_switcher service (loopback only).
@@ -32,5 +34,13 @@ if(HC_WITH_SDK2)
   target_link_libraries(g1_hw_ownership PRIVATE humanoid_hw_ownership humanoid_model humanoid_common humanoid_warnings Threads::Threads)
   foreach(t g1_hw_observe g1_dds_plant g1_dds_control g1_stage2a_damping g1_hw_ownership)
     target_compile_definitions(${t} PRIVATE HC_G1_DESCRIPTION_DIR="${HC_G1_DESCRIPTION_DIR}" HC_G1_CONFIG_DIR="${HC_G1_CONFIG_DIR}" HC_G1_MESH_DIR="${HC_G1_MESH_DIR}")
+  endforeach()
+  foreach(t g1_dds_control g1_stage2a_damping)
+    if(HC_ROBOT_NETWORK)
+      target_compile_definitions(${t} PRIVATE HC_ROBOT_NETWORK=1)
+      target_link_libraries(${t} PRIVATE humanoid_hw_robot_link)
+    else()
+      target_compile_definitions(${t} PRIVATE HC_ROBOT_NETWORK=0)
+    endif()
   endforeach()
 endif()

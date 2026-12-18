@@ -1,7 +1,18 @@
-// g1_dds_control: the MPC + WBC controller over Unitree's DDS topics (M12), against g1_dds_plant. LOOPBACK ONLY: the command
-// channel refuses every other interface and the robot's domain; there is no hardware option (PLAN §13, D-067).
+// g1_dds_control: the MPC + WBC controller over Unitree's DDS topics (M12), against g1_dds_plant on loopback; in the robot build
+// also on the robot (D-074).
 //   g1_dds_control --deployment DIR [task] [run]     a frozen configuration (humanoid_hw/deployment.hpp): verified against its
 //                                                    manifest, no configuration file or override accepted
+//   ROBOT BUILD ONLY (HC_ROBOT_NETWORK, preset robot; humanoid_hw/launch_gate.hpp):
+//   g1_dds_control --hardware --interface IFACE --deployment DIR [task] [--duration S] [--log P] [--dry-run]   THE ROBOT, domain 0
+//   g1_dds_control --rehearsal [--domain 77] --deployment DIR [task] [--duration S] [--log P] [--dry-run]     the same path, loopback
+//     Before anything can be sent, a launch gate: IFACE up with an address in 192.168.123.0/24 (checked before DDS); then the
+//     ownership conditions of stage 2a (stream, revision, ankle mode, nobody else on rt/lowcmd by discovery and by traffic, the
+//     robot's motion controller released) and this controller's start conditions, holding for 2 s; then the operator types a
+//     code and the deployment's id. Only then is the command writer created (DdsRobotIO, with a RobotLink). After that, other
+//     writers are watched by discovery only (DdsRobotIO, 10 Hz): our own messages cannot be told from another's by content.
+//     No --config, --set, --torque-fraction, fault injection, --mpc-cpus or --domain; at most 120 s; stdin a terminal.
+//     --dry-run: the gate up to READY, then the end; no writer is ever created. Only for the stages of
+//     docs/HARDWARE_COMMISSIONING.md that name this program, the robot in its support.
 //   g1_dds_control [--wbc-config F] [--mpc-config F] [--config simulation.conf] [--set section.key=value ...]
 //                  [--torque-fraction 1.0] [task] [run]
 // task: [--vx V --vy V --wz V | --step] [--walk-at T] [--stop-at T]   stands until walk-at, stops walking at stop-at
@@ -19,6 +30,10 @@
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_hw/dds_robot_io.hpp"
 #include "humanoid_hw/deployment.hpp"
+#include "humanoid_hw/launch_gate.hpp"
+#if HC_ROBOT_NETWORK
+#include "humanoid_hw/ownership_monitor.hpp"
+#endif
 #include "humanoid_hw/tick_pacer.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "safety_app.hpp"
@@ -27,6 +42,7 @@
 
 #include <pthread.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -35,8 +51,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <exception>
+#include <iostream>
+#include <optional>
+#include <random>
 #include <stdexcept>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -68,6 +89,9 @@ double pressure(const char* path) {
   return v;
 }
 volatile std::sig_atomic_t interrupted = 0;  // SIGINT, SIGTERM: leave the loop; DdsRobotIO then ends with damping
+// The operator's confirmation (--hardware, --rehearsal): read by a thread that is never joined (blocked in getline).
+std::atomic<bool> g_asked{false}, g_confirmed{false};
+std::vector<std::string> g_lines;  // written before the reader starts
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -78,13 +102,19 @@ int main(int argc, char** argv) try {
   std::vector<int> mpc_cpus;
   double duration = 20.0, vx = 0.0, vy = 0.0, wz = 0.0, torque_fraction = 1.0, kill_at = -1.0, stall_at = -1.0, stall_ms = 0.0, inject_at = -1.0, walk_at = 0.0, stop_at = -1.0;
   bool walk = false, step = false, lock_memory = false, configured = false;  // configured: a configuration file or an override was given
+  bool hardware = false, rehearsal = false, dry_run = false, domain_given = false, faults_given = false, iface_given = false;
+  std::string iface = "lo";
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
       if (++i >= argc) throw std::runtime_error(a + " needs a value");
       return argv[i];
     };
-    if (a == "--domain") domain = std::stoi(next());
+    if (a == "--domain") domain = std::stoi(next()), domain_given = true;
+    else if (a == "--hardware") hardware = true;
+    else if (a == "--rehearsal") rehearsal = true;
+    else if (a == "--interface") iface = next(), iface_given = true;
+    else if (a == "--dry-run") dry_run = true;
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--vx") vx = std::stod(next()), walk = true;
     else if (a == "--vy") vy = std::stod(next()), walk = true;
@@ -100,7 +130,7 @@ int main(int argc, char** argv) try {
     else if (a == "--walk-at") walk_at = std::stod(next());
     else if (a == "--stop-at") stop_at = std::stod(next());
     else if (a == "--mlock") lock_memory = true;
-    else if (a == "--inject") inject = next(), inject_at = std::stod(next());
+    else if (a == "--inject") inject = next(), inject_at = std::stod(next()), faults_given = true;
     else if (a == "--cpu-rt") cpu_rt = std::stoi(next());
     else if (a == "--cpu-mpc") cpu_mpc = std::stoi(next());
     else if (a == "--mpc-cpus") {  // A-B: the MPC worker on any of these CPUs
@@ -112,12 +142,38 @@ int main(int argc, char** argv) try {
     }
     else if (a == "--cpu-writer") cpu_writer = std::stoi(next());
     else if (a == "--torque-fraction") torque_fraction = std::stod(next()), configured = true;
-    else if (a == "--kill-at") kill_at = std::stod(next());        // the control thread stops computing (writes no more)
-    else if (a == "--stall-at") stall_at = std::stod(next()), stall_ms = std::stod(next());  // one late tick
+    else if (a == "--kill-at") kill_at = std::stod(next()), faults_given = true;  // the control thread stops computing (writes no more)
+    else if (a == "--stall-at") stall_at = std::stod(next()), stall_ms = std::stod(next()), faults_given = true;  // one late tick
     else throw std::runtime_error("unknown option " + a);
   }
   const bool deployed = !deployment_dir.empty();
   if (deployed && configured) throw std::runtime_error("--deployment is a frozen configuration: no --config, --set or --torque-fraction with it");
+#if !HC_ROBOT_NETWORK
+  if (hardware || rehearsal) throw std::runtime_error("this build cannot reach the robot's network (built without HC_ROBOT_NETWORK; preset robot)");
+#endif
+  if (hardware && rehearsal) throw std::runtime_error("either --hardware or --rehearsal");
+  if (hardware && !iface_given) throw std::runtime_error("--hardware needs --interface IFACE: there is no default");
+  if (!hardware && iface_given) throw std::runtime_error("--interface only with --hardware: a simulation uses lo");
+  if (dry_run && !(hardware || rehearsal)) throw std::runtime_error("--dry-run only with --hardware or --rehearsal");
+  {
+    hw::ControllerRequest request;
+    request.hardware = hardware || rehearsal;
+    request.robot = hardware;
+    request.deployment = deployed;
+    request.configured = configured;
+    request.fault_injection = faults_given;
+    request.domain_given = domain_given;
+    request.mpc_cpus = !mpc_cpus.empty();
+    request.terminal = dry_run || isatty(STDIN_FILENO);
+    request.duration_s = duration;
+    if (const char* why = hw::robotRunRefusal(request)) throw std::runtime_error(why);
+  }
+  // The robot's network, checked before anything joins DDS (launch_gate.hpp).
+  std::optional<hw::RobotNetwork> network;
+#if HC_ROBOT_NETWORK
+  if (hardware || rehearsal) network.emplace(hw::openRobotNetwork(iface, rehearsal, domain));
+#endif
+  if (network) domain = network->domain(), iface = network->interface();
   if (deployed) robot_config = deployment_dir + "/robot.conf", wbc_config = deployment_dir + "/wbc.conf", mpc_config = deployment_dir + "/mpc.conf";
   common::Config rcfg = common::Config::fromFile(robot_config);
   common::Config cfg = common::Config::fromFile(wbc_config);
@@ -176,6 +232,138 @@ int main(int argc, char** argv) try {
   io_settings.certifier.max_tilt_rad = supervisor.settings().max_tilt;
   if (deployed) io_settings.certifier = deployment.certifier;
   io_settings.receiver.mode_machine = io_settings.certifier.mode_machine;
+  io_settings.interface = iface;
+
+  // Start conditions: only the standing posture has been tested as a start (upright, still, joints near it, both soles at one
+  // height, no motor fault). From a state: the base orientation from the IMU, the joints from the encoders, the height from the
+  // soles on z = 0. Used by the launch gate and again just before arming.
+  pinocchio::Data start_data(robot.model());
+  auto startState = [&](const common::RobotObservation& o, common::RobotState& st) {
+    st.valid = true;
+    st.q = pinocchio::neutral(robot.model());
+    st.v = Eigen::VectorXd::Zero(robot.model().nv);
+    st.q.segment<4>(3) << o.imu.quat_wxyz(1), o.imu.quat_wxyz(2), o.imu.quat_wxyz(3), o.imu.quat_wxyz(0);
+    st.q.tail(robot.kNj) = o.joints.q;
+    pinocchio::framesForwardKinematics(robot.model(), start_data, st.q);
+    const double left = start_data.oMf[robot.soleFrame(model::Side::Left)].translation().z(), right = start_data.oMf[robot.soleFrame(model::Side::Right)].translation().z();
+    st.q(2) = -0.5 * (left + right);
+    return std::abs(left - right);
+  };
+  char start_detail[200] = "";
+  auto startProblem = [&](const common::RobotObservation& o, bool motor_fault) -> const char* {
+    common::RobotState st;
+    const double soles = startState(o, st);
+    if (soles > 0.02) {
+      std::snprintf(start_detail, sizeof start_detail, "the soles differ by %.0f mm in height", 1e3 * soles);
+      return "not standing on both feet";
+    }
+    Eigen::Index worst = 0;
+    const double off = (o.joints.q - q_nominal.tail(robot.kNj)).cwiseAbs().maxCoeff(&worst), moving_joint = o.joints.dq.cwiseAbs().maxCoeff();
+    const double tilt = std::acos(std::clamp(1.0 - 2.0 * (st.q(3) * st.q(3) + st.q(4) * st.q(4)), -1.0, 1.0));
+    std::snprintf(start_detail, sizeof start_detail, "largest joint offset %.3f rad at %s, tilt %.3f rad, fastest joint %.2f rad/s", off,
+                  robot.jointNames()[static_cast<std::size_t>(worst)].c_str(), tilt, moving_joint);
+    return off > kStartPosture ? "not in the standing posture" : tilt > kStartTilt ? "not upright" : moving_joint > kStartVelocity ? "joints are moving"
+           : motor_fault ? "a motor reports a fault code" : nullptr;
+  };
+
+  std::optional<hw::RobotLink> robot_link;  // the permission, granted at the end of the launch gate (robot build only)
+#if HC_ROBOT_NETWORK
+  if (network) {
+    // THE LAUNCH GATE (D-074). Nothing here can send: the command writer is created by DdsRobotIO below, only after it.
+    std::signal(SIGINT, [](int) { interrupted = 1; });
+    std::signal(SIGTERM, [](int) { interrupted = 1; });
+    std::signal(SIGHUP, [](int) { interrupted = 1; });
+    const hw::DampingSettings bounds;  // stage 2a's: state age, usable rate, settle, wait and confirmation times
+    hw::OwnershipMonitor::Settings ms;
+    ms.domain = domain;
+    ms.interface = iface;
+    ms.network = &*network;
+    ms.receiver = io_settings.receiver;
+    hw::OwnershipMonitor monitor(robot.jointNames(), lim.q_min, lim.q_max, ms);  // no writer of ours yet: every LowCmd message is another's
+    std::mt19937 rng(static_cast<unsigned>(hw::monotonicNs()));
+    const std::string code = std::to_string(1000 + rng() % 9000), id8 = deployment.id.substr(0, 8);
+    g_lines = {code, id8};
+    if (!dry_run) {
+      std::thread reader([] {
+        hw::Confirmation confirmation(g_lines);
+        std::string line;
+        while (std::getline(std::cin, line))
+          if (confirmation.feed(line, g_asked.load())) {
+            g_confirmed.store(true);
+            return;
+          }
+      });
+      reader.detach();
+    }
+    std::printf("# launch gate: %s; deployment %s; task %s%s; at most %.0f s%s\n",
+                network->rehearsal() ? ("REHEARSAL on loopback, domain " + std::to_string(domain)).c_str() : ("THE ROBOT: interface " + iface + ", domain 0").c_str(),
+                deployment.id.c_str(), walk ? "walk" : step ? "step in place" : "stand", walk ? (" vx " + std::to_string(vx) + " vy " + std::to_string(vy) + " wz " + std::to_string(wz)).c_str() : "",
+                duration, dry_run ? "; DRY RUN: no writer will be created" : "");
+    std::fflush(stdout);
+    const std::int64_t gate_start = hw::monotonicNs();
+    std::int64_t ok_since = -1, ready_ns = -1, next_tick = gate_start;
+    const char* bad = "starting";
+    hw::DampingInputs in;
+    while (true) {
+      next_tick += 2000000;
+      apps::sleepUntil(next_tick);
+      monitor.observe(in);
+      in.now_ns = hw::monotonicNs();
+      in.confirmed = g_confirmed.load();
+      in.signal = interrupted != 0;
+      bad = hw::ownershipNotOk(in, bounds.max_state_age_s, bounds.min_rate);
+      bool from_start = false;  // the reason is one of this controller's start conditions (then start_detail has the numbers)
+      if (bad == nullptr) bad = startProblem(monitor.newest(), (in.state_faults & hw::kStateMotorFault) != 0), from_start = bad != nullptr;
+      const double since_start = 1e-9 * static_cast<double>(in.now_ns - gate_start);
+      if (in.signal) {
+        std::printf("not started: stopped by the operator (%s)\n", ready_ns < 0 ? "before READY" : "before confirmation");
+        return 1;
+      }
+      if (ready_ns < 0) {  // waiting for every condition to hold for settle_s
+        if (bad != nullptr) {
+          ok_since = -1;
+          if (since_start > bounds.wait_s) {
+            std::printf("not started: %s%s%s%s, refusing to start\n", bad, from_start ? " (" : "", from_start ? start_detail : "", from_start ? ")" : "");
+            return 1;
+          }
+          continue;
+        }
+        if (ok_since < 0) ok_since = in.now_ns;
+        if (1e-9 * static_cast<double>(in.now_ns - ok_since) < bounds.settle_s) continue;
+        ready_ns = in.now_ns;
+        if (dry_run) {
+          std::printf("\nDRY RUN, READY: stream, revision, ankle mode, nobody else on rt/lowcmd, the motion controller released, standing posture (%s).\n"
+                      "No writer was created and nothing was sent.\n", start_detail);
+          return 0;
+        }
+        g_asked = true;
+        std::printf("\nREADY: stream, revision, ankle mode, nobody else on rt/lowcmd, the motion controller released, standing posture (%s).\n"
+                    "The robot in its support, the support ready to take the weight, emergency stop in hand?\n"
+                    "Type %s and Enter, then the deployment's id (first 8 characters: %s) and Enter, to start this controller (Ctrl-C stops).\n",
+                    start_detail, code.c_str(), id8.c_str());
+        std::fflush(stdout);
+        continue;
+      }
+      if (bad != nullptr) {  // READY: everything must keep holding until the confirmation
+        std::printf("not started: %s%s%s%s after READY, refusing to start\n", bad, from_start ? " (" : "", from_start ? start_detail : "", from_start ? ")" : "");
+        return 1;
+      }
+      if (!in.confirmed) {
+        if (1e-9 * static_cast<double>(in.now_ns - ready_ns) > bounds.confirm_s) {
+          std::printf("not started: no confirmation within %.0f s\n", bounds.confirm_s);
+          return 1;
+        }
+        continue;
+      }
+      robot_link.emplace(hw::grantRobotLink(*network, in, bounds.max_state_age_s, bounds.min_rate));  // the only one in this program
+      break;
+    }
+    monitor.stop();
+    io_settings.link = &*robot_link;
+    std::printf("# confirmed: the command writer is created now\n");
+    std::fflush(stdout);
+  }
+#endif
   hw::DdsRobotIO io(robot.jointNames(), lim.q_min, lim.q_max, io_settings);
 
   if (cpu_rt >= 0) {
@@ -197,31 +385,11 @@ int main(int argc, char** argv) try {
   }
   std::printf("# state stream: %.1f messages per s, tick rate %.1f per s\n", 1e3 / io.link().timing.mean_interval_ms, io.link().timing.ticks_per_second);
   common::RobotState init;
-  init.valid = true;
-  init.q = pinocchio::neutral(robot.model());
-  init.v = Eigen::VectorXd::Zero(robot.model().nv);
-  init.q.segment<4>(3) << obs.imu.quat_wxyz(1), obs.imu.quat_wxyz(2), obs.imu.quat_wxyz(3), obs.imu.quat_wxyz(0);
-  init.q.tail(robot.kNj) = obs.joints.q;
-  {
-    pinocchio::Data data(robot.model());
-    pinocchio::framesForwardKinematics(robot.model(), data, init.q);
-    const double left = data.oMf[robot.soleFrame(model::Side::Left)].translation().z(), right = data.oMf[robot.soleFrame(model::Side::Right)].translation().z();
-    if (std::abs(left - right) > 0.02) {
-      std::printf("the soles differ by %.0f mm in height: not standing on both feet, refusing to start\n", 1e3 * std::abs(left - right));
-      return 1;
-    }
-    init.q(2) = -0.5 * (left + right);
-    // Only the standing posture has been tested as a start: upright, still, joints near it, no motor fault.
-    Eigen::Index worst = 0;
-    const double off = (obs.joints.q - q_nominal.tail(robot.kNj)).cwiseAbs().maxCoeff(&worst), moving_joint = obs.joints.dq.cwiseAbs().maxCoeff();
-    const double tilt = std::acos(std::clamp(1.0 - 2.0 * (init.q(3) * init.q(3) + init.q(4) * init.q(4)), -1.0, 1.0));
-    const char* why = off > kStartPosture ? "not in the standing posture" : tilt > kStartTilt ? "not upright" : moving_joint > kStartVelocity ? "joints are moving"
-                      : (io.link().faults & hw::kStateMotorFault) ? "a motor reports a fault code" : nullptr;
-    if (why != nullptr) {
-      std::printf("%s (largest joint offset %.3f rad at %s, tilt %.3f rad, fastest joint %.2f rad/s), refusing to start\n", why, off,
-                  robot.jointNames()[static_cast<std::size_t>(worst)].c_str(), tilt, moving_joint);
-      return 1;
-    }
+  startState(obs, init);
+  if (const char* why = startProblem(obs, (io.link().faults & hw::kStateMotorFault) != 0)) {
+    if (std::strcmp(why, "not standing on both feet") == 0) std::printf("%s: not standing on both feet, refusing to start\n", start_detail);
+    else std::printf("%s (%s), refusing to start\n", why, start_detail);
+    return 1;
   }
   ctl.initialize(init);
   // The schedule follows from the USABLE states per second (the tick advanced, all checks passed), not from the messages: the

@@ -13,18 +13,13 @@
 
 namespace hc::hw {
 
-void requireSimulationChannel(int domain, const std::string& interface) {
-  if (interface != "lo") throw std::invalid_argument("motor commands are limited to the loopback interface \"lo\" (simulation); refused: \"" + interface + "\"");
-  if (domain == 0) throw std::invalid_argument("DDS domain 0 is the robot's; a simulation uses another one");
-}
-
 struct LowCmdChannel::Impl {
   SdkLowCmd message;
   std::unique_ptr<unitree::robot::ChannelPublisher<SdkLowCmd>> publisher;
 };
-LowCmdChannel::LowCmdChannel(int domain, const std::string& interface, CommandCertifier& certifier, const std::string& topic)
+LowCmdChannel::LowCmdChannel(int domain, const std::string& interface, CommandCertifier& certifier, const std::string& topic, const RobotLink* link)
     : impl_(std::make_unique<Impl>()), certifier_(certifier) {
-  requireSimulationChannel(domain, interface);
+  requireCommandChannel(domain, interface, link);  // loopback, or exactly the network of a granted RobotLink (D-074)
   joinDds(domain, interface);
   impl_->publisher = std::make_unique<unitree::robot::ChannelPublisher<SdkLowCmd>>(topic);
   impl_->publisher->InitChannel();

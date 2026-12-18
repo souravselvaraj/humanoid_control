@@ -61,6 +61,15 @@
         "HC_WITH_SDK2": "ON",
         "HC_BUILD_BENCHMARKS": "OFF"
       }
+    },
+    {
+      "name": "robot",
+      "displayName": "ROBOT BUILD (D-074): release + SDK2 + the robot-network launch gate; its g1_stage2a_damping and g1_dds_control can command the robot",
+      "inherits": "release-sdk2",
+      "binaryDir": "${sourceDir}/build/robot",
+      "cacheVariables": {
+        "HC_ROBOT_NETWORK": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -87,6 +96,10 @@
     {
       "name": "release-sdk2",
       "configurePreset": "release-sdk2"
+    },
+    {
+      "name": "robot",
+      "configurePreset": "robot"
     }
   ],
   "testPresets": [
@@ -129,6 +142,13 @@
     {
       "name": "release-sdk2",
       "configurePreset": "release-sdk2",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "robot",
+      "configurePreset": "robot",
       "output": {
         "outputOnFailure": true
       }

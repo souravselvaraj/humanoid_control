@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Stage 2a (damping only) against the simulated robot on loopback (D-073). Criteria fixed before the runs: docs/STAGE2A_ACCEPTANCE.md.
 
-Usage: scripts/stage2a_matrix.py OUT_DIR [--only NAME,...] [--repeat 3] [--bin-dir build/release-sdk2] [--report-only]
-The program runs in a pseudo-terminal; the operator's code is typed into it as a person would. Everything is judged from the
+Usage: scripts/stage2a_matrix.py OUT_DIR [--only NAME,...] [--repeat 3] [--bin-dir build/release-sdk2] [--rehearsal] [--report-only]
+The program runs in a pseudo-terminal; the operator's code is typed into it as a person would. --rehearsal (robot build only,
+D-074): the program's robot path on loopback (--rehearsal): the code and then DAMPING ONLY are typed, and the command writer exists
+only from that confirmation on. Everything is judged from the
 simulated robot's witness log (every command it received, from its start) and its log of published states, never from what the
 program under test says about itself. Loopback says nothing about what the real firmware does when commands stop.
 """
@@ -18,7 +20,7 @@ F = lambda kind, t0, dur, p=0: ['--fault', kind, str(t0), str(dur), str(p)]
 
 
 class S:
-    def __init__(self, name, expect, plant=(), confirm='right', act=None, kd=None, tty=True, probe=False, within_ms=None, stream=True, note=''):
+    def __init__(self, name, expect, plant=(), confirm='right', act=None, kd=None, tty=True, probe=False, within_ms=None, stream=True, note='', rehearsal_only=False):
         self.__dict__.update(locals()); del self.__dict__['self']
 
 
@@ -37,7 +39,8 @@ SC = [S('normal_end', 0),
       S('program_descheduled_30ms', 2, act=('stop', 0.030, 2.0), within_ms=0),
       S('one_state_per_2ms', 1, stream=False, note='the robot sends 1000 per s; 500 is refused'),
       S('killed', -9, act=('signal', signal.SIGKILL, 2.0), note='documented: a killed program cannot say anything; the stream stops'),
-      S('forbidden_commands', 0, probe=True)]
+      S('forbidden_commands', 0, probe=True),
+      S('code_without_damping_only', 1, confirm='code_only', rehearsal_only=True, note='robot path: the code alone does not confirm')]
 
 
 def config(path, kd=None):
@@ -60,7 +63,7 @@ def run(s, k, a):
         r = subprocess.run([f'{a.bin_dir}/tests/stage2a_probe', '--config', conf, '--seconds', '3'], cwd=ROOT, capture_output=True, text=True, timeout=60)
         info.update(exit=r.returncode, output=r.stdout + r.stderr)
     else:
-        cmd = [f'{a.bin_dir}/apps/g1_stage2a_damping', '--config', conf, '--log', base]
+        cmd = [f'{a.bin_dir}/apps/g1_stage2a_damping', '--config', conf, '--log', base] + (['--rehearsal'] if a.rehearsal else [])
         if not s.tty:
             r = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
             info.update(exit=r.returncode, output=r.stdout + r.stderr)
@@ -78,8 +81,10 @@ def run(s, k, a):
                     out += chunk
                     m = re.search(r'Type (\d{4}) and Enter', out)
                     if m and 'typed' not in info:
-                        code = m.group(1) if s.confirm == 'right' else '0000'
-                        info['typed'] = time.monotonic_ns(); os.write(fd, (code + '\r').encode())
+                        code = m.group(1) if s.confirm in ('right', 'code_only') else '0000'
+                        os.write(fd, (code + '\r').encode())
+                        if a.rehearsal and s.confirm != 'code_only': time.sleep(0.2); os.write(fd, b'DAMPING ONLY\r')
+                        info['typed'] = time.monotonic_ns()  # after the last line: nothing may arrive before it
                     if 'ACTIVE' in out and active_at is None: active_at = time.monotonic()
                 if s.act and active_at is not None and not acted and time.monotonic() >= active_at + s.act[2]:
                     acted = True; info['act_ns'] = time.monotonic_ns()
@@ -159,9 +164,9 @@ def judge(s, k, a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('out'); ap.add_argument('--only', default=''); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2')); ap.add_argument('--report-only', action='store_true')
+    ap.add_argument('out'); ap.add_argument('--only', default=''); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/release-sdk2')); ap.add_argument('--report-only', action='store_true'); ap.add_argument('--rehearsal', action='store_true')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); failed, table = 0, []
-    for s in [x for x in SC if not a.only or x.name in a.only.split(',')]:
+    for s in [x for x in SC if (not a.only or x.name in a.only.split(',')) and (a.rehearsal or not x.rehearsal_only)]:
         for k in range(a.repeat):
             if not a.report_only: run(s, k, a)
             ok, why, facts = judge(s, k, a)

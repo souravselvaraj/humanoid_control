@@ -28,7 +28,8 @@ ThreadCounters threadCounters() {
 
 DdsRobotIO::DdsRobotIO(const std::vector<std::string>& joints, const Eigen::VectorXd& q_min, const Eigen::VectorXd& q_max, const DdsRobotIOSettings& settings)
     : joints_(joints), slots_(slotsOf(joints)), s_(settings), receiver_(joints, q_min, q_max, settings.receiver), received_(sized(joints.size())), observations_(StateForControl{received_, {}}), certifier_(settings.certifier) {
-  requireSimulationChannel(s_.domain, s_.interface);
+  requireCommandChannel(s_.domain, s_.interface, s_.link);  // loopback, or exactly the network of a granted RobotLink (D-074)
+  if (s_.link != nullptr && !s_.refuse_conflicts) throw std::invalid_argument("DdsRobotIO: on the robot's network, conflicts are always refused");
   if (sem_init(&wake_, 0, 0) != 0 || sem_init(&state_wake_, 0, 0) != 0) throw std::runtime_error("DdsRobotIO: sem_init failed");
   state_log_.reserve(s_.record);
   wire_log_.reserve(s_.record);
@@ -47,7 +48,7 @@ DdsRobotIO::DdsRobotIO(const std::vector<std::string>& joints, const Eigen::Vect
       }
     });
   }
-  channel_ = std::make_unique<LowCmdChannel>(s_.domain, s_.interface, certifier_);
+  channel_ = std::make_unique<LowCmdChannel>(s_.domain, s_.interface, certifier_, "rt/lowcmd", s_.link);
   writer_ = std::thread([this] { writerLoop(); });
   if (s_.writer_cpu >= 0) {
     cpu_set_t set;

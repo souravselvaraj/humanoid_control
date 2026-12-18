@@ -461,7 +461,7 @@ An independent source review raised ten findings. Each was reproduced or verifie
 ## M12 — 2026-12-17: toward the first command (D-071 to D-073)
 - **Walking stops at the 4th step, found and fixed:** a contact change on a stage midpoint; 400 seeds 12 stops before, 0 after.
 - **Stage 2a** (damping only): program, state table, ownership diagnostic, simulated motion_switcher; matrix 69 of 69 after fixes.
-  Loopback only; a robot-network build is a proposal for review (`docs/STAGE2A_ROBOT_BUILD.md`).
+  Loopback only; a robot-network build is a proposal for review (`docs/ROBOT_BUILD.md`).
 - **Joint zeros:** knees and the common ankle-roll offset measured on the robot (1 to 3 mrad); only the latter matters in simulation
   (tolerance about 5 mrad).
 - **Motor limits:** official sources compared; `laptop_v3` with Unitree's lower ankle limit; questions to Unitree ready.

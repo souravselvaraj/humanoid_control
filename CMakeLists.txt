@@ -14,6 +14,15 @@ option(HC_BUILD_BENCHMARKS "Build microbenchmarks" ON)
 option(HC_WITH_MUJOCO "Build MuJoCo-dependent components (simulation only)" ON)
 option(HC_WITH_CUDA "Build optional CUDA components" OFF)
 option(HC_WITH_SDK2 "Build the Unitree SDK2 hardware interface (M12; needs unitree_sdk2 in /usr/local)" OFF)
+# D-074: the only build whose programs can command the robot (g1_stage2a_damping and g1_dds_control with --hardware, behind a
+# launch gate and the operator's confirmation). Off everywhere but the `robot` preset; every other build stays loopback only.
+option(HC_ROBOT_NETWORK "Build the robot-network launch gate (needs HC_WITH_SDK2): stage 2a and the controller may command the robot" OFF)
+if(HC_ROBOT_NETWORK AND NOT HC_WITH_SDK2)
+  message(FATAL_ERROR "HC_ROBOT_NETWORK needs HC_WITH_SDK2")
+endif()
+if(HC_ROBOT_NETWORK)
+  message(STATUS "HC_ROBOT_NETWORK=ON: this build's g1_stage2a_damping and g1_dds_control can command the robot (D-074)")
+endif()
 
 # NOTE: no -march=native. libpinocchio is a prebuilt wheel compiled for the baseline ISA; Eigen
 # fixed-size members in pinocchio::Model/Data change alignment with vectorization flags, so mixing

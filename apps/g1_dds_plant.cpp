@@ -35,7 +35,7 @@
 #include "humanoid_hw/dds_robot_io.hpp"
 #include "humanoid_hw/low_cmd_channel.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
-#include "humanoid_hw/ownership_dds.hpp"
+#include "humanoid_hw/ownership_sim.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "humanoid_mujoco/simulator.hpp"
 #include "sim_config.hpp"

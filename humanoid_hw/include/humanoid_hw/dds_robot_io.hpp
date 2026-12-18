@@ -41,6 +41,9 @@ struct DdsRobotIOSettings {
   double writer_timeout_s = 0.002;  // how often an idle writer looks at the command's age
   // Commands from anyone else on the command topic (PublisherWatch, 10 Hz): never arm, and disarm for good (kCmdConflict).
   bool refuse_conflicts = true;
+  // The permission to command the robot's network (launch_gate.hpp, D-074; robot build only). nullptr: loopback only, as before.
+  // With one, domain and interface must be its network's, and refuse_conflicts must stay true.
+  const RobotLink* link = nullptr;
   std::size_t record = 0;           // keep the timing of this many messages each way (preallocated; stateLog, wireLog)
 };
 

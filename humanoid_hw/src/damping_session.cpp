@@ -1,6 +1,7 @@
 #include "humanoid_hw/damping_session.hpp"
 
 #include "humanoid_common/config.hpp"
+#include "humanoid_hw/launch_gate.hpp"
 #include "humanoid_hw/state_receiver.hpp"
 
 #include <cmath>
@@ -105,22 +106,8 @@ DampingSession::DampingSession(DampingSettings s) : s_(std::move(s)) {
   if (!(s_.duration_s > 0.0 && s_.duration_s <= kStage2aMaxDuration)) throw std::invalid_argument("DampingSession: duration out of bounds");
 }
 
-const char* DampingSession::notOk(const DampingInputs& in) const {
-  if (!in.have_state) return "no usable state";
-  // A repeated tick is normal for the robot (every twentieth message, with new data; D-071): not a fault of the newest message.
-  // A stream that repeats itself only is caught by the age of the newest usable state below.
-  if (in.state_faults & kStateRejects & ~static_cast<std::uint32_t>(kStateRepeated)) return "the newest message is not usable";
-  if (in.state_faults & kStateMotorFault) return "a motor reports a fault code";
-  if (in.state_faults & kStateUnusedSlot) return "a slot this robot does not have reports motion";
-  if (!(static_cast<double>(in.now_ns - in.state_ns) <= 1e9 * s_.max_state_age_s)) return "the newest usable state is too old";
-  if (!(in.usable_rate >= s_.min_rate)) return "too few usable states per second";
-  if (in.foreign_writers < 0) return "not known yet who else writes on rt/lowcmd";
-  if (in.foreign_writers > 0) return "somebody else writes on rt/lowcmd";
-  if (in.foreign_traffic) return "LowCmd messages from somebody else arrive";
-  if (in.mode_released < 0) return "the robot's motion controller: no answer";
-  if (in.mode_released == 0) return "the robot's motion controller is active";
-  return nullptr;
-}
+// The conditions are shared with the controller's launch gate (launch_gate.hpp, D-074).
+const char* DampingSession::notOk(const DampingInputs& in) const { return ownershipNotOk(in, s_.max_state_age_s, s_.min_rate); }
 
 void DampingSession::finish(DampingEnd e, const char* why) {
   phase_ = DampingPhase::Ended;
