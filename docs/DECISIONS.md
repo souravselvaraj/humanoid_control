@@ -2235,4 +2235,13 @@ random 2 mrad; `bench_results/d73/zeros`):
   130 one-minute runs, 0 falls, 0 refusals by the certifier, 0 early stops, every task done, supervisor nominal at the end of
   every run. Before the fix the same seeds had 3 runs stopped at step 4. 24 of 130 runs end exactly as before.
 - **Suite at `c0b3876`:** 282 of 282 tests with assertions.
+- **Fourth acceptance, the current version (`c0b3876`; `bench_results/d73/final_*`): FAIL.** `laptop_v2` 127 of 134, `laptop_v3`
+  126 of 134. The 7 + 8 failures: `every_3rd_missing` 3 + 3 (obsolete, criterion kept); the 10-minute walk of each refused at its
+  start by the memory check (stalls 8.7 % and 2.4 %; the laptop was swapping with the owner's programs open); one `allocation_churn`
+  run in v3 at MPC P99 16.0 ms. The corrected `sparse_stream` (4 ms of silence) passes 6 of 6, the supervisor acting after 278 to
+  314 ms (D-070's every-third-state case: 0.30 s). The 10-minute walks, repeated half an hour later on the same frozen binaries,
+  passed; by the rules they do not replace the refused runs.
+- **Consequence for operation:** the new memory check refused two starts in a row that the laptop could have run, which is what it
+  is for while the laptop swaps. The deployment laptop has to run without large programs open; with them, the checks refuse, and
+  when they do not, a run can fail (D-073, the fall of the churn study).
 

@@ -4,8 +4,7 @@
 
 ## Readiness matrix (2026-12-17, corrected 23:30)
 **Not cleared to command a robot.** Nothing here has commanded the physical robot. "Passed" means against the simulated robot on
-loopback, or read-only on the robot. Each row names the program version it was measured with; **the current controller (`1ead8eb` and later: stage-2a fixes, `--mpc-cpus`, memory-pressure start check) has its suite run;
-its full acceptance is running (fourth acceptance, below when done).**
+loopback, or read-only on the robot. Each row names the program version it was measured with; The current version is `c0b3876` (controller binary `a17b5538…`, `bench_results/d73/final_bin`): suite and fourth acceptance below.
 
 ### Passed
 | item | evidence |
@@ -24,7 +23,8 @@ its full acceptance is running (fourth acceptance, below when done).**
 ### Open, software
 | item | state |
 |---|---|
-| **third acceptance, `laptop_v2` and `laptop_v3` (`b19436b`)** | **FAIL: 127 of 134 runs each pass**; every run has to. The failures: |
+| **fourth acceptance, the current version `c0b3876` (2026-12-18, 00:00 to 01:43)** | **FAIL: `laptop_v2` 127 of 134, `laptop_v3` 126 of 134**; every run has to pass. Failures: `every_3rd_missing` 3 + 3 (obsolete scenario, criterion kept); the 10-minute walk of each **refused at its start by the new memory check** (memory stalls 8.7 % and 2.4 % of the last 10 s; nothing was commanded); `allocation_churn` 1 in v3 (MPC P99 16.0 ms against 16). Passed besides: the corrected `sparse_stream` 6 of 6 (supervisor after 278 to 314 ms), the old robot 7 of 7, the start command in a terminal 15 of 15, every fault reaction in time (a second controller after at most 119 ms). **Repeated afterwards, not counted:** the 10-minute walk of each version passed (500.00 Hz, nothing missing, MPC P99 11.0 and 11.1 ms) |
+| third acceptance (`b19436b`) | FAIL: 127 of 134 per version; the failures listed below |
 | `every_3rd_missing`, 3 of 3 per version | **FAIL by its unchanged criterion**: with the robot's stream it no longer leaves a third of the ticks without a state; its replacement `sparse_stream` passes 6 of 6 (supervisor after 154 to 158 ms) |
 | `cpu_load`, 1 of 3 (`laptop_v2`) | **FAIL**: the known rare laptop hiccup, 0.62 % missing, one gap of 10.3 ms (D-070 defect 2) |
 | `memory_pressure`, 1 of 3 (`laptop_v3`) | **FAIL**: with the laptop swapping (75 000 page faults) the first command took 26 ms to send; the certifier refused, the robot was never released (safe) |
