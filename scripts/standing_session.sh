@@ -13,12 +13,15 @@ finish() { (cd "$D" && sha256sum -- * > SHA256SUMS); echo; echo "recordings in $
 trap 'echo; echo "ended by the operator"; finish 130' INT
 ready() { echo; echo "=== $1"; [ -n "${SHORT:-}" ] || read -r -p "Enter when ready (Ctrl-C ends, what is recorded stays) " _; }
 ready "1. robot standing still on a level floor under its own controller, support slack but ready; ${S} s"
-$B/g1_hw_ownership --interface "$IFACE" --domain "$DOMAIN" --seconds 5 --record-lowcmd "$D/lowcmd_still.bin" | tee "$D/ownership.txt"
+# Recording the robot's own LowCmd adds a reader to its writer while it balances: only with RECORD_LOWCMD=1 (named in the request).
+L=(); [ -n "${RECORD_LOWCMD:-}" ] && L=(--record-lowcmd "$D/lowcmd_still.bin")
+$B/g1_hw_ownership --interface "$IFACE" --domain "$DOMAIN" --seconds 5 "${L[@]}" | tee "$D/ownership.txt"
 $B/g1_hw_observe --interface "$IFACE" --domain "$DOMAIN" --seconds $S --raw "$D/still.raw" > "$D/still.txt" 2>&1 || { echo "STOP: no usable states"; finish 1; }
 grep -E "interval between|faults now" "$D/still.txt" | tail -2
 echo; echo "--- the estimator on it, feet flat on a level floor (as the controller would run):"
 $B/g1_estimator_replay "$D/still.raw" --deployment humanoid_examples/humanoid_g1/deployment/laptop_v2 --assume standing | tee "$D/estimator_still.txt"
 ready "2. (optional) stepping in place under its own controller, if its operator wants; ${S} s (Ctrl-C to skip)"
-$B/g1_hw_ownership --interface "$IFACE" --domain "$DOMAIN" --seconds 5 --record-lowcmd "$D/lowcmd_stepping.bin" > "$D/ownership_stepping.txt"
+L=(); [ -n "${RECORD_LOWCMD:-}" ] && L=(--record-lowcmd "$D/lowcmd_stepping.bin")
+$B/g1_hw_ownership --interface "$IFACE" --domain "$DOMAIN" --seconds 5 "${L[@]}" > "$D/ownership_stepping.txt"
 $B/g1_hw_observe --interface "$IFACE" --domain "$DOMAIN" --seconds $S --raw "$D/stepping.raw" > "$D/stepping.txt" 2>&1
 finish 0

@@ -21,7 +21,8 @@
 //                    drop N         missing in every Nth slot     duplicate N    sent twice in every Nth slot
 //                    corrupt N      bad checksum in every Nth     delay MS       sent MS later, in order
 //                    motor SLOT     that motor reports a fault code
-//                    sparse MS      silent MS ms of every 6 ms (3 control periods); 5: a third of the control ticks see no new state
+//                    sparse MS      silent MS ms of every 6 ms (3 control periods); 4: a third of the control ticks see no new state
+//                                   (5: two thirds; measured in the acceptance of 2026-12-17 and by the tick rule, D-073)
 //                    (slots: 2 ms of the robot's clock, the control period, whatever the number of messages in them)
 // The robot is held still in the standing posture (physics paused, states published) until the first command that is not
 // damping; times count from that release. --clock-ppm: the robot's clock runs this much slower than the host's (its 2 ms last

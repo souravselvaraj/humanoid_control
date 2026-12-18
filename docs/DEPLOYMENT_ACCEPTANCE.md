@@ -70,3 +70,8 @@ unchanged: the supervisor acts within 0.5 s.
 **`allocation_churn` (N8, MPC P99 at most 16 ms):** unchanged. Investigated separately with the CPU of every MPC request recorded
 (20 runs, judged by the same N8; no repeat until it passes).
 
+**Correction, written before the rerun (2026-12-17, 23:30).** `sparse_stream` with the robot silent 5 ms of every 6 ms left
+**66 %** of the control ticks without a new state, not a third: my estimate had been wrong (measured in all six runs of the third
+acceptance; the controller's tick rule gives 65 %). That is a harder test than the condition it was meant to replace. The rule gives
+34 % for 4 ms of silence; the scenario now uses 4 ms, criterion D1 unchanged. The six runs with 5 ms stay reported (they passed).
+

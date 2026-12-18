@@ -8,12 +8,11 @@
 Acceptance: `docs/DEPLOYMENT_ACCEPTANCE.md`; results and open items: `docs/DEPLOYMENT_READINESS.md`.
 
 ### The laptop, every time a controller runs
-- [ ] No other heavy program, and the laptop not swapping (D-073: a run beside heavy swapping ended in damping). The controller refuses to start while tasks wait for a CPU or stall on memory more than 2 % of the time; it cannot prevent a program from starting later (the robot then gets damping).
+- [ ] No other heavy program, and the laptop not swapping (D-073: two runs beside heavy swapping failed; for one of them the cause is open). The controller refuses to start while tasks wait for a CPU or stall on memory more than 2 % of the time; it cannot prevent a program from starting later (the robot then gets damping).
 - [ ] On mains power; not allowed to sleep: a sleeping laptop stops sending commands, and what the robot does then is unknown. Start it like this (no privileges; keeps the MPC off the two low-power cores, D-070):
   ```bash
-  scripts/start_controller.sh build/release-sdk2/apps/g1_dds_control --deployment DIR --mpc-cpus 0-5 ...
+  scripts/start_controller.sh build/release-sdk2/apps/g1_dds_control --deployment DIR ...
   ```
-  (`--mpc-cpus 0-5`: the MPC on this laptop's P-cores, recommended in D-073, not yet in a full acceptance.)
 - [ ] Ctrl-C in its terminal, closing that terminal, `kill -INT`, `kill -TERM` or the regular end sends damping last. (The started process is the controller itself; until 2026-12-17 it was `systemd-inhibit`, which ignored `kill -INT`.) The emergency stop of the robot comes before any of these. `kill -9`, a crash, a power cut and a pulled cable do not.
 
 ## Stage 1: read-only observation (`docs/HARDWARE_READONLY.md`)
@@ -37,7 +36,9 @@ The same observation as in stage 1, nothing sent, while the robot stands on a le
 - [ ] Which frame of the IMU is the pelvis's (D-071): the legs' vertical against the quaternion and the accelerometer; as good as the encoders' zeros.
 - [ ] Sensor noise and vibration with driven motors; so far it is known at rest only.
 - [ ] `tau_est` while standing against the model's gravity torques: scale and sign per joint.
-- [ ] What Unitree's controller commands on `rt/lowcmd` (readable without sending): gains, torques, rate.
+- [ ] What Unitree's controller commands on `rt/lowcmd` (readable without sending): gains, torques, rate. **Optional and named in the
+  request:** it adds a reader to the robot's own controller's writer while it balances; whether the SDK's readers are best-effort
+  is not visible in its headers (`RECORD_LOWCMD=1 scripts/standing_session.sh`, off by default).
 - **Stop** (remote, emergency stop): any motion that was not asked for. Nobody within reach of the robot; hands off the joints.
 
 ## For every stage from 2a on

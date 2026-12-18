@@ -2209,16 +2209,26 @@ random 2 mrad; `bench_results/d73/zeros`):
 - `laptop_v2` and `laptop_v3`, 134 runs each: 127 pass, 3 notes (SIGKILL), 4 fail: `every_3rd_missing` 3 of 3 in each (see the
   amendment; `sparse_stream` passes 6 of 6), `cpu_load` 1 of 3 in v2 (laptop hiccup), `memory_pressure` 1 of 3 in v3 (swapping,
   never released). Old robot (one state per 2 ms) 7 of 7; terminal ends 15 of 15.
-- Memory churn, 20 runs: 5 over the MPC limit (16.1 to 16.3 ms), 1 fall beside 11 180 page faults. **Every MPC request ran on
-  the E-cores (6 to 13): computing 12.8 ms median against 6.3 ms on a P-core in normal walking.** With the MPC restricted to the
-  P-cores (`--mpc-cpus 0-5`, new): 10 of 10 runs under churn at P99 12.3 to 13.2 ms; in the load and normal scenarios 8.4 to 12.2
-  ms. Not a paired comparison (9 of 10 unrestricted starts were refused by the CPU check at that hour); the gap is large. Not taken
-  into a deployment yet: the owner decides; the full acceptance with it is open.
+- Memory churn, 20 runs: 5 over the MPC limit (16.1 to 16.3 ms), 1 fall. **Every MPC request ran on the E-cores (6 to 13):
+  computing 12.8 ms median against 6.3 ms on a P-core in normal walking.** The fall: the receive thread 11.4 ms late, the
+  watchdog damped; 11 180 page faults in the system during the run, **but none of its 86 delays over 2 ms coincided with a page
+  fault in the delayed thread** (18 with a preemption). My first explanation, swapping, is not supported by this instrument; the
+  cause is open.
+- **MPC on the P-cores (`--mpc-cpus 0-5`), an open experiment:** MPC P99 12.3 to 13.2 ms under churn (10 runs) and 8.4 to 12.2 ms
+  in the load and normal scenarios. But under churn 9 of those 10 runs failed N7 (0.14 to 0.36 % of the commands lost on the way;
+  the one unrestricted run too), and every start that followed a restricted churn run was refused by the CPU check (11 of 11),
+  none that followed an unrestricted one: possibly the effect of restriction seen in D-070 (a thread kept on busy CPUs). Not
+  recommended. Needs interleaved arms with pauses for the 10 s average to decay, judged on N3, N4, N7 and N8.
 - **Stage-2a matrix, first run: 5 of 72 failed**: the foreign controller of the simulated robot was visible as a writer from its
   start (a test fault); a command decided before a 30 ms freeze was sent after it (a real gap: now the time is checked again right
   before the send); a normal end lasted 6.000092 s (no allowance for delivery time in the criterion, kept as a failure). **After
   the fixes: 69 of 69.**
 - **Start refused under memory pressure** (Linux pressure stall information, more than 2 % of the last 10 s): added beside the
-  CPU check after the two runs that failed beside swapping. Its bound is not calibrated.
+  CPU check after the two runs that failed beside swapping. **Unverified:** nothing shows that it would have refused either run;
+  at rest with 10 GB in swap it read 0.00. Its bound is not calibrated.
+- **`sparse_stream` with 5 ms of silence left 66 % of the ticks without a new state, not a third** (my estimate was wrong; the tick
+  rule gives 65 %). Changed to 4 ms (34 %) before its rerun.
+- **The lockstep statistics of D-071 (falls, refusals, early stops) predate the stage-sampling fix,** which changes the course of
+  about half the runs. To be rerun with the fixed binary.
 - **Sanitizers not run on the new code:** the laptop had 3 to 4 GB free; a sanitized compile of a Pinocchio-heavy file needs more.
 

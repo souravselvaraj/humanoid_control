@@ -2,43 +2,47 @@
 
 **Software preparation, judged against a simulated robot on loopback. Nothing has been connected to the physical robot, and nothing here is a statement about its safety.** Criteria: `docs/DEPLOYMENT_ACCEPTANCE.md`, written before the runs. Decisions and causes: D-067, D-068, D-070.
 
-## Readiness matrix (2026-12-17, 23:00; programs of commit `1ead8eb`)
-Nothing here has commanded the physical robot. "Passed" means against the simulated robot on loopback, or read-only on the robot.
+## Readiness matrix (2026-12-17, corrected 23:30)
+**Not cleared to command a robot.** Nothing here has commanded the physical robot. "Passed" means against the simulated robot on
+loopback, or read-only on the robot. Each row names the program version it was measured with; **the current controller (`1ead8eb`
+and later: stage-2a fixes, `--mpc-cpus`, memory-pressure start check) has no full acceptance and no suite run of its own yet.**
 
 ### Passed
 | item | evidence |
 |---|---|
 | the robot is the model's robot: revision 4, PR mode, 23 joints by name and sign, IMU axes, checksums | read-only sessions of 16 and 17 December, 1.4 million messages without a checksum fault |
 | the robot's message stream (1 052 messages, 1 000 usable states per second) | control on the laptop's own 2 ms clock; on the recorded stream every one of 570 000 ticks has a fresh state, at most 2.0 ms old (D-071) |
-| sensor errors as measured (IMU frame offset, filtered noise, biases, velocity offsets) | 520 simulated minutes without a fall; the estimator on 21 min of real data rejects nothing (D-071) |
+| sensor errors as measured (IMU frame offset, filtered noise, biases, velocity offsets) | 520 simulated minutes without a fall **with the binary before the stage-sampling fix** (rerun with the fix: below); the estimator on 21 min of real data rejects nothing (D-071) |
 | walks stopping at the 4th step | cause found (a contact change on a stage midpoint), fixed; 400 seeds: 12 stops before, 0 after; RTI-1 unchanged (D-071) |
-| third acceptance, `laptop_v2` and `laptop_v3` (robot-like stream, measured sensor errors, the checklist's start command) | 127 of 134 runs each; failures below |
-| MPC computing time | with the MPC on the fast cores (`--mpc-cpus 0-5`): P99 8.4 to 12.2 ms in every load and normal run (limit 16; before up to 16.3) |
-| ending: Ctrl-C, SIGINT, SIGTERM, closed terminal, regular end | 15 of 15 in a real terminal and in the matrix: damping as the last word within 2.1 ms |
-| stage-2a program (damping only, silence on any fault, operator's code, at most 120 s) | 69 of 69 runs of its matrix after the fixes; no forbidden command ever reached the robot (D-073) |
+| ending: Ctrl-C, SIGINT, SIGTERM, closed terminal, regular end (`b19436b`) | 15 of 15 in a real terminal and in the matrix: damping as the last word within 2.1 ms |
+| stage-2a program (damping only, silence on any fault, operator's code, at most 120 s; `1ead8eb`) | 69 of 69 runs of its matrix after the fixes; no forbidden command ever reached the robot (D-073). Its foreign-traffic check was never what stopped it: every abort for another writer came from discovery first |
 | controller ownership diagnostic | asks CheckMode only and cannot release; reports writers, traffic, controller, each PASS, FAIL or UNKNOWN |
-| test suite | 282 of 282 tests with assertions |
+| test suite (`eafc4c2`) | 282 of 282 tests with assertions |
 | motor limits | the official sources compared; `laptop_v3` only lowers limits and behaves the same (D-072) |
 | joint zeros | only the common offset of the two ankle rolls matters (simulated tolerance about 5 mrad); measured on the robot −0.7 to +3.2 mrad (D-073) |
 
 ### Open, software
 | item | state |
 |---|---|
+| **third acceptance, `laptop_v2` and `laptop_v3` (`b19436b`)** | **FAIL: 127 of 134 runs each pass**; every run has to. The failures: |
 | `every_3rd_missing`, 3 of 3 per version | **FAIL by its unchanged criterion**: with the robot's stream it no longer leaves a third of the ticks without a state; its replacement `sparse_stream` passes 6 of 6 (supervisor after 154 to 158 ms) |
 | `cpu_load`, 1 of 3 (`laptop_v2`) | **FAIL**: the known rare laptop hiccup, 0.62 % missing, one gap of 10.3 ms (D-070 defect 2) |
 | `memory_pressure`, 1 of 3 (`laptop_v3`) | **FAIL**: with the laptop swapping (75 000 page faults) the first command took 26 ms to send; the certifier refused, the robot was never released (safe) |
-| memory churn without the core restriction | 5 of 20 over the 16 ms limit, 1 fall beside 11 000 page faults (the receive thread 11 ms late, the watchdog damped) |
-| the full acceptance with `--mpc-cpus 0-5` | not run; load and normal subsets (22 runs) only: 20 pass, 2 starts refused by the CPU check |
+| memory churn (`b19436b`), 20 runs | 5 over the 16 ms MPC limit (every request on the E-cores), **1 fall**: the receive thread 11.4 ms late, the watchdog damped. **Cause open:** 11 180 page faults in the system during that run, but none of its 86 delays over 2 ms coincided with a page fault in the delayed thread; 18 with a preemption |
+| MPC on the P-cores (`--mpc-cpus 0-5`, an open experiment) | MPC P99 8.4 to 13.2 ms in 32 runs; **but** under churn 9 of 10 runs failed N7 (0.14 to 0.36 % of commands lost on the way), and starts that followed a restricted run were refused by the CPU check (11 of 11) while none that followed an unrestricted run were: possibly the effect of restriction seen in D-070. Not recommended until an interleaved comparison with pauses, judged on N3, N4, N7 and N8 |
+| MPC P99 in the acceptance | at most 18.9 ms (`cpu_load`, the failing run), 18.5 ms in the churn run that fell |
 | address, undefined-behaviour and thread sanitizers on the new code | **not run**: a sanitized compile needs about 5 GB free, the laptop has 3 to 4 |
-| memory-pressure start check | added; its 2 % bound is not calibrated by measurement |
+| memory-pressure start check (`1ead8eb`) | added, **unverified**: nothing shows it would have refused either failing run (pressure read 0.00 at rest with 10 GB in swap); its 2 % bound is not calibrated |
+| `sparse_stream`, the replacement of `every_3rd_missing` | passed 6 of 6 with 5 ms of silence, which left 66 % of the ticks without a state, not a third; rerun with 4 ms (34 %) pending |
+| lockstep statistics after the stage-sampling fix | the fix changes the course of about half the runs: the D-071 protocol (falls, unfinished tasks, refusals) rerun with the fixed binary pending |
 | stage-2a criterion W4 | no allowance for delivery time: one run 92 us over 6.000 s |
 | programs for stages 2b to 5, the robot-network build of stage 2a | not written (proposal for the latter: `docs/STAGE2A_ROBOT_BUILD.md`) |
 
-**Operating condition, now measured:** the laptop must not swap. With large programs open it does, and then a run can end in damping.
+**Operating condition:** no large programs beside the controller. Two runs failed while the laptop swapped heavily; the cause of the fall among them is not established.
 
 ### Decisions for the owner
 1. `laptop_v3` (recommended: `laptop_v2` asks for more ankle torque than Unitree's limit) or `laptop_v2`.
-2. The MPC on the fast cores in the start command (recommended), then the full acceptance with it.
+2. (none on the MPC cores yet: an open experiment, see above.)
 3. Building the robot-network version of the stage-2a program (`docs/STAGE2A_ROBOT_BUILD.md`).
 
 ### Needs the manufacturer
