@@ -107,7 +107,14 @@ each); the simulated services only in `g1_dds_plant` in both builds (`bench_resu
 - One amendment before any acceptance run, after a smoke run: G2 above.
 
 **Second round (binaries of `2715b5b`, `bench_results/d74/`; the controller binary identical to the first round's):**
-(filled in after the runs)
+- **Gate test (3): 41 of 41 pass** (31 runs and 10 refusals). Stand and walk: 6 005 commands over 12.01 s each, the fall 0.40 to
+  0.43 s after the regular end (damping, as expected). Every refusal sent nothing. Another writer appearing: the last active
+  command 63 to 74 ms before its first message reached the simulated robot (discovery saw it first), then about 460 damping
+  commands over 1.1 s (limit 3 above, unchanged).
+- **Stage-2a matrix, rehearsal (1): 72 of 72 pass + 3 notes** (the killed program: documented); `normal_end` 3 000 commands in
+  5.998 s; the code alone never confirms (3 of 3).
+- **Stage-2a matrix, default mode on the robot build (2): 69 of 69 pass + 3 notes.**
+- **The controller's acceptance on the robot build's binary (6):** (running)
 
 ## What the owner must know before using it
 1. **The controller cannot be started from a limp robot.** After the release of Unitree's controller, nothing holds the legs, and
