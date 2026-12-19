@@ -17,11 +17,12 @@ from witness_logs import commands, joint_slots, load_joints, load_witness_slots
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES, SLOTS = joint_slots()
 # The hoist (plant time, s; lowering, m): an elastic one (3 kN/m: 10.5 cm of stretch under the whole weight; an assumption),
-# held until 20 s, lowered by 25 s to 3 cm past the floor (the legs then carry about 28 % of the weight), then to slack (0.48)
-# from 40 to 45 s.
-LOWER = '0 0 20 0 25 0.33 40 0.33 45 0.48'
+# attached above the centre of mass, held until 28 s (the posture held by then), lowered by 33 s to 0.375 m (the feet then carry
+# about 65 % of the weight: the middle of the window where the controller can take over, D-075), then to slack (0.48) from 48 to
+# 53 s, the controller standing.
+LOWER = '0 0 28 0 33 0.375 48 0.375 53 0.48'
 ROPE_K = '3000'
-GROUND_AT, PLANT_S, RUN_S = 26.5, 66.0, 50.0
+GROUND_AT, PLANT_S, RUN_S = 34.5, 75.0, 60.0
 WEIGHT = 9.81 * 32.1069
 
 
@@ -43,7 +44,7 @@ def run(s, k, a):
     base = os.path.abspath(os.path.join(a.out, f'{s.name}_{k}'))
     extra = list(s.plant)
     plant = [f'{a.bin_dir}/apps/g1_dds_plant', '--robot-stream', '--duration', str(PLANT_S), '--log', base, '--witness', base, '--witness-slots', base, '--log-joints', base,
-             '--motion-mode', 'released', '--set', 'simulation.rope=true', '--set', 'simulation.joint_damping=0.5', '--set', f'simulation.rope_lowering={LOWER}', '--set', f'simulation.rope_k={ROPE_K}',
+             '--motion-mode', 'released', '--set', 'simulation.rope=true', '--set', 'simulation.joint_damping=0.5', '--set', 'simulation.joint_friction=0.3', '--set', f'simulation.rope_lowering={LOWER}', '--set', f'simulation.rope_k={ROPE_K}', '--set', 'simulation.rope_above_com=0.4',
              '--command-loss', s.loss, '20'] + extra
     # Faults that start in the shadow: at a plant time found from the start of the shadow (GROUND typed at GROUND_AT + 1 s).
     if s.name.startswith('stream_lost_in_shadow'): plant += ['--fault', 'silence', str(GROUND_AT + 1.5), '99', '0']

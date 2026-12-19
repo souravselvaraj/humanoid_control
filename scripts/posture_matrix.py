@@ -82,7 +82,7 @@ def run(s, k, a):
     if '--motion-mode' not in extra: extra += ['--motion-mode', 'released']
     if s.fault: extra += ['--fault', s.fault[0], str(s.fault[1]), str(s.fault[2]), str(s.fault[3])]
     plant = [f'{a.bin_dir}/apps/g1_dds_plant', '--robot-stream', '--duration', str(PLANT_S), '--log', base, '--witness', base, '--witness-slots', base, '--log-joints', base,
-             '--set', 'simulation.rope=true', '--set', 'simulation.joint_damping=0.5', '--command-loss', s.loss, '20'] + extra
+             '--set', 'simulation.rope=true', '--set', 'simulation.joint_damping=0.5', '--set', 'simulation.joint_friction=0.3', '--command-loss', s.loss, '20'] + extra
     import subprocess, time
     p = subprocess.Popen(plant, stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
     time.sleep(0.5)

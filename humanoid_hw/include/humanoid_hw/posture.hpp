@@ -59,7 +59,8 @@ struct PostureSettings {
   double max_state_age = 0.010; // [s]
   double settled_error = 0.08;  // "at the target": every joint within this of the target and slower than settled_speed (the
                                 // PD hold's steady error under gravity is load / kp; the controller then needs 0.10)
-  double settled_speed = 0.05;  // [rad/s]
+  double settled_speed = 0.05;  // [rad/s], of the joint speeds low-passed over settled_filter_s (the measured speeds' noise,
+  double settled_filter_s = 0.1; // 0.04 rad/s on the robot, D-071, would otherwise keep the largest of 23 joints above it)
 };
 // Checks the settings for n joints; throws std::invalid_argument with the reason.
 void validatePostureSettings(const PostureSettings& s, int n);
@@ -115,6 +116,7 @@ class PostureSession {
   PostureReference ref_;
   Eigen::VectorXd start_, q_ref_, dq_ref_, kp_, kd_, tau_, q_ref_prev_, dq_ref_prev_, kp_prev_, kd_prev_;
   Eigen::VectorXd e_, before_, dq_per_tau_;  // work vectors, sized once: tick() does not allocate (it runs in the control loop)
+  Eigen::VectorXd dq_filtered_;              // the joint speeds, low-passed (settled)
   PosturePhase phase_ = PosturePhase::Ramp;
   double t0_ = -1.0, t_prev_ = 0.0, t_phase_ = 0.0, tau_ref_ = 0.0, rate_ = 0.0, max_error_ = 0.0;
   bool have_tau_ = false, aborted_ = false, settled_ = false;

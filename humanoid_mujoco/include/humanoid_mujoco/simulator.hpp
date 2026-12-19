@@ -41,6 +41,7 @@ struct SimulatorOptions {
   int integrator = mjINT_EULER;     // MJCF default
   double friction = -1.0;           // sliding friction of feet and floor; < 0 keeps the MJCF value (1.0)
   double joint_damping = 0.0;       // plant-only viscous joint damping [N m s/rad] (MJCF: none)
+  double joint_friction = 0.0;      // plant-only Coulomb joint friction [N m] (MuJoCo frictionloss; D-075, an assumption until stage 2b)
   double armature = -1.0;           // plant joint armature [kg m^2]; < 0: the controllers' value from the
                                     // Pinocchio model (D-025); >= 0: deliberate plant/model mismatch
   double command_delay = 0.0;       // command -> motor, includes computation if the caller models it [s]
@@ -88,6 +89,9 @@ struct SimulatorOptions {
   bool rope = false;
   std::string rope_body = "torso_link";
   Eigen::Vector3d rope_offset = Eigen::Vector3d(0.0, 0.0, 0.25);  // in the body frame [m]
+  // > 0: the attachment instead this far straight above the whole robot's centre of mass at reset() (a harness adjusted so that
+  // the robot in its reset posture hangs upright) [m]
+  double rope_above_com = 0.0;
   double rope_anchor_height = 1.5;   // [m]
   double rope_k = 2e4, rope_c = 400; // [N/m], [N s/m]
   double rope_max_tension = std::numeric_limits<double>::infinity();  // [N]

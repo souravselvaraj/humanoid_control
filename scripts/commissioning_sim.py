@@ -19,7 +19,8 @@ TESTS = 'left_knee_joint,left_ankle_pitch_joint,left_elbow_joint'
 
 def plant_args(a, lowering):
     u = ['--set', 'robot.urdf=unitree_ros_42af079/g1_23dof_rev_1_0.urdf'] if a.deployment.rstrip('/').endswith('laptop_v3') else []
-    return ['--set', 'simulation.rope=true', '--set', 'simulation.rope_k=3000', '--set', 'simulation.joint_damping=0.5', '--set', 'simulation.rope_lowering=' + lowering] + u + sensor_profiles.args('hardware')
+    return ['--set', 'simulation.rope=true', '--set', 'simulation.rope_k=3000', '--set', 'simulation.rope_above_com=0.4', '--set', 'simulation.joint_damping=0.5', '--set', 'simulation.joint_friction=0.3',
+            '--set', 'simulation.rope_lowering=' + lowering] + u + sensor_profiles.args('hardware')
 
 
 def one(a, name, seed, extra):
@@ -37,15 +38,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--part', default='sequence', choices=('sequence', 'share'))
     ap.add_argument('--config', default=os.path.join(ROOT, 'humanoid_examples/humanoid_g1/config/posture.conf')); ap.add_argument('--seeds', type=int, default=20)
-    ap.add_argument('--first-seed', type=int, default=5101); ap.add_argument('--jobs', type=int, default=4); ap.add_argument('--report-only', action='store_true')
+    ap.add_argument('--first-seed', type=int, default=5101); ap.add_argument('--lowering', default='0.375'); ap.add_argument('--jobs', type=int, default=4); ap.add_argument('--report-only', action='store_true')
     ap.add_argument('--bin', default=os.path.join(ROOT, 'build/release/apps/g1_commissioning_sim'))
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); jobs = []
-    if a.part == 'sequence':  # limp 2 s, damping 5 s, 3 joints x 2 tests (about 28 s), posture; lowered 44 to 49 s; GROUND 50 s; slack 60 to 65 s
-        extra = ['--joint-tests', TESTS, '--ground-at', '50', '--duration', '80'] + plant_args(a, '0 0 44 0 49 0.33 60 0.33 65 0.48')
+    if a.part == 'sequence':  # limp 2 s, damping 5 s, 3 joints x 2 tests (about 28 s), posture held by about 47 s; lowered 49 to 54 s; GROUND 55 s; slack 65 to 70 s
+        extra = ['--joint-tests', TESTS, '--ground-at', '55', '--duration', '85'] + plant_args(a, f'0 0 49 0 54 {a.lowering} 65 {a.lowering} 70 0.48')
         jobs = [('sequence', a.first_seed + k, extra) for k in range(a.seeds)]
-    else:  # no joint tests: posture held by about 14 s; lowered 16 to 21 s to L; GROUND 22 s; slack 32 to 37 s
-        for L in ('0.27', '0.30', '0.33', '0.36', '0.39', '0.42'):
-            extra = ['--ground-at', '22', '--duration', '50'] + plant_args(a, f'0 0 16 0 21 {L} 32 {L} 37 0.48')
+    else:  # no joint tests: posture held by about 19 s; lowered 21 to 26 s to L; GROUND 27 s; slack 37 to 42 s
+        for L in ('0.27', '0.30', '0.33', '0.36', '0.39', '0.42', '0.48'):
+            extra = ['--ground-at', '27', '--duration', '55'] + plant_args(a, f'0 0 21 0 26 {L} 37 {L} 42 0.48')
             jobs += [(f'share_{L}', a.first_seed + k, extra) for k in range(a.seeds)]
     with ThreadPoolExecutor(a.jobs) as ex: rows = list(ex.map(lambda j: one(a, *j), jobs))
     json.dump(rows, open(os.path.join(a.out, f'{a.part}.json'), 'w'), indent=1)

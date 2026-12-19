@@ -12,7 +12,7 @@ using namespace hc;
 namespace {
 hw::HandoverInputs all() {
   hw::HandoverInputs in;
-  in.posture_settled = in.start_ok = in.estimator_ok = in.controller_ok = true;
+  in.posture_settled = in.start_ok = in.estimator_ok = in.controller_ok = in.feet_loaded = true;
   return in;
 }
 }  // namespace

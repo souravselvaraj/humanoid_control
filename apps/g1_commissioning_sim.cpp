@@ -27,6 +27,9 @@
 #include "sim_config.hpp"
 #include "start_conditions.hpp"
 
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/jacobian.hpp>
 #include <pinocchio/algorithm/rnea.hpp>
 
 #include <algorithm>
@@ -104,13 +107,30 @@ int main(int argc, char** argv) try {
     return s;
   }();
 
-  if (print_hold) {  // gravity torques of the standing posture, pelvis held upright, feet free
+  if (print_hold) {
+    // (1) feet free, pelvis held upright: the joint rows of g(q). (2) standing on both feet with the whole weight: the contact
+    // wrenches of least norm that balance the base rows, g_b = J_b^T f (two 6D wrenches, world-aligned at the soles), and the joint
+    // torques tau = g_j - J_j^T f. Static, the standing posture, the controller's model.
     pinocchio::Data d(robot.model());
     const Eigen::VectorXd g = pinocchio::computeGeneralizedGravity(robot.model(), d, q_nominal);
-    std::printf("joint,hold_torque_Nm,kp,static_error_rad,tau_max\n");
-    for (Eigen::Index j = 0; j < robot.kNj; ++j)
-      std::printf("%s,%.3f,%.1f,%.4f,%.1f\n", robot.jointNames()[static_cast<std::size_t>(j)].c_str(), g(6 + j), posture_settings.kp(j),
-                  posture_settings.kp(j) > 0.0 ? std::abs(g(6 + j)) / posture_settings.kp(j) : INFINITY, posture_settings.tau_max(j));
+    pinocchio::computeJointJacobians(robot.model(), d, q_nominal);
+    pinocchio::updateFramePlacements(robot.model(), d);
+    Eigen::MatrixXd J(12, robot.model().nv), Jf(6, robot.model().nv);
+    for (int i = 0; i < 2; ++i) {
+      Jf.setZero();
+      pinocchio::getFrameJacobian(robot.model(), d, robot.soleFrame(static_cast<model::Side>(i)), pinocchio::LOCAL_WORLD_ALIGNED, Jf);
+      J.middleRows(6 * i, 6) = Jf;
+    }
+    const Eigen::MatrixXd JbT = J.leftCols(6).transpose();  // 6 x 12
+    const Eigen::VectorXd f = JbT.completeOrthogonalDecomposition().solve(g.head(6));
+    const Eigen::VectorXd tau_stand = g.tail(robot.kNj) - J.rightCols(robot.kNj).transpose() * f;
+    std::printf("# standing: vertical forces %.1f and %.1f N (weight %.1f N)\n", f(2), f(8), g.head(6).norm() > 0 ? 9.81 * pinocchio::computeTotalMass(robot.model()) : 0.0);
+    std::printf("joint,hold_torque_feet_free_Nm,standing_torque_Nm,kp,static_error_feet_free_rad,static_error_standing_rad,tau_max\n");
+    for (Eigen::Index j = 0; j < robot.kNj; ++j) {
+      const double kp = posture_settings.kp(j);
+      std::printf("%s,%.3f,%.3f,%.1f,%.4f,%.4f,%.1f\n", robot.jointNames()[static_cast<std::size_t>(j)].c_str(), g(6 + j), tau_stand(j), kp, kp > 0.0 ? std::abs(g(6 + j)) / kp : INFINITY,
+                  kp > 0.0 ? std::abs(tau_stand(j)) / kp : INFINITY, posture_settings.tau_max(j));
+    }
     return 0;
   }
 
@@ -134,6 +154,9 @@ int main(int argc, char** argv) try {
   safety::SafetySupervisor supervisor(lim.effort, lim.q_min, lim.q_max, lim.v_max, safetySettings(cfg));
   controllers::ControlLoop<controllers::MpcWbcController> loop(ctl, &ekf, &supervisor, robot.model().nq, robot.model().nv, robot.kNj);
   apps::StartConditions start(robot, q_nominal);
+  apps::FootLoadEstimate feet(robot, q_nominal);
+  apps::EstimatorReadiness estimator_ready;
+  double feet_share = 0.0;
 
   // The joint tests (stage 2b): a pulse, then a step, per joint named.
   std::vector<hw::JointTestSettings> tests;
@@ -164,7 +187,7 @@ int main(int argc, char** argv) try {
   if (!log_prefix.empty()) {
     csv = std::fopen((log_prefix + ".commissioning.csv").c_str(), "w");
     if (!csv) throw std::runtime_error("cannot write the log");
-    std::fprintf(csv, "t,stage,handover,w,tension,fz_left,fz_right,base_z,tilt,tau_max,tau_step,posture_error,reason\n");
+    std::fprintf(csv, "t,stage,handover,w,tension,fz_left,fz_right,base_z,tilt,tau_max,tau_step,posture_error,feet_share_est,feet_share_true,reason\n");
   }
   std::printf("# g1_commissioning_sim: deployment %s (id %.8s), seed %u, joint tests %zu, ground at %.1f s, duration %.1f s\n# plant: %s\n", deployment_dir.c_str(), deployment.id.c_str(), seed,
               tests.size(), ground_at, duration, sim.describe().c_str());
@@ -195,19 +218,21 @@ int main(int argc, char** argv) try {
     if (stage == Stage::Posture) {
       if (!posture) posture = std::make_unique<hw::PostureSession>(posture_settings, obs.joints.q);
       posture->tick(t, true, 0.0, false, obs.joints, cmd_p);
+      feet_share = feet.update(cmd_p, obs.joints, 0.002);
       if (posture->settled() && t_settled < 0.0) t_settled = t;
       hw::HandoverInputs in;
       in.posture_settled = posture->settled();
       in.posture_fault = posture->aborted() || (posture->phase() == hw::PosturePhase::Ended && handover.phase() != hw::HandoverPhase::Controller);
       in.posture_ended = posture->phase() == hw::PosturePhase::Ended;
       in.start_ok = start.problem(obs, false) == nullptr;
+      in.feet_loaded = feet_share >= 0.5 && feet_share <= 0.9;
       in.ground = !ground_typed && ground_at >= 0.0 && t >= ground_at;
       if (initialized) {  // the shadow: the controller computes every tick from here on
         common::RobotObservation oc = obs;
         oc.t_ns -= static_cast<std::int64_t>(std::llround(t_ground * 1e9));
         loop.tick(t - t_ground, t - t_ground, oc, nullptr, cmd_c);
         const auto& st = loop.state();
-        in.estimator_ok = std::abs(tiltOf(st.q) - tiltWxyz(obs.imu.quat_wxyz)) <= 0.02 && st.v.head<3>().norm() <= 0.1;
+        in.estimator_ok = estimator_ready.update(st.q, st.v, obs.imu.quat_wxyz, 0.002);
         in.controller_ok = ctl.status().wbc_ok && ctl.status().policy_ok && std::string(ctl.status().phase) == "mpc" && supervisor.status().mode == safety::Mode::Nominal;
       }
       in.handover = handover_auto && handover.ready();
@@ -252,8 +277,8 @@ int main(int argc, char** argv) try {
     if (t_controller >= 0.0) worst_tilt_after = std::max(worst_tilt_after, tiltOf(gt.q));
     if (t_ground >= 0.0 && (gt.q(2) < 0.45 || tiltOf(gt.q) > 0.6)) fell = true;
     if (csv && tick % 5 == 0)
-      std::fprintf(csv, "%.3f,%s,%s,%.4f,%.1f,%.1f,%.1f,%.4f,%.4f,%.2f,%.3f,%.4f,%s\n", t, stageName(stage), hw::handoverName(hp), w, gt.rope_tension, gt.foot_wrench[0](2), gt.foot_wrench[1](2), gt.q(2),
-                   tiltOf(gt.q), tau.cwiseAbs().maxCoeff(), dstep, posture ? posture->maxError() : 0.0, handover.reason());
+      std::fprintf(csv, "%.3f,%s,%s,%.4f,%.1f,%.1f,%.1f,%.4f,%.4f,%.2f,%.3f,%.4f,%.3f,%.3f,%s\n", t, stageName(stage), hw::handoverName(hp), w, gt.rope_tension, gt.foot_wrench[0](2), gt.foot_wrench[1](2), gt.q(2),
+                   tiltOf(gt.q), tau.cwiseAbs().maxCoeff(), dstep, posture ? posture->maxError() : 0.0, feet_share, (gt.foot_wrench[0](2) + gt.foot_wrench[1](2)) / weight, handover.reason());
     sim.setCommand(*send);
     sim.advance(0.002);
   }
@@ -261,6 +286,7 @@ int main(int argc, char** argv) try {
   const auto g = sim.groundTruth();
   const double fz = g.foot_wrench[0](2) + g.foot_wrench[1](2);
   const bool standing = t_controller >= 0.0 && !fell && tiltOf(g.q) < 0.1 && g.rope_tension < 0.05 * weight && fz > 0.9 * weight;
+  std::printf("knee torques of the estimate: feet free %.2f / %.2f N m, standing %.2f / %.2f N m\n", feet.air(0), feet.air(1), feet.stand(0), feet.stand(1));
   std::printf("result: %s | posture settled %.2f s, ground %.2f s, ready %.2f s, blend %.2f s, controller %.2f s | hoist at the blend %.0f N (%.0f %% of the weight), at the end %.0f N; "
               "feet carry %.0f %% | final height %.3f m, tilt %.3f rad, largest tilt after the handover %.3f | torque change per tick, largest: hold %.2f, blend %.2f, controller's first 2 s %.2f N m | "
               "posture error in the hold up to %.3f rad | reverts %d%s%s\n",

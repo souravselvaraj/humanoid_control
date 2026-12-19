@@ -530,6 +530,9 @@ int main(int argc, char** argv) try {
   std::unique_ptr<hw::PostureSession> posture;
   hw::HandoverSession handover;
   if (supported) posture = std::make_unique<hw::PostureSession>(posture_settings, obs.joints.q);
+  apps::FootLoadEstimate feet(robot, q_nominal);  // the feet's share of the weight, from the knees' torques (readiness and display)
+  apps::EstimatorReadiness estimator_ready;
+  std::atomic<double> feet_share{0.0};
   // Nothing in the control loop allocates, blocks or prints for the supported start: the controller is initialized by a thread
   // made here that waits for GROUND; the operator's messages are printed by another one that watches `announce`.
   std::atomic<bool> init_request{false}, init_done{false}, init_quit{false};
@@ -559,7 +562,14 @@ int main(int argc, char** argv) try {
     });
     announcer = std::thread([&] {
       int last = 0;
+      std::int64_t next_share = 0;
       while (!announcer_quit.load()) {
+        // While the support is being lowered (after POSTURE HELD, before the blend): the feet's estimated share, once a second.
+        if ((last == 1 || last == 2 || last == 10 + static_cast<int>(hw::HandoverPhase::Shadow)) && hw::monotonicNs() >= next_share) {
+          std::printf("  the feet carry about %.0f %% of the weight (estimated from the knees; the handover needs 50 to 90 %%)\n", 100.0 * feet_share.load());
+          std::fflush(stdout);
+          next_share = hw::monotonicNs() + 1000000000;
+        }
         const int a = announce.exchange(0);
         if (a != 0 && a != last) {
           last = a;
@@ -579,8 +589,6 @@ int main(int argc, char** argv) try {
     });
   }
   hw::HandoverPhase shown_phase = hw::HandoverPhase::Posture;
-  auto tiltQ = [](const Eigen::VectorXd& q) { return std::acos(std::clamp(1.0 - 2.0 * (q(3) * q(3) + q(4) * q(4)), -1.0, 1.0)); };
-  auto tiltImu = [](const Eigen::Vector4d& w) { return std::acos(std::clamp(1.0 - 2.0 * (w(1) * w(1) + w(2) * w(2)), -1.0, 1.0)); };
   if (supported) std::printf("POSTURE STAGE: the joints go to the standing posture (about %.0f s)\n", posture_settings.ramp_s + hw::PostureReference(obs.joints.q, posture_settings.target, posture_settings.v_ref_max, posture_settings.a_ref_max).duration());
   std::fflush(stdout);
   std::int64_t previous = 0;
@@ -623,6 +631,7 @@ int main(int argc, char** argv) try {
       const double age = 1e-9 * static_cast<double>(row.start_ns - row.state.receive_ns);
       const bool motor_fault = (io.link().faults & hw::kStateMotorFault) != 0;
       posture->tick(t, true, age, motor_fault, obs.joints, cmd_posture);
+      feet_share.store(feet.update(cmd_posture, obs.joints, 0.002));
       obs_c = obs;  // same sizes: no allocation
       obs_c.t_ns -= t_ground_ns;
       if (init_done.load() && !controller_running) {  // the helper thread has finished: the controller is this thread's again
@@ -634,13 +643,14 @@ int main(int argc, char** argv) try {
         const bool fail = fail_controller_at >= 0.0 && t >= fail_controller_at && t < fail_controller_at + 0.1;
         outp = &loop.tick(t - t_ground, row.now - t_ground, obs_c, nullptr, cmd, fail);
         const auto& st = loop.state();
-        in.estimator_ok = std::abs(tiltQ(st.q) - tiltImu(obs.imu.quat_wxyz)) <= 0.02 && st.v.head<3>().norm() <= 0.1;
+        in.estimator_ok = estimator_ready.update(st.q, st.v, obs.imu.quat_wxyz, 0.002);
         in.controller_ok = ctl.status().wbc_ok && ctl.status().policy_ok && std::strcmp(ctl.status().phase, "mpc") == 0 && supervisor.status().mode == safety::Mode::Nominal;
       }
       in.posture_settled = posture->settled();
       in.posture_fault = posture->aborted() || (posture->phase() == hw::PosturePhase::Ended && handover.phase() != hw::HandoverPhase::Controller);
       in.posture_ended = posture->phase() == hw::PosturePhase::Ended;
       in.start_ok = startProblem(obs, motor_fault) == nullptr;
+      in.feet_loaded = feet_share.load() >= 0.5 && feet_share.load() <= 0.9;
       in.ground = g_ground.load() || (ground_at >= 0.0 && t >= ground_at);
       in.handover = g_handover.exchange(false) || (handover_when_ready && handover.ready());
       const hw::HandoverPhase before = handover.phase();

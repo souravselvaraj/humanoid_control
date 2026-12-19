@@ -8,7 +8,11 @@
 #include "humanoid_model/robot_model.hpp"
 
 #include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/jacobian.hpp>
 #include <pinocchio/algorithm/joint-configuration.hpp>
+#include <pinocchio/algorithm/rnea.hpp>
+
+#include <Eigen/QR>
 
 #include <algorithm>
 #include <cmath>
@@ -67,6 +71,68 @@ class StartConditions {
   common::RobotState st_;
   char detail_[200] = "";
   double tilt_ = 0.0;
+};
+
+// The estimator's readiness for a handover (D-075): its tilt agrees with the IMU's own quaternion within 0.05 rad and its base speed
+// is below 0.1 m/s, both low-passed over 0.2 s. (The robot's IMU quaternion frame is 18 mrad off its sensor triads, D-071: a bound
+// of 0.02 rad flickered with that offset and the noise.) Quaternions: Pinocchio (x, y, z, w) for the state, (w, x, y, z) the IMU's.
+class EstimatorReadiness {
+ public:
+  bool update(const Eigen::VectorXd& q, const Eigen::VectorXd& v, const Eigen::Vector4d& imu_wxyz, double dt) {
+    const double tilt_state = std::acos(std::clamp(1.0 - 2.0 * (q(3) * q(3) + q(4) * q(4)), -1.0, 1.0));
+    const double tilt_imu = std::acos(std::clamp(1.0 - 2.0 * (imu_wxyz(1) * imu_wxyz(1) + imu_wxyz(2) * imu_wxyz(2)), -1.0, 1.0));
+    const double a = dt / (0.2 + dt);
+    tilt_diff_ += a * (std::abs(tilt_state - tilt_imu) - tilt_diff_);
+    speed_ += a * (v.head<3>().norm() - speed_);
+    return tilt_diff_ <= 0.05 && speed_ <= 0.1;
+  }
+
+ private:
+  double tilt_diff_ = 1.0, speed_ = 1.0;  // not ready until shown otherwise
+};
+
+// The share of the robot's weight its feet carry while the posture stage holds the standing posture (D-075), estimated from the
+// knees' torque: the knee needs tau_air (feet free, the pelvis held: gravity of the shank and foot) and tau_stand (both feet carry
+// the whole weight, static, the least-norm contact wrenches balancing the base); share = (tau - tau_air) / (tau_stand - tau_air),
+// averaged over both knees and low-passed (0.2 s). tau: the torque the posture command asks of the knee at the measured state (its
+// PD; the motors apply that law). An estimate from the model: no foot force is measured on this robot.
+class FootLoadEstimate {
+ public:
+  FootLoadEstimate(const model::RobotModel& robot, const Eigen::VectorXd& q_nominal) {
+    pinocchio::Data d(robot.model());
+    const Eigen::VectorXd g = pinocchio::computeGeneralizedGravity(robot.model(), d, q_nominal);
+    pinocchio::computeJointJacobians(robot.model(), d, q_nominal);
+    pinocchio::updateFramePlacements(robot.model(), d);
+    Eigen::MatrixXd J(12, robot.model().nv), Jf(6, robot.model().nv);
+    for (int i = 0; i < 2; ++i) {
+      Jf.setZero();
+      pinocchio::getFrameJacobian(robot.model(), d, robot.soleFrame(static_cast<model::Side>(i)), pinocchio::LOCAL_WORLD_ALIGNED, Jf);
+      J.middleRows(6 * i, 6) = Jf;
+    }
+    const Eigen::VectorXd f = J.leftCols(6).transpose().completeOrthogonalDecomposition().solve(g.head(6));
+    const Eigen::VectorXd stand = g.tail(robot.kNj) - J.rightCols(robot.kNj).transpose() * f;
+    knee_[0] = robot.jointIndexQ("left_knee_joint") - 7;  // the joint's index in the model's joint order (revolute joints only)
+    knee_[1] = robot.jointIndexQ("right_knee_joint") - 7;
+    for (int i = 0; i < 2; ++i) air_[i] = g(6 + knee_[i]), stand_[i] = stand(knee_[i]);
+  }
+  // One tick (dt [s]) with the posture command and the measured joints; returns the low-passed share.
+  double update(const common::MotorCommand& c, const common::JointState& j, double dt) {
+    double s = 0.0;
+    for (int i = 0; i < 2; ++i) {
+      const Eigen::Index k = knee_[i];
+      const double tau = c.tau_ff(k) + c.kp(k) * (c.q_des(k) - j.q(k)) + c.kd(k) * (c.dq_des(k) - j.dq(k));
+      s += 0.5 * (tau - air_[i]) / (stand_[i] - air_[i]);
+    }
+    share_ += (dt / (0.2 + dt)) * (std::clamp(s, -0.5, 1.5) - share_);
+    return share_;
+  }
+  double share() const { return share_; }
+  double air(int i) const { return air_[i]; }
+  double stand(int i) const { return stand_[i]; }
+
+ private:
+  Eigen::Index knee_[2] = {0, 0};
+  double air_[2] = {0, 0}, stand_[2] = {0, 0}, share_ = 0.0;
 };
 
 }  // namespace hc::apps

@@ -5,7 +5,8 @@ judges, never the program under test. **Loopback says nothing about the real fir
 friction and delays.** The simulated robot here:
 - hangs from a hoist (`simulation.rope`: an assumption, the lab's support is unknown), 0.3 m above the floor, physics from the
   start;
-- has passive joint damping 0.5 N m s/rad (an assumption: the limp robot's own damping is unknown until stage 2a);
+- has passive joint damping 0.5 N m s/rad and Coulomb friction 0.3 N m (assumptions, until stages 2a and 2b; amended before the
+  acceptance runs: without friction a hanging leg's hip yaw, which gravity does not hold, drifted 2.3 rad during the joint tests);
 - has every command-loss model where named (`--command-loss hold|limp|damp 20`: what the motors do 20 ms after the last command;
   unknown for the real firmware);
 - keeps the joint log (`--log-joints`) and the per-slot witness (`--witness-slots`).
@@ -31,6 +32,13 @@ The hoist is elastic (3 kN/m: 10.5 cm of stretch under the whole weight; an assu
 by 0.33 m in 5 s (the feet on the floor at about 0.30 m; 3 cm further the legs carry about 28 % of the weight); GROUND is typed 1 s
 later; HANDOVER when READY is shown; the hoist is then lowered to 0.48 m (slack) and the controller stands. (Amended before any
 run: a stiff rope of 20 kN/m would put two thirds of the weight on the legs per centimetre of lowering.)
+**Amended before the acceptance runs (2026-12-18, 19:40), from the experiment of part C:** the hoist attached straight above the
+robot's centre of mass (a harness adjusted so that the robot hangs upright: with the attachment above the torso it swung by 0.1
+rad); it is lowered to 0.375 m, not 0.33 m: the controller can take over only while the feet carry about 50 to 85 % of the weight
+(with more on the support its plans are rejected and the supervisor falls back; with less the posture stage cannot balance the
+robot), and READY now requires the feet's share estimated from the knees' torques to lie in 50 to 90 %. Timing: lowered from 28
+to 33 s, GROUND at 34.5 s, slack from 48 to 53 s, the run 60 s. The estimator's readiness: its tilt within 0.05 rad of the IMU's, its speed below 0.1 m/s,
+both low-passed over 0.2 s (0.02 rad flickered with the measured IMU frame offset, 18 mrad). Simulated joint friction 0.3 N m.
 | criterion | |
 |---|---|
 | H1 | one writer: from our first command to our last, no gap over 20 ms; no other writer |

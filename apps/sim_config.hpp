@@ -17,6 +17,7 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   if (o.integrator < 0) throw std::runtime_error("simulation.integrator must be euler, implicitfast or implicit");
   o.friction = c.getDouble("simulation.friction");
   o.joint_damping = c.getDouble("simulation.joint_damping");
+  o.joint_friction = c.getDouble("simulation.joint_friction", 0.0);
   o.armature = c.getDouble("simulation.plant_armature");
   o.command_delay = c.getDouble("simulation.command_delay");
   o.observation_delay = c.getDouble("simulation.observation_delay");
@@ -58,6 +59,7 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
     if (c.has("simulation.rope_body")) o.rope_body = c.getString("simulation.rope_body");
     if (c.has("simulation.rope_offset")) o.rope_offset = vec3("simulation.rope_offset");
     o.rope_anchor_height = c.getDouble("simulation.rope_anchor_height", o.rope_anchor_height);
+    o.rope_above_com = c.getDouble("simulation.rope_above_com", o.rope_above_com);
     o.rope_k = c.getDouble("simulation.rope_k", o.rope_k);
     o.rope_c = c.getDouble("simulation.rope_c", o.rope_c);
     if (c.has("simulation.rope_max_tension")) o.rope_max_tension = c.getDouble("simulation.rope_max_tension");

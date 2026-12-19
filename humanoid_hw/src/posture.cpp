@@ -39,7 +39,7 @@ void validatePostureSettings(const PostureSettings& s, int n) {
   require(s.ramp_s > 0.0 && s.v_ref_max > 0.0 && s.a_ref_max > 0.0 && s.max_travel > 0.0, "posture: ramp_s, v_ref_max, a_ref_max, max_travel must be positive");
   require(s.e_pause > 0.0 && s.e_abort > s.e_pause && s.lag_speed > 0.0, "posture: need 0 < e_pause < e_abort and lag_speed > 0");
   require(s.v_abort > 0.0 && s.tau_rate_max > 0.0 && s.hold_s > 0.0 && s.abort_damping_s > 0.0 && s.max_state_age > 0.0, "posture: bounds must be positive");
-  require(s.settled_error > 0.0 && s.settled_speed > 0.0, "posture: settled bounds must be positive");
+  require(s.settled_error > 0.0 && s.settled_speed > 0.0 && s.settled_filter_s > 0.0, "posture: settled bounds must be positive");
 }
 
 PostureSettings loadPostureSettings(const std::string& path, const std::vector<std::string>& joints, const Eigen::VectorXd& target) {
@@ -68,6 +68,7 @@ PostureSettings loadPostureSettings(const std::string& path, const std::vector<s
   s.abort_damping_s = c.getDouble("posture.abort_damping_s", s.abort_damping_s);
   s.settled_error = c.getDouble("posture.settled_error", s.settled_error);
   s.settled_speed = c.getDouble("posture.settled_speed", s.settled_speed);
+  s.settled_filter_s = c.getDouble("posture.settled_filter_s", s.settled_filter_s);
   validatePostureSettings(s, static_cast<int>(n));
   return s;
 }
@@ -125,8 +126,10 @@ PostureSession::PostureSession(PostureSettings s, const Eigen::VectorXd& start) 
   const int n = static_cast<int>(start.size());
   validatePostureSettings(s_, n);
   if (!start.allFinite()) throw std::invalid_argument("posture: start posture not finite");
-  const double travel = (s_.target - start).cwiseAbs().maxCoeff();
-  if (travel > s_.max_travel) throw std::invalid_argument("posture: a joint is " + std::to_string(travel) + " rad from its target (at most " + std::to_string(s_.max_travel) + ")");
+  Eigen::Index worst = 0;
+  const double travel = (s_.target - start).cwiseAbs().maxCoeff(&worst);
+  if (travel > s_.max_travel)
+    throw std::invalid_argument("posture: joint " + std::to_string(worst) + " is " + std::to_string(travel) + " rad from its target (at most " + std::to_string(s_.max_travel) + ")");
   ref_ = PostureReference(start, s_.target, s_.v_ref_max, s_.a_ref_max);
   q_ref_ = start;
   dq_ref_.setZero(n);
@@ -134,7 +137,7 @@ PostureSession::PostureSession(PostureSettings s, const Eigen::VectorXd& start) 
   kd_ = Eigen::VectorXd::Constant(n, s_.kd_damping);
   tau_.setZero(n);
   q_ref_prev_ = q_ref_, dq_ref_prev_ = dq_ref_, kp_prev_ = kp_, kd_prev_ = kd_;
-  e_.setZero(n), before_.setZero(n), dq_per_tau_.setZero(n);
+  e_.setZero(n), before_.setZero(n), dq_per_tau_.setZero(n), dq_filtered_.setZero(n);
 }
 
 void PostureSession::fault(const char* why) {
@@ -203,7 +206,8 @@ void PostureSession::tick(double t, bool have_state, double state_age, bool moto
   }
   q_ref_prev_ = q_ref_, dq_ref_prev_ = dq_ref_, kp_prev_ = kp_, kd_prev_ = kd_;
   have_tau_ = true;
-  settled_ = phase_ == PosturePhase::Hold && (s_.target - joints.q).cwiseAbs().maxCoeff() <= s_.settled_error && joints.dq.cwiseAbs().maxCoeff() <= s_.settled_speed;
+  dq_filtered_ += (dt / (s_.settled_filter_s + dt)) * (joints.dq - dq_filtered_);
+  settled_ = phase_ == PosturePhase::Hold && (s_.target - joints.q).cwiseAbs().maxCoeff() <= s_.settled_error && dq_filtered_.cwiseAbs().maxCoeff() <= s_.settled_speed;
   cmd.q_des = q_ref_;
   cmd.dq_des = dq_ref_;
   cmd.kp = kp_;

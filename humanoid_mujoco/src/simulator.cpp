@@ -25,6 +25,7 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
   for (int j = 0; j < kNj; ++j) {
     if (opt_.armature >= 0.0) m_->dof_armature[map_.mjDof(j)] = opt_.armature;  // deliberate mismatch
     m_->dof_damping[map_.mjDof(j)] = opt_.joint_damping;
+    if (opt_.joint_friction > 0.0) m_->dof_frictionloss[map_.mjDof(j)] = opt_.joint_friction;
   }
   if (!opt_.joint_limits)
     for (int j = 0; j < kNj; ++j) m_->jnt_limited[m_->dof_jntid[map_.mjDof(j)]] = 0;  // plant without range limits (experiment)
@@ -122,6 +123,11 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   mj_forward(m_.get(), d_.get());
   for (int i = 0; i < 7; ++i) base_q0_[static_cast<std::size_t>(i)] = d_->qpos[i];
   if (opt_.rope) {  // the anchor above the attachment point; the taut length carries the whole weight here
+    if (opt_.rope_above_com > 0.0) {  // the attachment straight above the centre of mass, in the body's frame
+      const Eigen::Vector3d com(d_->subtree_com[0], d_->subtree_com[1], d_->subtree_com[2]), xb(d_->xpos[3 * rope_body_], d_->xpos[3 * rope_body_ + 1], d_->xpos[3 * rope_body_ + 2]);
+      const Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>> Rb(d_->xmat + 9 * rope_body_);
+      opt_.rope_offset = Rb.transpose() * (com + Eigen::Vector3d(0.0, 0.0, opt_.rope_above_com) - xb);
+    }
     const Eigen::Vector3d p = ropePoint();
     rope_anchor_ = p + Eigen::Vector3d(0.0, 0.0, opt_.rope_anchor_height);
     rope_taut_ = opt_.rope_anchor_height - mj_getTotalmass(m_.get()) * -m_->opt.gravity[2] / opt_.rope_k;
@@ -406,7 +412,7 @@ std::vector<std::string> Simulator::otherContactPairs() const {
 std::string Simulator::describe() const {
   std::ostringstream os;
   const int floor = mj_name2id(m_.get(), mjOBJ_GEOM, "floor");
-  os << "MuJoCo " << mj_versionString() << "; joint armature " << (m_->nv > 6 ? m_->dof_armature[6] : 0.0) << " kg m^2; joint damping "
+  os << "MuJoCo " << mj_versionString() << "; joint friction " << opt_.joint_friction << " N m; joint armature " << (m_->nv > 6 ? m_->dof_armature[6] : 0.0) << " kg m^2; joint damping "
      << (m_->nv > 6 ? m_->dof_damping[6] : 0.0) << " N m s/rad; timestep " << m_->opt.timestep << " s; integrator " << m_->opt.integrator
      << " (0 Euler, 2 implicit, 3 implicitfast); cone " << m_->opt.cone << " (0 pyramidal); floor friction "
      << (floor >= 0 ? m_->geom_friction[3 * floor] : -1.0) << "; command delay " << opt_.command_delay << " s; observation delay "

@@ -38,10 +38,11 @@ double HandoverSession::tick(double t, const HandoverInputs& in) {
     return 0.0;
   }
   const bool controller = in.estimator_ok && in.controller_ok;
-  const bool ready = in.posture_settled && in.start_ok && controller;
+  const bool ready = in.posture_settled && in.start_ok && controller && in.feet_loaded;
   reason_ = !in.posture_settled ? "the posture is not settled" : !in.start_ok ? "the start conditions do not hold"
             : !in.estimator_ok   ? "the estimator is not ready"
             : !in.controller_ok  ? "the controller is not ready"
+            : !in.feet_loaded    ? "the feet do not carry 50 to 90 % of the weight (estimated)"
                                  : "";
   switch (phase_) {
     case HandoverPhase::Posture:
