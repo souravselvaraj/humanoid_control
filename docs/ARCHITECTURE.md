@@ -71,6 +71,8 @@ humanoid_hw/                        Unitree G1 hardware interface (M12, D-067; S
                                     command_certifier (independent last check of the packed bytes; fault -> damping, latched),
                                     deployment (frozen configuration directory, SHA-256 manifest),
                                     tick_pacer (when the control loop runs), joint_guide (read-only session);
+                                    launch_gate (D-074: RobotNetwork, RobotLink, the gate's pure checks), posture and handover
+                                    (D-075: the posture stage, single-joint tests, the supported start's state table);
                                     with HC_WITH_SDK2: low_state_observer, publisher_watch (read-only), low_cmd_channel (loopback only),
                                     dds_robot_io : common::RobotIO (receive / control / writer threads)
 apps/g1_hw_observe.cpp              read-only report on rt/lowstate (links no motor-command code)
@@ -124,7 +126,9 @@ humanoid_hw_ownership            -> humanoid_hw_command; PRIVATE unitree_sdk2 (D
 humanoid_hw_simulated            -> humanoid_hw_ownership (D-074: simulated motion_switcher and foreign controller; plant and tests only)
 humanoid_hw_robot_link           -> humanoid_hw (ROBOT BUILD ONLY, HC_ROBOT_NETWORK: openRobotNetwork, grantRobotLink; D-074)
 g1_stage2a_damping, g1_hw_ownership -> humanoid_hw_ownership, humanoid_model (no controller, MPC, WBC, estimator, simulator)
-g1_stage2a_damping, g1_dds_control  -> humanoid_hw_robot_link in the robot build only: --hardware behind the launch gate
+g1_posture                       -> humanoid_hw_ownership, humanoid_model (D-075: stages 2b and 3; no controller, MPC, WBC, estimator)
+g1_commissioning_sim             -> the controller, the simulator, humanoid_hw (D-075: the commissioning sequence, lockstep; no SDK)
+g1_stage2a_damping, g1_posture, g1_dds_control -> humanoid_hw_robot_link in the robot build only: --hardware behind the launch gate
                                     (humanoid_hw/launch_gate.hpp; docs/ROBOT_BUILD.md)
 humanoid_warnings                INTERFACE: warning flags for our own targets only
 humanoid_test_support            (tests and benchmarks only) -> humanoid_optimization

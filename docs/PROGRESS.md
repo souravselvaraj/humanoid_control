@@ -469,3 +469,13 @@ An independent source review raised ten findings. Each was reproduced or verifie
 - Open: sanitizers of the model-heavy parts (memory), the MPC core restriction (experiment), lockstep statistics with the fix,
   the full acceptance of the current version; every physical step needs its own authorization.
 
+## M12 — 2026-12-18: the robot build (D-074, D-075), for the owner's review on `hw/robot-network-build`
+- **Three programs can command the robot in the robot build only** (`g1_stage2a_damping`, `g1_posture`, `g1_dds_control`), behind
+  one launch gate (`humanoid_hw/launch_gate.hpp`); default builds contain none of it (checked with `nm`). Not run on the robot.
+- **Stages 2b and 3:** the posture stage and single-joint tests. **Stage 4:** the supported start, the handover from the posture
+  stage to the controller in one process, possible only while the feet carry 50 to 90 % of the weight (an experiment in
+  simulation; the controller has no model of a support force).
+- **Simulated robot made stricter:** a hoist, command-loss models, applied foreign commands, per-slot witness, joint log.
+- **Open:** the fallback (kp 300 hold drops the feedforward at the switch) and competing writers: evaluated, not decided; the
+  firmware's behaviour when commands stop; the gains from stage 2b; Unitree's answers.
+
