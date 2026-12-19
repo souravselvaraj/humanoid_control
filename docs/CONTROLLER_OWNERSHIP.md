@@ -58,3 +58,7 @@ holds, it is the operator's way to release; `ReleaseMode` is the program's.
   `--dry-run` runs the gate on the robot and stops at READY: the way to ask the robot's mode without anything that could command.
   After the controller has armed, only discovery is watched (another writer disarms it); the mode is not asked again and the
   traffic is not checked, because its own messages cannot be told from another's.
+- **Measured on the robot, 2026-12-19 (dry run):** CheckMode answers `"ai"` (form `"0"`) while Unitree's controller runs; its writer is
+  `humanoid` on the robot, about 1 000 commands per second. The release should make CheckMode answer an empty name and remove that
+  writer; to be seen.
+

@@ -118,3 +118,22 @@ Owner at the robot, hanging in zero-torque mode, `scripts/joint_stops_session.sh
 
 **For the simulation's question (zeros of 10 mrad fell 4 of 20 walks):** knees and the ankle rolls' common offset are well inside the 5 mrad that never fell a simulated walk. Ankle pitch and hips remain open, and so does the difference between the two ankle rolls. The standing session (stage 1b) measures the leg chains as a whole.
 
+## 2026-12-19: the dry run on the robot (D-075; authorized by the owner, run by the owner)
+`scripts/dry_run_session.sh enx00e04c771a5d`, binaries of `350ac40`; recordings in `bench_results/robot_dryrun_20261219_144530`
+(checksums in its SHA256SUMS). Unitree's controller as it was; nothing released. **Nothing was sent:** the dry run created no
+writer; its command log is empty ("sent 0").
+- **The mode query works on the robot:** CheckMode answered every time: `ACTIVE: "ai"` (form `"0"`).
+- **One other writer on rt/lowcmd:** `humanoid` (process 1694) on the robot itself; **about 1 000 LowCmd messages per second**
+  arrive from it (19 903 in 20 s; 9 819 in 10 s while only listening).
+- **The stream as before:** 1 052.7 messages per s, 1 000.1 ticks per s, revision 4, PR ankle mode, every motor in mode 1, no
+  fault code, longest gap 1.77 ms, temperatures 28 to 37 C, 49.5 V.
+- **The robot carried no load on its joints:** all 23 joints still (under 5 mrad), the torque estimates at most 0.21 N m, the
+  base tilted +0.025 forward and -0.04 roll; so Unitree's controller reports itself active and writes at 1 kHz also when the
+  joints carry nothing (as already seen in zero-torque mode, D-073).
+- **Sensor noise at rest:** joint speed noise median 8.3, max 17.2 mrad/s (the simulation's profile `hardware` assumes 40 mrad/s),
+  encoder noise below 0.03 mrad; gyro bias (-2.9, 1.8, -1.6) mrad/s; the accelerometer 17 mrad from the quaternion, as on
+  2026-12-16.
+- **What a release must change before stage 2a:** CheckMode reporting no controller, and the `humanoid` writer gone from
+  discovery with no LowCmd arriving. Whether the release removes the writer is still unknown; it is the next physical question,
+  and the release is not authorized.
+
