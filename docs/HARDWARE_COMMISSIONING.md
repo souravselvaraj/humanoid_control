@@ -117,17 +117,20 @@ gravity compensation explained by the measured friction and zero offsets. **Abor
 **Program:** `scripts/start_controller.sh build/robot/apps/g1_dds_control --hardware --interface IFACE --deployment
 humanoid_examples/humanoid_g1/deployment/laptop_v3 --supported-start --posture-config .../posture.conf --duration 120 --log
 PREFIX`. Typed: the code and the deployment's id (the posture stage starts, the robot hanging, feet free); GROUND once POSTURE HELD
-is shown and the support has been lowered until the feet stand on the floor (the support still carrying most of the weight);
+is shown and the support has been lowered until the feet stand on the floor (GROUND typed earlier is harmless: READY waits for the
+window below);
 HANDOVER once READY FOR HANDOVER is shown, which needs the feet to carry 50 to 90 % of the weight (shown once a second while the
 support is lowered: stop lowering inside that range; with more on the support the controller cannot take over, with less the
 posture stage cannot balance the robot, D-075). Then the controller stands; the support is lowered further in steps towards
-slack. **Before the end, and before any Ctrl-C, the support takes the weight again:** every end is damping (warned at 30, 15
-and 5 s before the duration ends).
+slack. **How a run ends is OPEN (D-075):** every end is damping (warned at 30, 15 and 5 s); with the support slack the robot drops
+by the slack length, and taking the weight back with the support while the controller stands fails in simulation above about half
+the weight (the estimator and the controller lose the robot, the supervisor damps after a jump of up to 98 N m in one tick). A
+reverse handover to the posture stage is needed first; not built. **Stage 4 is therefore not ready for the robot.**
 Readiness, every transition and its abort: `humanoid_hw/handover.hpp`; acceptance on loopback: `docs/POSTURE_HANDOVER_ACCEPTANCE.md`.
 **Prerequisites:** 3; the standing read-only session (stage 1b), which shows the legs' tilt against the IMU and the joints' zeros
-as a whole. **What:** the feet put on a level floor while the support carries the weight; the weight passed to the legs in steps
-(25, 50, 75, 100 %) by lowering the support, with the controller standing (the locomotion controller, then cleared for the robot
-by its own review). **Passes if:** at each step the estimated tilt within 0.02 rad of the legs' and the IMU's, no foot gated by the
+as a whole; the end of a run solved (above). **What:** the feet put on a level floor while the support carries the weight; the
+handover with the feet carrying 50 to 90 % (the controller cannot stand with more than about half the weight on the support,
+D-075); then the support lowered in steps to slack, the controller standing. **Passes if:** at each step the estimated tilt within 0.02 rad of the legs' and the IMU's, no foot gated by the
 estimator, no supervisor fault, the support taking the weight back without a jump. **Abort:** any damping, any foot lifting, a
 tilt over 0.05 rad. **Damping from this state** is tested once on purpose, with the support ready to catch the robot.
 

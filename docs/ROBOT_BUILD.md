@@ -123,8 +123,10 @@ each); the simulated services only in `g1_dds_plant` in both builds (`bench_resu
   - N7 (commands written but not received, more than 3) and once N4 (an 11.6 ms gap): `cpu_load` 2 + 3, `allocation_churn` 2
     of v3. No page fault in the control or writer thread of any of them; the control thread was preempted 84 to 277 times per
     run against 8 to 20 in the same scenarios of the fourth acceptance (same controller code), and 7 to 15 commands per run were
-    lost between the DDS write and the simulated robot's receiving thread against none then. Cause: competition for the CPU
-    from outside the test (D-070), at a busier hour; not a property of the robot build, whose controller path is the same code.
+    lost between the DDS write and the simulated robot's receiving thread against none then. **Cause open:** consistent with
+    competition for the CPU (D-070), but the CPU pressure at start was about as in the fourth acceptance (0.5 to 1.6 % against 0.6
+    to 0.9 %) and no paired run exists; that the robot build is not the cause is not shown. The test that would tell: `cpu_load`
+    interleaved between the fourth acceptance's binary and the robot build's.
 
 ## Stages 2b and 3, and the supported start (D-075; the owner's second permission of 2026-12-18)
 **Built:** a third program that can command the robot, `g1_posture` (stages 2b and 3), and `g1_dds_control --supported-start`.
@@ -225,8 +227,21 @@ because the laptop ran critically low on memory; not restarted (its rule):**
 - Smoke runs on the same code (not counted): the supported start normal and with Unitree's controller re-enabled in the shadow
   passed (the handover's largest step 4.4 N m against 7.3 of the controller alone; the hoist slack and the feet carrying 100 %
   at the end); a joint step test passed.
+**Checked after the review, lockstep (single runs, `bench_results/d75`):**
+- **The end of a stage-4 run is an OPEN BLOCKER.** The procedure says the support takes the weight back before the end. Simulated
+  (`end_retension`): with the controller standing and the support raised again, all is well up to about 43 % on the support; at
+  about 51 % the estimator's state becomes invalid, the policy stale, the controller fails, the supervisor damps; the largest
+  torque change in one tick 98 N m, torques up to 52 N m; the robot ends in the support, tilted 0.14 rad. Ending at the
+  duration or by Ctrl-C with the support slack drops the robot by the slack length. Needed: a reverse handover (the controller
+  back to the posture stage while the feet still carry 60 to 80 %, then the support takes the weight, then damping in the air);
+  not built.
+- GROUND typed in the air or at first contact: READY came only after the lowering reached the window; standing at the end (2 of 2).
+- The 20 seeds again on the current code (`02a0cda`, the joint test's new checks): 20 of 20 standing, no joint-test fault, H3 fails
+  in seed 5106 as before.
+
 **Independent review (a fresh model agent, given the requirements and the code, 2026-12-18):** one blocker (every end is damping,
-also while the controller stands: now announced and part of the procedure), four important findings (the gate's conditions stale
+also while the controller stands: now announced; the procedure's remedy, the support taking the weight back, fails in
+simulation (above): **still open**), four important findings (the gate's conditions stale
 before the first command and the mode not asked during the run: fixed; the direct `--hardware` start: refused; the fallback's
 dropped feedforward and a false statement here about `hold_feedforward`: corrected, the fallback itself open; two writers for
 about 1 s: open, evaluated), nine minor ones (fixed: threads joined on exceptions, GROUND never kept, discovery known after 1 s,
