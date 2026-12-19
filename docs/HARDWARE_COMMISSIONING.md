@@ -92,9 +92,11 @@ program's regular end, `kill -9`, the cable pulled), three times each, the joint
 wrist only. **Passes if** the time until the joints are limp or damped is the same each time and known. **Abort** at any motion.
 **Consequence:** if the firmware holds a torque after commands stop, no stage beyond 2b until that is solved.
 
-## Stage 2b: one joint at a time, robot fully supported, feet free (program does not exist yet)
-**Prerequisites:** 2a and the command-loss test passed; a 2b program reviewed (one joint commanded, every other one damped as
-in 2a; torque and gain bounds in its own configuration; the same ownership, confirmation and silence rules).
+## Stage 2b: one joint at a time, robot fully supported, feet free (program: the robot build's `g1_posture --joint`, D-075; loopback-validated, for review)
+**Prerequisites:** 2a and the command-loss test passed; `g1_posture` reviewed by the owner.
+**Program:** `build/robot/apps/g1_posture --deployment DIR --config humanoid_examples/humanoid_g1/config/posture.conf --joint NAME
+--test pulse|step --hardware --interface IFACE --log PREFIX`, beside `g1_hw_observe --raw` (the recording for the analysis); the
+operator types the code, then the joint's name. One joint commanded, every other one damped (kd 1); a fault: damping 2 s, the end.
 | step | what | passes if | abort if |
 |---|---|---|---|
 | 1 | torque pulses 0.5 N m, then 1 N m, 0.2 s; wrist roll, elbow, shoulder, ankle roll, ankle pitch, waist, knee, hip | direction as in the model; `tau_est` follows; delay from command to effect recorded | wrong direction, motion over 0.3 rad, another joint reacting |
@@ -102,15 +104,22 @@ in 2a; torque and gain bounds in its own configuration; the same ownership, conf
 | 3 | ankles: pitch and roll together, small torques, to see the PR coupling (`docs/MOTOR_LIMITS.md`) | the measured pair of torques matches the commanded | one axis reacting to the other's command |
 **Answers needed before stage 3:** delay; sign and scale of `tau_est`; friction per joint; the ankle coupling.
 
-## Stage 3: posture, robot supported, feet free (no program yet)
+## Stage 3: posture, robot supported, feet free (program: the robot build's `g1_posture --posture`, D-075; loopback-validated, for review)
+**Program:** `build/robot/apps/g1_posture --deployment DIR --config .../posture.conf --posture --hardware --interface IFACE --log
+PREFIX`; typed: the code, then POSTURE. The gains rise for 2 s without motion, a bounded reference brings the joints to the
+deployment's standing posture, then a hold (PD, no feedforward). Its gains are first values for simulation: to be set from 2b.
 **Prerequisites:** 2b; Unitree's motor limits; the supervisor's hold gains (300 N m/rad, 5 N m s/rad in simulation) reduced to what
 2b shows to be safe. **What:** the joints held in the standing posture at low gain, raised in steps; then gravity compensation
 in the air. **Passes if:** steady errors under 0.05 rad at the final gains; temperatures under 60 °C after 5 min; the drift of
 gravity compensation explained by the measured friction and zero offsets. **Abort:** oscillation, temperature, a drift that grows.
 
-## Stage 4: standing and load transfer, supported (program: the robot build's `g1_dds_control --hardware`; cannot start yet)
-**It cannot start from a limp robot:** it refuses outside the standing posture (0.10 rad per joint, upright, still, soles level),
-and nothing holds that posture after the release. A posture program (stage 3) that hands over to it is needed first; not built.
+## Stage 4: standing and load transfer, supported (program: the robot build's `g1_dds_control --hardware --supported-start`, D-075)
+**Program:** `scripts/start_controller.sh build/robot/apps/g1_dds_control --hardware --interface IFACE --deployment
+humanoid_examples/humanoid_g1/deployment/laptop_v3 --supported-start --posture-config .../posture.conf --duration 120 --log
+PREFIX`. Typed: the code and the deployment's id (the posture stage starts, the robot hanging, feet free); GROUND once POSTURE HELD
+is shown and the support has been lowered until the feet stand on the floor (the support still carrying most of the weight);
+HANDOVER once READY FOR HANDOVER is shown. Then the controller stands; the support is lowered further in steps as below.
+Readiness, every transition and its abort: `humanoid_hw/handover.hpp`; acceptance on loopback: `docs/POSTURE_HANDOVER_ACCEPTANCE.md`.
 **Prerequisites:** 3; the standing read-only session (stage 1b), which shows the legs' tilt against the IMU and the joints' zeros
 as a whole. **What:** the feet put on a level floor while the support carries the weight; the weight passed to the legs in steps
 (25, 50, 75, 100 %) by lowering the support, with the controller standing (the locomotion controller, then cleared for the robot
