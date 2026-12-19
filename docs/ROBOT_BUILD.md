@@ -324,10 +324,38 @@ left leg, both sides alike, is not explained.
   asks again and starts nothing (bash's read resumes after the trap: a flag set by the trap makes the prompt ask again); a Ctrl-C
   in stage 3's hold: ENDED written through `tee -i`, the posture log written, the simulated robot's last 5 commands damping. The
   programs ignore SIGPIPE (`g1_release_mode` does not; harmless, it sends no motor command); every `tee` is `tee -i` now.
-- **Stage 2a, `program_descheduled_30ms` alone, 5 repeats, the laptop otherwise idle: 3 pass, 2 fail** (`stage2a_descheduled_rerun`):
-  W3 (a command received 0.2 ms after the freeze: written before it, in flight) and W5 (two commands 0.9 ms apart: the
-  late-tick mechanism above). Not the hour: the loop and the test. Both are violations of the criteria as written, for
-  identical damping commands. Open: the owner's decision (below in the report) whether to change the loop (a reset when more than
-  half a period late keeps every interval at 1 ms or more) and rerun the series, or to run stage 2a as it is. Steps 5a and 5b are not rehearsed through
+- **Stage 2a, `program_descheduled_30ms` alone, 5 repeats: 3 pass, 2 fail** (`stage2a_descheduled_rerun`; nothing of mine ran
+  beside it; the load average was 1.7 to 2.5 from the owner's programs, not measured further). With the series: 3 of 8 runs of
+  this scenario fail. W3 in the rerun: a command received 0.2 ms after the freeze. The freeze is a signal from another process, and
+  a command written just before it arrives after it; with an allowance of 0 ms that is a race between two processes. W5: it is
+  judged only in this scenario, and on the witness's receive times. Across the 50 saved runs with commands (series and rerun), two
+  commands under 1 ms apart at the witness occur in 17 runs of 9 scenarios, as close as 0.03 ms. The program's own send times
+  (`stage2a_commands.csv`) show both causes: delivery (in `program_descheduled_30ms_1` of the series every send was at least
+  1.33 ms after the last) and the loop (in `every_20th_slot_missing_1` two sends 0.04 ms apart, in `program_descheduled_30ms_2` one
+  0.988 ms: a tick late by less than a period is not a reset, so the next tick on the grid follows at once). `g1_posture` has the
+  same loop. Identical damping commands so close have no physical effect; the criteria stand as written. Open: the owner's
+  decision whether to change the loop (a reset when more than half a period late) and rerun the series, or to run stage 2a as it
+  is.
+- **Through the session script, on loopback (`lab_session_rehearsal.py --only ...`):** the two arm-joint steps of 2b (left
+  shoulder pitch and left wrist roll, steps) done; step 5a confirmed with the deployment's id, Ctrl-C at POSTURE HELD (the
+  simulated robot hangs: no GROUND): damping the last command, `stage4_shadow.ticks.csv` and the recording beside it written,
+  `scripts/shadow_check.py` ran, 5b's question followed. An earlier attempt sent its Ctrl-C at the step's own text ("POSTURE
+  HELD" is in it): the controller refused cleanly ("not started: stopped by the operator (before READY)").
+- **`scripts/shadow_check.py` (new):** the check between 5a and 5b from the session's own files (the controller's `ticks.csv`,
+  the recording beside it, the transcript): the window is the longest READY stretch; the legs against the IMU (both 0.02 and
+  0.05 rad shown: the owner's decision); feet gated; the shadow controller's plans. On the simulated 5a: READY 8.5 s, the IMU
+  quaternion minus the legs 0.1 mrad, no foot gated, 953 plans on time, 0 rejected.
+- **The gate test (`scripts/robot_gate_test.py`, `gate_lab`) on `robot_bin_lab`: 39 of 40.** Refusals 9 of 9 and nothing reached
+  the simulated robot; 10 scenarios x 3: one failure, `walk` 0, refused by the controller's own memory check ("tasks stalled on
+  memory during 4.2 % of the last 10 s", at most 2.0 %; about 0.8 GB free, the owner's programs holding most of the 15 GB): the
+  check working, the same class as in the robot build's acceptance. Two refusal cases not run (`--skip`): `--hardware --interface
+  lo` and `--hardware` without an interface (CLAUDE.md: `--hardware` only with an interface that does not exist).
+- **The posture matrix (`scripts/posture_matrix.py`, `posture_lab`) on `robot_bin_lab`: refusals 6 of 6, runs 63 of 63**, including
+  the joint tests, `code_only` and `no_terminal`, which had not run before. **By mistake its refusals included `g1_posture
+  --hardware --interface lo` and `g1_posture --hardware` without an interface** (`--skip` had been added to the gate test only;
+  now to the matrix too): both refused before joining DDS; the robot link was down (no carrier), and lo cannot reach the robot.
+- **`scripts/lab_session.sh` refuses to start if a program differs from the tested one** (`scripts/lab_session_binaries.sha256`:
+  the release tool the owner ran at 15:15, stage 2a's of the series, `g1_posture` and `g1_dds_control` of `robot_bin_lab`, the
+  recorder and the replay). Steps 5a and 5b are not rehearsed through
 this script (its simulated robot cannot lower the hoist on cue); the supported start's own series: `scripts/handover_test.py`.
 

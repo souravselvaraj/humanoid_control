@@ -28,6 +28,8 @@ if [ -n "${REHEARSAL:-}" ]; then H=(--rehearsal); DOM=77; else
   ip -4 addr show "$IFACE" 2>/dev/null | grep -q "inet 192\.168\.123\." || { echo "STOP: $IFACE is not up with an address in 192.168.123.0/24 (the robot's network)"; exit 1; }
 fi
 [ -t 0 ] || { echo "STOP: run this in a terminal"; exit 1; }
+# The programs must be the ones tested (a rebuild after the tests would run untested code on the robot).
+grep -v '^#' scripts/lab_session_binaries.sha256 | sha256sum -c --quiet - || { echo "STOP: a program differs from the tested one (scripts/lab_session_binaries.sha256)"; exit 1; }
 D=bench_results/$([ -n "${REHEARSAL:-}" ] && echo rehearsal || echo robot)_session_$(date +%Y%m%d_%H%M%S); mkdir -p "$D"
 git rev-parse HEAD > "$D/commit.txt"; sha256sum $B/g1_hw_observe $RB/* $C2A $CP $DEP/* 2>/dev/null > "$D/binaries.txt"
 sed 's/^\[posture\]$/[posture]\nhold_s = 20/' $CP > "$D/posture_stage3.conf"  # stage 3: a 20 s hold
@@ -77,7 +79,9 @@ if step "5a. stage 4 IN THE SHADOW ONLY: no HANDOVER (at most 120 s)" "Type the 
   obs=$!; sleep 1
   scripts/start_controller.sh $RB/g1_dds_control "${H[@]}" --deployment $DEP --supported-start --posture-config $CP --duration 120 --log "$D/stage4_shadow" 2>&1 | tee -i "$D/stage4_shadow.txt"
   echo "(the recording beside it runs to its 150 s: wait)"; wait $obs
-  echo "BEFORE 5b: Claude checks this run's records: the legs' tilt against the IMU while the feet stood, the shadow controller's plans."
+  echo; echo "--- the check before 5b (read-only): the legs against the IMU while the feet stood, the shadow controller's plans"
+  python3 -B scripts/shadow_check.py "$D/stage4_shadow" "$D/stage4_shadow.raw" "$D/stage4_shadow.txt" 2>&1 | tee -i "$D/stage4_shadow.check.txt"
+  echo "BEFORE 5b: Claude reads these records too; 5b only with the owner's go."
 fi
 if step "5b. stage 4: THIS CONTROLLER, supported start (at most 120 s)" "As 5a, then HANDOVER once READY FOR HANDOVER. Then the support NEARLY TAUT (lowered only until it just carries nothing), NEVER raised while the controller runs. Every end is damping: the robot sinks into the support."; then
   $B/g1_hw_observe --interface "$IFACE" --domain $DOM --seconds 150 --raw "$D/stage4.raw" > "$D/stage4.observe.txt" 2>&1 &

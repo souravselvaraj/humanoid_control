@@ -141,7 +141,7 @@ def refusals(a):
     p = subprocess.Popen([f'{a.bin_dir}/apps/g1_dds_plant', '--robot-stream', '--motion-mode', 'released', '--duration', '30', '--log', base, '--witness', base],
                          stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
     time.sleep(0.5); failed, rows = 0, []
-    builds = [(name, a.bin_dir, args, tty, why) for name, args, tty, why in REFUSALS] + \
+    builds = [(name, a.bin_dir, args, tty, why) for name, args, tty, why in REFUSALS if name not in a.skip.split(',')] + \
              [('default_build_has_no_robot_network', os.path.join(ROOT, 'build/release-sdk2'), ['--rehearsal'], True, "cannot reach the robot's network")]
     for name, bindir, args, tty, why in builds:
         cmd = [f'{bindir}/apps/g1_dds_control', '--deployment', a.deployment] + args
@@ -176,6 +176,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--only', default='')
     ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/robot')); ap.add_argument('--report-only', action='store_true')
+    # --skip: refusal cases not to run (CLAUDE.md: --hardware only with an interface that does not exist; lo exists)
+    ap.add_argument('--skip', default='')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); failed = 0
     if not a.only or 'refusals' in a.only.split(','):
         if not a.report_only: failed += refusals(a)

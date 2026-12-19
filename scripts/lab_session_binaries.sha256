@@ -1,0 +1,7 @@
+# The programs tested on 2026-12-19 (docs/ROBOT_BUILD.md, the lab session and the evening checks): scripts/lab_session.sh refuses to start if any differs.
+6ef24c20a39b1703a30fd76bb48f7ef9603f44ee6ce4e10deaf4b760d28932c6  build/robot/apps/g1_release_mode
+2f3736036a1517bad55dd18251c8ac2541e6e728be34a6d7ff338b41350128fc  build/robot/apps/g1_stage2a_damping
+0c7cafd6c0be8b43ddac12d47190296581072e988e38def0d2d5ff577208dbef  build/robot/apps/g1_posture
+fe91c4046eaf79b2a234595829183252ab9e653295545e0fc97c18d9e1f98d95  build/robot/apps/g1_dds_control
+9be8725c9a3660f0bee860626d5f9c70d532fdf900fbdb7b9666988047c9aedc  build/release-sdk2/apps/g1_hw_observe
+20367e1c2bfdbd8957ffc0ee15cb68a9f8a4aaa15c6bb9b3026e734509f88cb6  build/release-sdk2/apps/g1_estimator_replay

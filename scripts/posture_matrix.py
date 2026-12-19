@@ -48,7 +48,7 @@ REFUSALS = [('no_such_interface', ['--hardware', '--interface', 'nonexistent0'],
 
 def refusals(a):
     failed = 0
-    for name, args, why, build in REFUSALS:
+    for name, args, why, build in [r for r in REFUSALS if r[0] not in a.skip.split(',')]:
         bindir = a.bin_dir if build == 'robot' else os.path.join(ROOT, 'build/release-sdk2')
         cmd = [f'{bindir}/apps/g1_posture', '--deployment', a.deployment, '--config', a.config, '--posture'] + args
         code, out, _ = pty_run(cmd, ROOT, timeout=20)
@@ -185,6 +185,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out'); ap.add_argument('--deployment', required=True); ap.add_argument('--config', default=os.path.join(ROOT, 'humanoid_examples/humanoid_g1/config/posture.conf'))
     ap.add_argument('--bin-dir', default=os.path.join(ROOT, 'build/robot')); ap.add_argument('--repeat', type=int, default=3); ap.add_argument('--only', default=''); ap.add_argument('--report-only', action='store_true')
+    # --skip: refusal cases not to run (CLAUDE.md: --hardware only with an interface that does not exist; lo exists)
+    ap.add_argument('--skip', default='')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); failed, table = 0, []
     if not a.report_only and (not a.only or 'refusals' in a.only.split(',')): failed += refusals(a)
     for s in [x for x in SC if not a.only or x.name in a.only.split(',')]:
