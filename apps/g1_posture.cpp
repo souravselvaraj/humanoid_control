@@ -7,7 +7,9 @@
 // --posture: the posture stage (humanoid_hw/posture.hpp): from the measured posture, the gains rise without motion, a smooth,
 //   bounded reference moves every joint to the deployment's standing posture, which is then held (at most hold_s, at most 120 s).
 // --joint NAME --test pulse|step: one joint commanded (a torque pulse, or a small position step at low gain), every other one
-//   damped (stage 2b). Recorded for scripts/joint_characterization.py: delay, sign and scale of tau_est, friction.
+//   damped (stage 2b). Its log (--log: host time of every command) and a g1_hw_observe --raw recording beside it are what stage 2b
+//   analyses (delay, sign and scale of tau_est, friction); the analysis script is NOT written yet. No two-joint (ankle pitch and
+//   roll together) test exists yet either.
 // Independent of the locomotion controller: no MPC, no WBC, no estimator, no simulator. Before anything is sent, the launch
 // gate of stage 2a (the stream, the revision, nobody else on rt/lowcmd by discovery and by traffic, the robot's motion controller
 // released) and this program's start conditions (joints still, within range, the posture within reach), holding for 2 s; then
