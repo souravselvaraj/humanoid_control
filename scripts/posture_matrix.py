@@ -30,6 +30,7 @@ SC = [S(f'posture_hold_{l}', 0, loss=l) for l in ('hold', 'limp', 'damp')] + \
      [S('posture_stream_frozen', 2, fault=('freeze', FAULT_T, 99, 0), within_ms=14),
       S('posture_motor_fault', 2, fault=('motor', FAULT_T, 99, 9), within_ms=4),
       S('posture_publisher_appears', 2, plant=('--own-controller', str(FAULT_T), '999'), within_ms=200),
+      S('posture_controller_reactivated', 5, plant=('--motion-mode-at', str(FAULT_T), 'ai'), within_ms=700),
       S('controller_active', 1, plant=('--motion-mode', 'ai')), S('competing_publisher', 1, plant=('--own-controller', '0', '999')),
       S('wrong_code', 1, confirm='wrong'), S('code_only', 1, confirm='code_only'), S('no_terminal', 1, tty=False)] + \
      [S(f'joint_{k}_{j.split("_joint")[0]}', 0, mode=('joint', j, k)) for j, k in
@@ -156,7 +157,10 @@ def judge(s, k, a):
             pub = load(base + '.published.csv'); after = pub['t'] >= s.fault[1]
             onset = int(pub['planned_ns'][after][0]) if after.any() else None
         else:
-            fo = w[w['foreign'] == 1]; onset = int(fo['ns'][0]) if len(fo) else None
+            if s.name == 'posture_controller_reactivated':  # the switch's time: FAULT_T after the plant's start (its published log)
+                pub = load(base + '.published.csv'); after = pub['t'] >= FAULT_T; onset = int(pub['planned_ns'][after][0]) if after.any() else None
+            else:
+                fo = w[w['foreign'] == 1]; onset = int(fo['ns'][0]) if len(fo) else None
         if onset is None: bad.append('no onset')
         else:
             # the final damping: the block that ends the run (it may begin before the event: discovery can see another writer

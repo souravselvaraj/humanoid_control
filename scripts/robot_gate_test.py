@@ -30,10 +30,12 @@ SC = [S('stand', 0), S('walk', 0, task=('--vx', '0.1', '--walk-at', '2')), S('dr
 
 # Refused before anything joins DDS; the build's own gate options (no plant needed, but one runs to witness that nothing arrives).
 # (name, arguments, a terminal?, the reason it must give)
-REFUSALS = [('no_such_interface', ['--hardware', '--interface', 'nonexistent0'], True, 'no such interface'),
-            ('loopback_is_not_the_robot', ['--hardware', '--interface', 'lo'], True, "not the robot's network"),
-            ('hardware_without_interface', ['--hardware'], True, 'needs --interface'),
-            ('robot_domain_given', ['--hardware', '--interface', 'nonexistent0', '--domain', '0'], True, 'no --domain'),
+SUP = ['--supported-start', '--posture-config', os.path.join(ROOT, 'humanoid_examples/humanoid_g1/config/posture.conf')]
+REFUSALS = [('no_such_interface', ['--hardware', '--interface', 'nonexistent0'] + SUP, True, 'no such interface'),
+            ('loopback_is_not_the_robot', ['--hardware', '--interface', 'lo'] + SUP, True, "not the robot's network"),
+            ('hardware_without_interface', ['--hardware'] + SUP, True, 'needs --interface'),
+            ('robot_domain_given', ['--hardware', '--interface', 'nonexistent0', '--domain', '0'] + SUP, True, 'no --domain'),
+            ('hardware_without_supported_start', ['--hardware', '--interface', 'nonexistent0'], True, 'needs --supported-start'),
             ('fault_injection', ['--rehearsal', '--inject', 'nan', '5'], True, 'fault injection'),
             ('mpc_cores', ['--rehearsal', '--mpc-cpus', '0-5'], True, '--mpc-cpus'),
             ('too_long', ['--rehearsal', '--duration', '121'], True, '--duration must be'),

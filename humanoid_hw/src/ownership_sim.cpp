@@ -34,6 +34,10 @@ class MotionSwitcherServer : public unitree::robot::Server {
     const std::lock_guard<std::mutex> lock(mutex_);
     return name_;
   }
+  void setName(const std::string& n) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    name_ = n;
+  }
 
  private:
   std::int32_t handle(std::int32_t api, const std::string& parameter, std::string& data) {
@@ -71,6 +75,7 @@ SimulatedMotionSwitcher::SimulatedMotionSwitcher(int domain, const std::string& 
 SimulatedMotionSwitcher::~SimulatedMotionSwitcher() { (void)impl_.release(); }
 long SimulatedMotionSwitcher::calls(std::int32_t api_id) const { return impl_->server->calls(api_id); }
 std::string SimulatedMotionSwitcher::name() const { return impl_->server->name(); }
+void SimulatedMotionSwitcher::setName(const std::string& name) { impl_->server->setName(name); }
 
 struct ForeignCommandPublisher::Impl {
   SdkLowCmd message;

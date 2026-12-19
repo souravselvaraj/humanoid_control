@@ -10,6 +10,8 @@
 //                                       the start; commands act as they arrive (stage 2a, D-073)
 //                [--motion-mode NAME]   answer as the robot's motion_switcher service with this controller active ("released":
 //                                       none); every call is counted and reported
+//                [--motion-mode-at T NAME]  the simulated motion_switcher reports NAME from T s after the start (wall clock; D-075:
+//                                       the robot's own controller re-enabled by its operator during a run)
 //                [--own-controller T0 T1]  the robot's own controller, simulated: a second writer on rt/lowcmd from T0 to T1 s
 //                                       after the start (wall clock), sending damping; the simulated robot itself ignores it
 //                [--witness PREFIX]     every command received from the start, with what it asks for: PREFIX.witness.csv
@@ -86,6 +88,8 @@ int main(int argc, char** argv) try {
   std::string motion_mode = "-", witness_prefix, witness_slots_prefix, loss_kind = "hold";
   double own_controller[2] = {-1, -1}, own_hold[2] = {-1, -1}, loss_ms = 0.0;
   bool foreign_applies = false, rope_standing = false;
+  double mode_at = -1.0;
+  std::string mode_at_name;
   std::string joints_prefix;
   std::string log_prefix;
   struct Fault {
@@ -123,6 +127,7 @@ int main(int argc, char** argv) try {
     else if (a == "--witness-slots") witness_slots_prefix = next();
     else if (a == "--foreign-applies") foreign_applies = true;
     else if (a == "--rope-standing") rope_standing = true;
+    else if (a == "--motion-mode-at") mode_at = std::stod(next()), mode_at_name = next();
     else if (a == "--log-joints") joints_prefix = next();
     else if (a == "--command-loss") {
       loss_kind = next();
@@ -258,6 +263,13 @@ int main(int argc, char** argv) try {
   std::unique_ptr<hw::SimulatedMotionSwitcher> switcher;
   if (motion_mode != "-") switcher = std::make_unique<hw::SimulatedMotionSwitcher>(domain, "lo", "0", motion_mode == "released" ? "" : motion_mode);
   std::atomic<bool> plant_running{true};
+  std::thread mode_thread;
+  if (mode_at >= 0.0 && switcher)
+    mode_thread = std::thread([&] {
+      const std::int64_t t0 = hw::monotonicNs();
+      while (plant_running.load() && 1e-9 * static_cast<double>(hw::monotonicNs() - t0) < mode_at) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      if (plant_running.load()) switcher->setName(mode_at_name == "released" ? "" : mode_at_name);
+    });
   std::thread own_thread;
   if (own_controller[0] >= 0.0) {
     own_thread = std::thread([&] {
@@ -464,6 +476,7 @@ int main(int argc, char** argv) try {
       std::fflush(stdout);
       plant_running = false;  // the simulated foreign controller's thread ends first (a joinable thread at exit aborts)
       if (own_thread.joinable()) own_thread.join();
+      if (mode_thread.joinable()) mode_thread.join();
       return 1;
     }
     next += step_ns;
@@ -473,6 +486,7 @@ int main(int argc, char** argv) try {
   }
   plant_running = false;
   if (own_thread.joinable()) own_thread.join();
+  if (mode_thread.joinable()) mode_thread.join();
   channel.reset();  // no more callbacks: the samples are ours
   if (switcher)
     std::printf("motion_switcher calls: check %ld, select %ld, release %ld, set_silent %ld, get_silent %ld | controller now \"%s\"\n", switcher->calls(hw::kModeApiCheck),

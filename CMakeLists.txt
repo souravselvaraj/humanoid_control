@@ -21,7 +21,7 @@ if(HC_ROBOT_NETWORK AND NOT HC_WITH_SDK2)
   message(FATAL_ERROR "HC_ROBOT_NETWORK needs HC_WITH_SDK2")
 endif()
 if(HC_ROBOT_NETWORK)
-  message(STATUS "HC_ROBOT_NETWORK=ON: this build's g1_stage2a_damping and g1_dds_control can command the robot (D-074)")
+  message(STATUS "HC_ROBOT_NETWORK=ON: this build's g1_stage2a_damping, g1_posture and g1_dds_control can command the robot (D-074, D-075)")
 endif()
 
 # NOTE: no -march=native. libpinocchio is a prebuilt wheel compiled for the baseline ISA; Eigen

@@ -13,7 +13,7 @@
 // preset `robot`, library humanoid_hw_robot_link). In every other build nothing can make either type, and every transmitting
 // class keeps refusing everything but the loopback interface and a domain other than 0, as before D-074.
 // This is a boundary for review and for builds, not against malice: code that is changed can do anything. Each factory is
-// called in exactly one place per program (g1_stage2a_damping, g1_dds_control).
+// called in exactly one place per program (g1_stage2a_damping, g1_posture, g1_dds_control).
 #pragma once
 
 #include "humanoid_hw/damping_session.hpp"
@@ -105,6 +105,7 @@ struct ControllerRequest {
   bool domain_given = false;      // --domain
   bool mpc_cpus = false;          // --mpc-cpus (an open experiment, D-073)
   bool terminal = false;          // stdin is a terminal
+  bool supported = false;         // --supported-start (on the robot the only start: a released robot hangs limp, D-075)
   double duration_s = 0.0;
 };
 constexpr double kRobotRunMaxDuration = 120.0;  // [s] longest run of the controller on the robot (stage 4: 20 s, stage 5: 10 and 60 s)

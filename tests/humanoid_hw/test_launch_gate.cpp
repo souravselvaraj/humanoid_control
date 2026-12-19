@@ -34,7 +34,7 @@ hw::DampingInputs good() {
 }
 hw::ControllerRequest goodRequest() {
   hw::ControllerRequest r;
-  r.hardware = r.robot = r.deployment = r.terminal = true;
+  r.hardware = r.robot = r.deployment = r.terminal = r.supported = true;
   r.duration_s = 20.0;
   return r;
 }
@@ -121,6 +121,8 @@ TEST(LaunchGate, WhatHardwareRefuses) {
   EXPECT_TRUE(refused([](auto& r) { r.domain_given = true; }));
   EXPECT_FALSE(refused([](auto& r) { r.domain_given = true, r.robot = false; }));  // a rehearsal names its loopback domain
   EXPECT_TRUE(refused([](auto& r) { r.mpc_cpus = true; }));
+  EXPECT_TRUE(refused([](auto& r) { r.supported = false; }));                    // on the robot only from the posture stage
+  EXPECT_FALSE(refused([](auto& r) { r.supported = false, r.robot = false; }));  // a rehearsal may start standing
   EXPECT_TRUE(refused([](auto& r) { r.terminal = false; }));
   EXPECT_TRUE(refused([](auto& r) { r.duration_s = 0.0; }));
   EXPECT_TRUE(refused([](auto& r) { r.duration_s = 120.5; }));

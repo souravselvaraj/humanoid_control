@@ -118,7 +118,11 @@ gravity compensation explained by the measured friction and zero offsets. **Abor
 humanoid_examples/humanoid_g1/deployment/laptop_v3 --supported-start --posture-config .../posture.conf --duration 120 --log
 PREFIX`. Typed: the code and the deployment's id (the posture stage starts, the robot hanging, feet free); GROUND once POSTURE HELD
 is shown and the support has been lowered until the feet stand on the floor (the support still carrying most of the weight);
-HANDOVER once READY FOR HANDOVER is shown. Then the controller stands; the support is lowered further in steps as below.
+HANDOVER once READY FOR HANDOVER is shown, which needs the feet to carry 50 to 90 % of the weight (shown once a second while the
+support is lowered: stop lowering inside that range; with more on the support the controller cannot take over, with less the
+posture stage cannot balance the robot, D-075). Then the controller stands; the support is lowered further in steps towards
+slack. **Before the end, and before any Ctrl-C, the support takes the weight again:** every end is damping (warned at 30, 15
+and 5 s before the duration ends).
 Readiness, every transition and its abort: `humanoid_hw/handover.hpp`; acceptance on loopback: `docs/POSTURE_HANDOVER_ACCEPTANCE.md`.
 **Prerequisites:** 3; the standing read-only session (stage 1b), which shows the legs' tilt against the IMU and the joints' zeros
 as a whole. **What:** the feet put on a level floor while the support carries the weight; the weight passed to the legs in steps

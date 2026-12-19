@@ -20,6 +20,7 @@ OwnershipMonitor::OwnershipMonitor(const std::vector<std::string>& joints, const
   });
   query_ = std::make_unique<ModeQuery>(s_.domain, s_.interface, s_.mode_timeout_s, s_.network);
   watcher_ = std::thread([this] {
+    const std::int64_t t0 = monotonicNs();
     while (run_.load()) {
       int n = 0;
       try {
@@ -27,7 +28,8 @@ OwnershipMonitor::OwnershipMonitor(const std::vector<std::string>& joints, const
       } catch (const std::exception&) {
         n = 1;  // cannot tell: somebody
       }
-      foreign_writers_.store(n);
+      // Discovery needs a moment after joining: an empty answer in the first second is not "nobody" (stays unknown, -1).
+      if (n > 0 || monotonicNs() - t0 >= 1000000000) foreign_writers_.store(n);
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   });

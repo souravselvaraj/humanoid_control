@@ -19,6 +19,7 @@ class SimulatedMotionSwitcher {
   SimulatedMotionSwitcher& operator=(const SimulatedMotionSwitcher&) = delete;
   long calls(std::int32_t api_id) const;  // so far
   std::string name() const;
+  void setName(const std::string& name);  // tests: the robot's own controller re-enabled (or released) by its operator
 
  private:
   struct Impl;

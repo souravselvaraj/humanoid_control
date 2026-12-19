@@ -37,7 +37,8 @@ SC = [S(f'normal_{l}', 0, loss=l) for l in LOSSES] + \
      [S(f'ctrl_c_in_shadow_{l}', 130, loss=l, act=('GROUND:', 1.0, 'ctrl_c'), within_ms=6) for l in LOSSES] + \
      [S(f'ctrl_c_in_blend_{l}', 130, loss=l, act=('HANDOVER:', 0.4, 'ctrl_c'), within_ms=6) for l in LOSSES] + \
      [S(f'stream_lost_in_shadow_{l}', 2, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=14) for l in LOSSES] + \
-     [S(f'writer_appears_in_shadow_{l}', 3, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=200) for l in LOSSES]
+     [S(f'writer_appears_in_shadow_{l}', 3, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=200) for l in LOSSES] + \
+     [S(f'controller_reactivated_in_shadow_{l}', 5, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=700) for l in LOSSES]
 
 
 def run(s, k, a):
@@ -49,6 +50,7 @@ def run(s, k, a):
     # Faults that start in the shadow: at a plant time found from the start of the shadow (GROUND typed at GROUND_AT + 1 s).
     if s.name.startswith('stream_lost_in_shadow'): plant += ['--fault', 'silence', str(GROUND_AT + 1.5), '99', '0']
     if s.name.startswith('writer_appears_in_shadow'): plant += ['--own-controller', str(GROUND_AT + 1.5), '999']
+    if s.name.startswith('controller_reactivated_in_shadow'): plant += ['--motion-mode-at', str(GROUND_AT + 1.5), 'ai']
     p = subprocess.Popen(plant, stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
     t_plant = time.monotonic()
     time.sleep(0.5)
@@ -107,7 +109,8 @@ def judge(s, k, a):
         facts += f' | last 5 s: hoist {100 * tension / WEIGHT:.1f} %, tilt {tilt:.3f}, feet {100 * feet / WEIGHT:.0f} %'
         if not (tension < 0.05 * WEIGHT and tilt < 0.1 and feet > 0.9 * WEIGHT): bad.append('H4 not standing on its own')
     else:
-        if s.name.startswith('stream_lost'): onset = int(pub['planned_ns'][pub['t'] >= GROUND_AT + 1.5][0]) if (pub['t'] >= GROUND_AT + 1.5).any() else None
+        if s.name.startswith('stream_lost') or s.name.startswith('controller_reactivated'):
+            onset = int(pub['planned_ns'][pub['t'] >= GROUND_AT + 1.5][0]) if (pub['t'] >= GROUND_AT + 1.5).any() else None
         elif s.name.startswith('writer_appears'): onset = int(fo['ns'][0]) if len(fo) else None
         else: onset = info.get('act')
         if onset is None: bad.append('no onset')

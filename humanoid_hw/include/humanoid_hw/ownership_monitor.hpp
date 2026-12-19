@@ -3,7 +3,8 @@
 // observations with the same conditions.
 //   - the robot's state stream: StateReceiver (checksum, revision, ankle mode, faults); usable states per second, counted over
 //     the ten complete buckets of 100 ms before the current one;
-//   - who else may write on rt/lowcmd: PublisherWatch (discovery), every 100 ms; an error counts as somebody;
+//   - who else may write on rt/lowcmd: PublisherWatch (discovery), every 100 ms; an error counts as somebody; no answer counts
+//     as known only after 1 s (discovery needs a moment: an empty first answer is not "nobody");
 //   - LowCmd messages that are not ours: LowCmdListener (`ours` decides; without it every message is somebody else's);
 //   - the robot's motion controller: ModeQuery (CheckMode only) every 0.5 s. It transmits a request, so on the robot's network
 //     it needs a RobotNetwork; without one, loopback only.

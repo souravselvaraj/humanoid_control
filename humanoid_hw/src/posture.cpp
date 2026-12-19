@@ -89,6 +89,7 @@ JointTestSettings loadJointTestSettings(const std::string& path, const std::vect
   s.kd = c.getDouble("joint_test.kd", s.kd);
   s.tau_max = c.getDouble("joint_test.tau_max", s.tau_max);
   s.max_motion = c.getDouble("joint_test.max_motion", s.max_motion);
+  s.v_abort = c.getDouble("joint_test.v_abort", s.v_abort);
   s.kd_damping = c.getDouble("joint_test.kd_damping", s.kd_damping);
   s.abort_damping_s = c.getDouble("joint_test.abort_damping_s", s.abort_damping_s);
   validateJointTestSettings(s, static_cast<int>(joints.size()));
@@ -223,6 +224,7 @@ void validateJointTestSettings(const JointTestSettings& s, int n) {
   require(s.kp > 0.0 && s.kp <= 20.0 && s.kd > 0.0 && s.kd <= 3.0, "joint test: kp outside (0, 20] or kd outside (0, 3]");
   require(s.tau_max > 0.0 && s.tau_max <= 10.0, "joint test: tau_max outside (0, 10] N m");
   require(s.max_motion > 0.0 && s.max_motion <= 0.5, "joint test: max_motion outside (0, 0.5] rad");
+  require(s.v_abort > 0.0, "joint test: v_abort must be positive");
   require(s.kd_damping > 0.0 && s.kd_damping <= 3.0 && s.abort_damping_s > 0.0 && s.max_state_age > 0.0, "joint test: damping");
 }
 
@@ -251,6 +253,9 @@ void JointTestSession::tick(double t, bool have_state, double state_age, bool mo
   if (!have_state || !(state_age <= s_.max_state_age)) return fault("no fresh state");
   if (motor_fault) return fault("a motor reports a fault code");
   if (std::abs(joints.q(j) - start_(j)) > s_.max_motion) return fault("the joint moved too far");
+  if (!(joints.dq.cwiseAbs().maxCoeff() <= s_.v_abort)) return fault("a joint moves too fast");
+  for (int k = 0; k < n; ++k)
+    if (k != j && std::abs(joints.q(k) - start_(k)) > s_.max_motion) return fault("another joint moved");
   const double tt = t - t0_;
   if (s_.kind == JointTestSettings::Kind::Pulse) {
     const double p = s_.pulse_s, r = s_.rest_s;

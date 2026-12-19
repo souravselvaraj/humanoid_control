@@ -208,7 +208,7 @@ TEST(Posture, AJointTestCommandsOneJointAndDampsTheRest) {
   p.inertia = 0.002;
   hw::JointTestSettings s;
   s.joint = 0;
-  s.amplitude = 3.0;
+  s.amplitude = 1.0;  // about 0.67 rad/s: below v_abort, past max_motion within the pulse
   s.pulse_s = 0.5;
   hw::JointTestSession t(s, p.q);
   common::MotorCommand c;
@@ -219,4 +219,18 @@ TEST(Posture, AJointTestCommandsOneJointAndDampsTheRest) {
   }
   EXPECT_TRUE(t.aborted());
   EXPECT_STREQ(t.reason(), "the joint moved too far");
+  // Another joint than the tested one moving away is a fault too (stage 2b's "another joint reacting").
+  Plant q;
+  hw::JointTestSettings s2;
+  s2.joint = 1;
+  hw::JointTestSession t2(s2, q.q);
+  bool aborted = false;
+  for (int k = 0; k < 2000 && !aborted; ++k) {
+    q.load(3) = k > 100 ? -2.0 : 0.0;  // joint 3 is pushed
+    t2.tick(1.0 + k * 0.002, true, 0.001, false, state(q), c);
+    for (int i = 0; i < 2; ++i) q.step(c, 0.001);
+    aborted = t2.aborted();
+  }
+  EXPECT_TRUE(aborted);
+  EXPECT_STREQ(t2.reason(), "another joint moved");
 }

@@ -15,7 +15,8 @@
 // Only then is the command writer created. Every command passes the certifier, set to this program's own bounds (25 % above
 // the session's, a second line). Every fault: damping for abort_damping_s, then the end (the writer's last word: damping).
 // Nothing here ever moves on to standing or walking.
-// Exit code: 0 done (hold time or test complete); 1 refused, nothing sent; 2 aborted by a fault; 130 stopped by the operator.
+// Exit code: 0 done (hold time or test complete); 1 refused, nothing sent; 2 aborted by a fault; 5 the robot's motion controller
+// became active or stopped answering (damping, then the end); 130 stopped by the operator.
 #include "dds_common.hpp"
 #include "humanoid_common/config.hpp"
 #include "humanoid_hw/damping_session.hpp"
@@ -152,14 +153,19 @@ int main(int argc, char** argv) try {
   std::signal(SIGPIPE, SIG_IGN);
   // THE LAUNCH GATE (as stage 2a's; D-074): nothing can send before it ends with the operator's confirmation.
   std::optional<hw::RobotLink> robot_link;
+  // The gate's observations stay until the end (D-075 review): checked again just before arming; the robot's motion controller
+  // asked during the whole run.
+  std::unique_ptr<hw::OwnershipMonitor> gate_monitor;
+  const hw::DampingSettings gate_bounds;
   {
-    const hw::DampingSettings bounds;
+    const hw::DampingSettings& bounds = gate_bounds;
     hw::OwnershipMonitor::Settings ms;
     ms.domain = domain;
     ms.interface = iface;
     ms.network = network ? &*network : nullptr;
     ms.receiver = io_settings.receiver;
-    hw::OwnershipMonitor monitor(robot.jointNames(), lim.q_min, lim.q_max, ms);  // no writer of ours yet: every LowCmd message is another's
+    gate_monitor = std::make_unique<hw::OwnershipMonitor>(robot.jointNames(), lim.q_min, lim.q_max, ms);  // no writer of ours yet: every LowCmd message is another's
+    hw::OwnershipMonitor& monitor = *gate_monitor;
     std::mt19937 rng(static_cast<unsigned>(hw::monotonicNs()));
     const std::string code = std::to_string(1000 + rng() % 9000), word = posture_mode ? "POSTURE" : joint;
     g_lines = network ? std::vector<std::string>{code, word} : std::vector<std::string>{code};
@@ -241,7 +247,6 @@ int main(int argc, char** argv) try {
 #endif
       break;
     }
-    monitor.stop();
   }
   io_settings.link = robot_link ? &*robot_link : nullptr;
   std::printf("# confirmed: the command writer is created now\n");
@@ -260,10 +265,15 @@ int main(int argc, char** argv) try {
     std::printf("not started: %s (%s)\n", why, detail);
     return 1;
   }
-  std::unique_ptr<hw::PostureSession> posture;
-  std::unique_ptr<hw::JointTestSession> joint_test;
-  if (posture_mode) posture = std::make_unique<hw::PostureSession>(ps, obs.joints.q);
-  else joint_test = std::make_unique<hw::JointTestSession>(js, obs.joints.q);
+  {  // the gate's conditions once more: our writer exists but has sent nothing, so every LowCmd message still is another's
+    hw::DampingInputs in;
+    gate_monitor->observe(in);
+    in.now_ns = hw::monotonicNs();
+    if (const char* bad = hw::ownershipNotOk(in, gate_bounds.max_state_age_s, gate_bounds.min_rate)) {
+      std::printf("not armed: %s (checked again just before arming)\n", bad);
+      return 1;
+    }
+  }
   io.requestArm();
   for (const std::int64_t t0 = hw::monotonicNs(); !io.writerStatus().armed;) {
     if (signalled || hw::monotonicNs() - t0 > 3000000000) {
@@ -273,6 +283,17 @@ int main(int argc, char** argv) try {
     }
     apps::sleepUntil(hw::monotonicNs() + 2000000);
   }
+  // The session starts from the state measured now, after arming (its start posture is where the joints are).
+  io.read(obs);
+  if (const char* why = startProblem(obs, (io.link().faults & hw::kStateMotorFault) != 0)) {
+    io.requestDisarm();
+    std::printf("not started: %s (%s), after arming; nothing was sent\n", why, detail);
+    return 1;
+  }
+  std::unique_ptr<hw::PostureSession> posture;
+  std::unique_ptr<hw::JointTestSession> joint_test;
+  if (posture_mode) posture = std::make_unique<hw::PostureSession>(ps, obs.joints.q);
+  else joint_test = std::make_unique<hw::JointTestSession>(js, obs.joints.q);
   std::printf("ACTIVE: %s\n", posture_mode ? "posture stage" : "joint test");
   std::fflush(stdout);
   struct Row {
@@ -287,14 +308,25 @@ int main(int argc, char** argv) try {
   cmd.resize(robot.kNj);
   const std::int64_t epoch = hw::monotonicNs();
   std::int64_t next = epoch;
-  int dead = 0;
+  int dead = 0, mode_unknown_ticks = 0;
   bool stopped = false;
+  hw::DampingInputs run_in;
+  const char* mode_lost = nullptr;
   hw::PosturePhase shown = hw::PosturePhase::Ramp;
   // The operator's messages come from another thread: the 2 ms loop neither prints nor blocks.
   std::atomic<int> announce{-1};
   std::atomic<const char*> announce_reason{""};
   std::atomic<bool> announcer_quit{false};
-  std::thread announcer([&] {
+  std::thread announcer;
+  struct Joiner {  // joins the message thread on every way out, also an exception (else: no last damping, D-075 review)
+    std::atomic<bool>& quit;
+    std::thread& t;
+    ~Joiner() {
+      quit = true;
+      if (t.joinable()) t.join();
+    }
+  } joiner{announcer_quit, announcer};
+  announcer = std::thread([&] {
     while (!announcer_quit.load()) {
       const int a = announce.exchange(-1);
       if (a >= 0) {
@@ -311,6 +343,14 @@ int main(int argc, char** argv) try {
     if (now - next > 2000000) next = now;  // fallen behind by more than a tick: the schedule starts again here, no catch-up
     const double t = 1e-9 * static_cast<double>(now - epoch);
     const bool have = io.read(obs);
+    // The robot's motion controller, asked every 0.5 s during the run: active, or no answer for 3 s, ends it (damping, then the end).
+    gate_monitor->observe(run_in);
+    mode_unknown_ticks = run_in.mode_released < 0 ? mode_unknown_ticks + 1 : 0;
+    if (mode_lost == nullptr && (run_in.mode_released == 0 || mode_unknown_ticks > 1500)) {
+      mode_lost = run_in.mode_released == 0 ? "the robot's motion controller reports itself active" : "the robot's motion controller has not answered for 3 s";
+      if (posture) posture->stop(mode_lost);
+      else joint_test->stop(mode_lost);
+    }
     const double age = have ? 1e-9 * static_cast<double>(now - io.stateInfo().receive_ns) : 1e9;
     const bool motor_fault = (io.link().faults & hw::kStateMotorFault) != 0;
     if (signalled && !stopped) {
@@ -345,11 +385,18 @@ int main(int argc, char** argv) try {
   if (posture) std::printf("posture: move %.2f s, settled %s, last error %.4f rad\n", posture->moveDuration(), posture->settled() ? "yes" : "no", posture->maxError());
   if (!log_prefix.empty()) {
     std::FILE* f = std::fopen((log_prefix + ".posture.csv").c_str(), "w");
-    if (!f) throw std::runtime_error("cannot write " + log_prefix + ".posture.csv");
-    std::fprintf(f, "t,phase,max_error,tau_pred,commanded,command,ns\n");
-    for (const Row& r : rows)
-      std::fprintf(f, "%.4f,%d,%.5f,%.4f,%.4f,%llu,%lld\n", r.t, r.phase, r.max_error, r.tau_pred, r.commanded, static_cast<unsigned long long>(r.seq), static_cast<long long>(r.ns));
-    std::fclose(f);
+    if (!f) {
+      std::printf("could not write %s.posture.csv\n", log_prefix.c_str());  // reported; the exit code stays the run's
+    } else {
+      std::fprintf(f, "t,phase,max_error,tau_pred,commanded,command,ns\n");
+      for (const Row& r : rows)
+        std::fprintf(f, "%.4f,%d,%.5f,%.4f,%.4f,%llu,%lld\n", r.t, r.phase, r.max_error, r.tau_pred, r.commanded, static_cast<unsigned long long>(r.seq), static_cast<long long>(r.ns));
+      std::fclose(f);
+    }
+  }
+  if (mode_lost != nullptr) {
+    std::printf("ENDED: %s\n", mode_lost);
+    return 5;
   }
   if (!w.armed && !aborted && !stopped && w.latched_faults != 0) return 2;  // the certifier ended it
   return aborted ? 2 : stopped ? 130 : 0;

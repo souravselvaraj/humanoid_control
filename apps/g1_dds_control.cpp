@@ -42,9 +42,7 @@
 #include "humanoid_hw/handover.hpp"
 #include "humanoid_hw/launch_gate.hpp"
 #include "humanoid_hw/posture.hpp"
-#if HC_ROBOT_NETWORK
 #include "humanoid_hw/ownership_monitor.hpp"
-#endif
 #include "humanoid_hw/tick_pacer.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "safety_app.hpp"
@@ -197,6 +195,7 @@ int main(int argc, char** argv) try {
     request.fault_injection = faults_given;
     request.domain_given = domain_given;
     request.mpc_cpus = !mpc_cpus.empty();
+    request.supported = supported;
     request.terminal = dry_run || isatty(STDIN_FILENO);
     request.duration_s = duration;
     if (const char* why = hw::robotRunRefusal(request)) throw std::runtime_error(why);
@@ -299,19 +298,24 @@ int main(int argc, char** argv) try {
   const char* gate_detail = supported ? supported_detail : start_detail;
   const char* gate_name = supported ? "the posture stage's start conditions" : "standing posture";
   std::optional<hw::RobotLink> robot_link;  // the permission, granted at the end of the launch gate (robot build only)
+  // The gate's observations stay until the end (D-075 review): checked again just before arming, and the robot's motion
+  // controller asked during the whole run.
+  std::unique_ptr<hw::OwnershipMonitor> gate_monitor;
+  const hw::DampingSettings gate_bounds;  // stage 2a's: state age, usable rate, settle, wait and confirmation times
 #if HC_ROBOT_NETWORK
   if (network) {
     // THE LAUNCH GATE (D-074). Nothing here can send: the command writer is created by DdsRobotIO below, only after it.
     std::signal(SIGINT, [](int) { interrupted = 1; });
     std::signal(SIGTERM, [](int) { interrupted = 1; });
     std::signal(SIGHUP, [](int) { interrupted = 1; });
-    const hw::DampingSettings bounds;  // stage 2a's: state age, usable rate, settle, wait and confirmation times
+    const hw::DampingSettings& bounds = gate_bounds;
     hw::OwnershipMonitor::Settings ms;
     ms.domain = domain;
     ms.interface = iface;
     ms.network = &*network;
     ms.receiver = io_settings.receiver;
-    hw::OwnershipMonitor monitor(robot.jointNames(), lim.q_min, lim.q_max, ms);  // no writer of ours yet: every LowCmd message is another's
+    gate_monitor = std::make_unique<hw::OwnershipMonitor>(robot.jointNames(), lim.q_min, lim.q_max, ms);  // no writer of ours yet: every LowCmd message is another's
+    hw::OwnershipMonitor& monitor = *gate_monitor;
     std::mt19937 rng(static_cast<unsigned>(hw::monotonicNs()));
     const std::string code = std::to_string(1000 + rng() % 9000), id8 = deployment.id.substr(0, 8);
     g_lines = {code, id8};
@@ -395,7 +399,6 @@ int main(int argc, char** argv) try {
       robot_link.emplace(hw::grantRobotLink(*network, in, bounds.max_state_age_s, bounds.min_rate));  // the only one in this program
       break;
     }
-    monitor.stop();
     io_settings.link = &*robot_link;
     std::printf("# confirmed: the command writer is created now\n");
     std::fflush(stdout);
@@ -503,6 +506,21 @@ int main(int argc, char** argv) try {
     std::printf("the laptop is short of memory: tasks stalled on memory during %.1f %% of the last 10 s (at most %.1f %%); close other programs, refusing to start\n", memory_pressure, kMaxMemoryPressure);
     return 1;
   }
+  // The gate's conditions once more, just before arming (D-075 review: they were up to about 30 s old by now). Our writer exists
+  // but has sent nothing, so every LowCmd message still is another's; the start conditions on the newest state.
+  if (gate_monitor) {
+    hw::DampingInputs in;
+    gate_monitor->observe(in);
+    in.now_ns = hw::monotonicNs();
+    const char* bad = hw::ownershipNotOk(in, gate_bounds.max_state_age_s, gate_bounds.min_rate);
+    io.read(obs);
+    const bool motor_fault = (io.link().faults & hw::kStateMotorFault) != 0;
+    if (bad == nullptr) bad = supported ? supportedProblem(obs, motor_fault) : startProblem(obs, motor_fault);
+    if (bad != nullptr) {
+      std::printf("not armed: %s (checked again just before arming)\n", bad);
+      return 1;
+    }
+  }
   // Start-up either arms or ends here, loudly. Nothing is sent before the first write().
   io.requestArm();
   for (start = hw::monotonicNs(); !io.writerStatus().armed;) {
@@ -549,21 +567,50 @@ int main(int argc, char** argv) try {
   cmd_out.resize(robot.kNj);
   wbc::WbcOutput idle;
   std::thread init_thread, announcer;
+  std::atomic<bool> init_failed{false};
+  std::atomic<double> remaining_s{1e9};  // until the run's end (the announcer warns at 30, 15, 5 s)
+  // Whatever ends this scope, also an exception, joins both threads before DdsRobotIO (declared earlier) is destroyed, so that its
+  // last damping is sent: a joinable std::thread at an exception would end the program at once (D-075 review).
+  struct Joiner {
+    std::atomic<bool>& a;
+    std::atomic<bool>& b;
+    std::thread& x;
+    std::thread& y;
+    ~Joiner() {
+      a = true, b = true;
+      if (x.joinable()) x.join();
+      if (y.joinable()) y.join();
+    }
+  };
   // announce: 0 nothing new; 1 posture held; 2 GROUND accepted; 3..: 10 + HandoverPhase; the reason a static string.
   std::atomic<int> announce{0};
   std::atomic<const char*> announce_reason{""};
   std::atomic<bool> announcer_quit{false};
+  Joiner joiner{init_quit, announcer_quit, init_thread, announcer};
   if (supported) {
     init_thread = std::thread([&] {
       while (!init_request.load() && !init_quit.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
       if (init_quit.load()) return;
-      ctl.initialize(ground_state);  // allocates (WBC prewarm): off the control thread, which does not touch ctl meanwhile
-      init_done.store(true);
+      try {
+        ctl.initialize(ground_state);  // allocates (WBC prewarm): off the control thread, which does not touch ctl meanwhile
+        init_done.store(true);
+      } catch (const std::exception&) {
+        init_failed.store(true);  // the controller never runs: no READY; the operator ends the run
+        announce.store(3);
+      }
     });
     announcer = std::thread([&] {
-      int last = 0;
+      int last = 0, warned = 1000;
       std::int64_t next_share = 0;
       while (!announcer_quit.load()) {
+        // The run's end is damping in every phase: announced, so that the support carries the robot by then (D-075 review).
+        const double left = remaining_s.load();
+        for (const int w : {30, 15, 5})
+          if (left <= w && warned > w) {
+            warned = w;
+            std::printf("THE RUN ENDS IN %d s WITH DAMPING: take the robot's weight with the support now (Ctrl-C ends it at once).\n", w);
+            std::fflush(stdout);
+          }
         // While the support is being lowered (after POSTURE HELD, before the blend): the feet's estimated share, once a second.
         if ((last == 1 || last == 2 || last == 10 + static_cast<int>(hw::HandoverPhase::Shadow)) && hw::monotonicNs() >= next_share) {
           std::printf("  the feet carry about %.0f %% of the weight (estimated from the knees; the handover needs 50 to 90 %%)\n", 100.0 * feet_share.load());
@@ -576,6 +623,7 @@ int main(int argc, char** argv) try {
           const char* why = announce_reason.load();
           if (a == 1) std::printf("POSTURE HELD. Lower the support until both feet stand on the floor, then type GROUND and Enter.\n");
           else if (a == 2) std::printf("GROUND: the controller is initialized from the measured state and computed in the shadow (not sent)\n");
+          else if (a == 3) std::printf("THE CONTROLLER COULD NOT BE INITIALIZED: no handover is possible. Take the weight with the support, then Ctrl-C.\n");
           else if (a == 10 + static_cast<int>(hw::HandoverPhase::Ready)) std::printf("READY FOR HANDOVER: posture settled, standing posture, estimator and controller ready for 2 s. Type HANDOVER and Enter.\n");
           else if (a == 10 + static_cast<int>(hw::HandoverPhase::Shadow)) std::printf("not ready any more: %s\n", why);
           else if (a == 10 + static_cast<int>(hw::HandoverPhase::Blend)) std::printf("HANDOVER: the commands pass to the controller in 1 s\n");
@@ -592,6 +640,10 @@ int main(int argc, char** argv) try {
   if (supported) std::printf("POSTURE STAGE: the joints go to the standing posture (about %.0f s)\n", posture_settings.ramp_s + hw::PostureReference(obs.joints.q, posture_settings.target, posture_settings.v_ref_max, posture_settings.a_ref_max).duration());
   std::fflush(stdout);
   std::int64_t previous = 0;
+  hw::DampingInputs run_in;
+  int mode_unknown_ticks = 0;
+  const char* mode_lost = nullptr;
+  bool writer_hung = false;
   while (!interrupted) {
     const std::int64_t accept = pacer.acceptFrom(), not_before = pacer.notBefore(), until = pacer.waitUntil();
     if (own_clock) apps::sleepUntil(not_before);  // the tick starts by time, on the newest state
@@ -601,6 +653,13 @@ int main(int argc, char** argv) try {
       stall_at = -1.0;
     }
     if (!io.read(obs)) break;  // cannot happen: states were received before
+    if (gate_monitor) {  // the robot's motion controller, asked every 0.5 s during the whole run (the traffic is ours now: not judged)
+      gate_monitor->observe(run_in);
+      mode_unknown_ticks = run_in.mode_released < 0 ? mode_unknown_ticks + 1 : 0;
+      if (run_in.mode_released == 0) mode_lost = "the robot's motion controller reports itself active";
+      else if (mode_unknown_ticks > 1500) mode_lost = "the robot's motion controller has not answered for 3 s";
+      if (mode_lost != nullptr) break;
+    }
     TickRow row;
     row.start_ns = hw::monotonicNs();
     row.state = io.stateInfo();
@@ -609,6 +668,7 @@ int main(int argc, char** argv) try {
     row.tick = pacer.begin(row.start_ns, obs.t_ns, row.new_states > 0);
     const double t = row.tick.t;
     if (row.tick.k >= n_ticks || (kill_at >= 0.0 && t >= kill_at)) break;
+    remaining_s.store(0.002 * static_cast<double>(n_ticks - row.tick.k));
     if (ticks > 0) period.add(1e-6 * static_cast<double>(row.start_ns - previous));
     previous = row.start_ns;
     row.wake_us = 1e-3 * static_cast<double>(row.start_ns - (got ? std::max(not_before, obs.t_ns) : until));
@@ -651,7 +711,7 @@ int main(int argc, char** argv) try {
       in.posture_ended = posture->phase() == hw::PosturePhase::Ended;
       in.start_ok = startProblem(obs, motor_fault) == nullptr;
       in.feet_loaded = feet_share.load() >= 0.5 && feet_share.load() <= 0.9;
-      in.ground = g_ground.load() || (ground_at >= 0.0 && t >= ground_at);
+      in.ground = g_ground.exchange(false) || (ground_at >= 0.0 && t >= ground_at);  // typed: taken now or dropped (never kept)
       in.handover = g_handover.exchange(false) || (handover_when_ready && handover.ready());
       const hw::HandoverPhase before = handover.phase();
       row.w = handover.tick(t, in);
@@ -749,6 +809,7 @@ int main(int argc, char** argv) try {
     const std::int64_t sent = io.writerStatus().last_sent_ns;
     if (ticks > 50 && row.done_ns - sent > 50000000) {  // the writer hangs: nothing reaches the robot any more, say so and end
       std::printf("the writer thread has not sent anything for %.0f ms\n", 1e-6 * static_cast<double>(row.done_ns - sent));
+      writer_hung = true;
       break;
     }
   }
@@ -839,6 +900,11 @@ int main(int argc, char** argv) try {
   mpc_solve.print("  of it computing", "ms");
   mpc_pickup.print("MPC, publication to use by the control thread", "ms");
   std::printf("write() to the return of the DDS write: longest %.0f us | writes refused by DDS %ld\n", 1e-3 * static_cast<double>(w.max_write_to_wire_ns), w.write_failures);
+  if (mode_lost != nullptr) {
+    std::printf("ENDED: %s\n", mode_lost);
+    return 5;
+  }
+  if (writer_hung) return 4;
   if (supported) {  // D-075: 130 stopped by the operator, 2 a fault of the posture stage, 3 the certifier ended it, 0 the run's end
     if (interrupted) return 130;
     if (handover.phase() == hw::HandoverPhase::Damping || handover.phase() == hw::HandoverPhase::Ended) return 2;

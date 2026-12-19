@@ -97,6 +97,8 @@ const char* robotRunRefusal(const ControllerRequest& r) {
   if (r.fault_injection) return "--hardware takes no fault injection (--inject, --kill-at, --stall-at)";
   if (r.robot && r.domain_given) return "--hardware uses the robot's domain 0: no --domain";
   if (r.mpc_cpus) return "--hardware takes no --mpc-cpus (an open experiment, D-073)";
+  if (r.robot && !r.supported)
+    return "--hardware needs --supported-start: on the robot this controller starts from the posture stage (a released robot hangs limp, never in the standing posture)";
   if (!(r.duration_s > 0.0 && r.duration_s <= kRobotRunMaxDuration)) return "--hardware: --duration must be in (0, 120] s";
   if (!r.terminal) return "--hardware: the confirmation is typed in a terminal, and stdin is not one";
   return nullptr;

@@ -11,7 +11,8 @@ physical step still needs its own authorization (docs/HARDWARE_COMMISSIONING.md)
 | | default builds (`dev`, `release`, `release-sdk2`, ...) | robot build (preset `robot`, `build/robot`) |
 |---|---|---|
 | CMake option `HC_ROBOT_NETWORK` | OFF | ON |
-| `humanoid_hw_robot_link` (`openRobotNetwork`, `grantRobotLink`) | not compiled | compiled, linked by two programs only |
+| `humanoid_hw_robot_link` (`openRobotNetwork`, `grantRobotLink`) | not compiled | compiled, linked by three programs only |
+| `g1_posture` (D-075) | loopback only | also `--hardware --interface IFACE` |
 | `g1_stage2a_damping` | loopback only, as before | also `--hardware --interface IFACE` |
 | `g1_dds_control` | loopback only, as before | also `--hardware --interface IFACE --deployment DIR` |
 | every other program (plant, observer, ownership diagnostic, benchmarks) | loopback only | loopback only |
@@ -152,24 +153,33 @@ run (`simulation.rope`, an assumption); three models of what the motors do when 
 hold|limp|damp MS`); a foreign controller whose commands act (`--foreign-applies`) and can hold a posture; a per-slot witness of
 every command and a joint log of the applied torque.
 
-**Evaluation options, not decisions (loopback only, refused on the robot's path):** the hold with the controller's last
-feedforward frozen (`safety.hold_feedforward`, off in every deployment); silence instead of damping when another writer appears
-(`--on-conflict silence`).
+**Evaluation options, not decisions:** silence instead of damping when another writer appears (`--on-conflict silence`:
+refused with `--hardware` and `--rehearsal`, and by `DdsRobotIO` with a RobotLink); the hold with the controller's last
+feedforward frozen (`safety.hold_feedforward`: a deployment setting, off in `laptop_v2` and `laptop_v3`. **Nothing refuses it**:
+a deployment that sets it is a new deployment, to be reviewed and accepted. An earlier version of this file said it was refused
+on the robot's path; that was wrong, found by the independent review).
 
 ## What the owner must know before using it
-1. **The controller cannot be started from a limp robot.** After the release of Unitree's controller, nothing holds the legs, and
-   this controller refuses to start outside the standing posture (by design: only that start has been tested). Holding the
-   robot in the posture by hand while it arms is ruled out. Needed: a posture stage (commissioning stage 3: the joints brought
-   to the standing posture at low gain in the support, then handed over). **Not built; not covered by the permission.**
+1. **On the robot the controller starts only through the supported start** (`--hardware` without `--supported-start` is refused:
+   a released robot hangs limp). The handover works only while the feet carry 50 to 90 % of the weight (shown on the terminal,
+   estimated from the knees' torques; READY requires it). **Every run ends with damping, in every phase, also while the
+   controller stands:** at the end of its duration (warned at 30, 15 and 5 s), at Ctrl-C and at any fault. The support must
+   take the robot's weight before the end: a slack support lets the robot fall its slack length. The posture stage's own end
+   (`g1_posture`) is also an unramped switch to damping (feet free: at most about 4 N m per joint).
 2. **The supervisor's fallback is a joint hold at kp 300, kd 5 N m/rad** (SafetySettings defaults, kept by `laptop_v2` and
    `laptop_v3`). Commissioning stage 3 asks for these gains to be reduced to what stage 2b shows safe. Changing it means a new
    deployment and its own acceptance. Not changed.
 3. **When another writer appears during a run, the controller keeps sending damping for about 1 s before it ends** (the
    certifier disarms; the loop ends after 500 ticks of damping; 5 damping messages as the last word). Stage 2a goes silent
    instead. Two writers alternating on the motors is unknown territory. Not changed: a change needs its own acceptance.
-4. **The mode query is not repeated during the controller's run** (only discovery is). If Unitree's controller is re-activated
-   without a new writer appearing, the run does not notice. Whether its writer disappears on release is unknown: the dry run
-   on the robot will show it (if it stays, both gates refuse, as they should).
+4. **The mode query is repeated during the whole run** (D-075, after the review: every 0.5 s in `g1_posture` and
+   `g1_dds_control`; active, or no answer for 3 s: damping and the end, exit code 5), and the gate's conditions are checked once
+   more just before arming (they were up to 30 s old). During the run, LowCmd traffic is not judged (ours cannot be told from
+   another's); other writers are watched by discovery. Whether Unitree's writer disappears on release is unknown: the dry run
+   on the robot will show it (if it stays, every gate refuses, as it should).
+8. **Known, not changed:** stage 2a prints its two phase messages from its 2 ms loop (a blocked terminal would end it in
+   silence, safe, but against the project's rule); the joint test is supervised on speed, every joint's motion, the tested
+   joint's torque, the state's age and motor faults, not on the torque's rate.
 5. **No torque cap.** `--torque-fraction` is refused with `--deployment` and only lowered the certifier's trip threshold; my
    earlier statement that it caps torques was wrong. The certifier's limits come from the deployment (`certifier.conf`).
 6. **The first commands after the confirmation may be lost** until DDS matches the new writer with the robot's reader; for stage
@@ -177,13 +187,14 @@ feedforward frozen (`safety.hold_feedforward`, off in every deployment); silence
 7. **What loopback cannot show:** the robot's DDS timing and discovery, whether its own controller's writer disappears on
    release, what the firmware does with our commands and after they stop.
 
-## The order of use (docs/HARDWARE_COMMISSIONING.md, unchanged)
+## The order of use (docs/HARDWARE_COMMISSIONING.md)
 1. The robot link up; then `--dry-run` of stage 2a on the robot (asks CheckMode; nothing sent): shows the stream, the mode and
    who writes on rt/lowcmd, before and after the operator releases Unitree's controller.
 2. Stage 2a, damping only, the robot fully supported, feet free.
 3. The separately reviewed command-loss test.
-4. Stages 2b and 3: programs not built (needed first: see 1 above).
-5. Stage 4 with this controller, in the support; stage 5.
+4. Stages 2b and 3: `g1_posture --joint` and `--posture`, the robot hanging, feet free.
+5. Stage 4: `g1_dds_control --hardware --supported-start`, in the support (lowered until the feet carry 50 to 90 %, GROUND,
+   HANDOVER; then lowered in steps; the weight taken by the support again before the end); stage 5.
 
 ## Review checklist (files of this change)
 `humanoid_hw/include/humanoid_hw/launch_gate.hpp`, `src/launch_gate.cpp`, `src/robot_link.cpp`,

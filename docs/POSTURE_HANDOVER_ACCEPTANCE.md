@@ -54,3 +54,10 @@ The whole sequence (limp, damping, joint tests, posture, lowering, GROUND, shado
 with the sensor profile `hardware` (D-071): **standing** at the end in every seed, the handover adding no jump (H3), no posture
 or joint-test fault. Reported besides, not judged: at which share of the weight the hoist carries at the blend the controller
 can take over (the experiment of D-075).
+
+**Added before the acceptance runs (2026-12-18, 20:25), after the independent review (D-075):** the robot's motion controller
+re-enabled during a run (`--motion-mode-at`): `posture_controller_reactivated` (A) and `controller_reactivated_in_shadow` (B, under
+each loss model): exit 5, damping on every slot within 700 ms (the mode is asked every 0.5 s), only damping after, the end as
+for a fault (A: 2 s of the posture stage's damping; B: the controller's last word at once). The controller's refusals now include
+`--hardware` without `--supported-start`.
+

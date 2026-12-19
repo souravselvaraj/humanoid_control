@@ -128,7 +128,8 @@ class PostureSession {
 //          damping gain throughout. Fault: the joint moves more than max_motion from where it started.
 //   Step:  a hold (kp, kd) at the start position for rest_s, then a step of +step to the reference for step_s, back for step_s.
 //          Fault: |predicted torque| beyond tau_max, or the joint further than max_motion from the start.
-// Every tick also: the state's age and motor faults as in PostureSession. After the test, or on a fault: Damping for
+// Every tick also: the state's age and motor faults as in PostureSession, every joint slower than v_abort, and every other joint
+// within max_motion of where it started ("another joint reacting", stage 2b's abort). After the test, or on a fault: Damping for
 // abort_damping_s, then Ended.
 struct JointTestSettings {
   enum class Kind { Pulse, Step } kind = Kind::Pulse;
@@ -140,6 +141,7 @@ struct JointTestSettings {
   double kp = 10.0, kd = 1.0;   // Step gains: kp (0, 20], kd (0, 3]
   double tau_max = 5.0;         // [N m]
   double max_motion = 0.3;      // [rad]
+  double v_abort = 1.5;         // [rad/s], every joint
   double kd_damping = 1.0;      // every other joint, and the fault reaction
   double abort_damping_s = 2.0, max_state_age = 0.010;
 };

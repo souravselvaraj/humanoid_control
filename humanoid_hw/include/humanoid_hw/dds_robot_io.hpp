@@ -1,5 +1,5 @@
 // RobotIO over DDS (M12): the same interface as the MuJoCo backend, for a robot - so far a simulated one - that speaks
-// Unitree's rt/lowstate and rt/lowcmd. SIMULATION ONLY (LowCmdChannel refuses anything but loopback).
+// Unitree's rt/lowstate and rt/lowcmd. Loopback only, unless given a RobotLink (robot build only, after the launch gate; D-074).
 //
 // Threads and ownership (no locks; every hand-over is a triple buffer):
 //   SDK receive thread   StateReceiver: image -> observation; publishes to the control thread and to the writer
