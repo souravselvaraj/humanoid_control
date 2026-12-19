@@ -23,11 +23,13 @@ NAMES, SLOTS = joint_slots()
 LOWER = '0 0 28 0 33 0.375 48 0.375 53 0.48'
 ROPE_K = '3000'
 GROUND_AT, PLANT_S, RUN_S = 34.5, 75.0, 60.0
+SHADOW_ONLY_LOWER = '0 0 28 0 33 0.375 45 0.375 50 0'  # step 5a: lowered as usual, raised back (feet free) from 45 to 50 s
+OBSERVE = os.path.join(ROOT, 'build/release-sdk2/apps/g1_hw_observe')  # read-only recorder (not a robot-build program)
 WEIGHT = 9.81 * 32.1069
 
 
 class S:
-    def __init__(self, name, expect, loss='hold', act=None, fault=None, plant=(), within_ms=None, rehearsal=True, extra=(), note=''):
+    def __init__(self, name, expect, loss='hold', act=None, fault=None, plant=(), within_ms=None, rehearsal=True, extra=(), note='', lower=None, no_handover=False, record=False):
         self.__dict__.update(locals()); del self.__dict__['self']
 
 
@@ -38,14 +40,16 @@ SC = [S(f'normal_{l}', 0, loss=l) for l in LOSSES] + \
      [S(f'ctrl_c_in_blend_{l}', 130, loss=l, act=('HANDOVER:', 0.4, 'ctrl_c'), within_ms=6) for l in LOSSES] + \
      [S(f'stream_lost_in_shadow_{l}', 2, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=14) for l in LOSSES] + \
      [S(f'writer_appears_in_shadow_{l}', 3, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=200) for l in LOSSES] + \
-     [S(f'controller_reactivated_in_shadow_{l}', 5, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=700) for l in LOSSES]
+     [S(f'controller_reactivated_in_shadow_{l}', 5, loss=l, act=('GROUND:', 1.0, 'mark'), within_ms=700) for l in LOSSES] + \
+     [S('shadow_only', 130, act=('READY FOR HANDOVER', 17.0, 'ctrl_c'), within_ms=6, lower=SHADOW_ONLY_LOWER, no_handover=True, record=True,
+        note='step 5a of scripts/lab_session.sh: GROUND, READY, no HANDOVER; the hoist raised until the feet are free; Ctrl-C')]
 
 
 def run(s, k, a):
     base = os.path.abspath(os.path.join(a.out, f'{s.name}_{k}'))
     extra = list(s.plant)
     plant = [f'{a.bin_dir}/apps/g1_dds_plant', '--robot-stream', '--duration', str(PLANT_S), '--log', base, '--witness', base, '--witness-slots', base, '--log-joints', base,
-             '--motion-mode', 'released', '--set', 'simulation.rope=true', '--set', 'simulation.joint_damping=0.5', '--set', 'simulation.joint_friction=0.3', '--set', f'simulation.rope_lowering={LOWER}', '--set', f'simulation.rope_k={ROPE_K}', '--set', 'simulation.rope_above_com=0.4',
+             '--motion-mode', 'released', '--set', 'simulation.rope=true', '--set', 'simulation.joint_damping=0.5', '--set', 'simulation.joint_friction=0.3', '--set', f'simulation.rope_lowering={s.lower or LOWER}', '--set', f'simulation.rope_k={ROPE_K}', '--set', 'simulation.rope_above_com=0.4',
              '--command-loss', s.loss, '20'] + extra
     # Faults that start in the shadow: at a plant time found from the start of the shadow (GROUND typed at GROUND_AT + 1 s).
     if s.name.startswith('stream_lost_in_shadow'): plant += ['--fault', 'silence', str(GROUND_AT + 1.5), '99', '0']
@@ -54,14 +58,17 @@ def run(s, k, a):
     p = subprocess.Popen(plant, stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
     t_plant = time.monotonic()
     time.sleep(0.5)
+    rec = subprocess.Popen([OBSERVE, '--interface', 'lo', '--domain', '77', '--seconds', str(PLANT_S - 2), '--raw', base + '.states.raw'], stdout=open(base + '.observe.txt', 'w'),
+                           stderr=subprocess.STDOUT, cwd=ROOT) if s.record else None
     cmd = [f'{a.bin_dir}/apps/g1_dds_control', '--rehearsal', '--deployment', a.deployment, '--supported-start', '--posture-config', a.config, '--duration', str(RUN_S), '--log', base] + list(s.extra)
     answers = [('confirm', r"Type (\d{4}) and Enter, then the deployment's id \(first 8 characters: (\w{8})\)", lambda m: [m.group(1), m.group(2)]),
                ('ground', r'POSTURE HELD', lambda m: ['GROUND'], t_plant + GROUND_AT),
-               ('handover', r'READY FOR HANDOVER', lambda m: ['HANDOVER'])]
+               ('handover', r'READY FOR HANDOVER', lambda m: ['HANDOVER'])][:2 if s.no_handover else 3]
     actions = [(n, rx, 0.0, 'noop') for n, rx in (('posture_seen', 'POSTURE STAGE'), ('ground_seen', 'GROUND:'), ('blend_seen', 'HANDOVER:'), ('controller_seen', 'CONTROLLER:'))]
     if s.act: actions.append(('act', s.act[0], s.act[1], 'noop' if s.act[2] == 'mark' else s.act[2]))
     code, out, info = pty_run(['scripts/start_controller.sh'] + cmd, ROOT, answers, actions, timeout=PLANT_S + 30)
     p.wait(timeout=PLANT_S + 60)
+    if rec: rec.wait(timeout=60)
     json.dump(dict(exit=code, output=out, info=info, plant=plant, cmd=cmd, t_plant_ns=int(t_plant * 1e9)), open(base + '.run.json', 'w'), indent=1)
 
 
@@ -123,6 +130,13 @@ def judge(s, k, a):
                 if ms > s.within_ms: bad.append(f'H6 damping {ms:.1f} ms after the event (allowed {s.within_ms})')
                 if not damp[d[0]:].all(): bad.append('H6 something else than damping after the first damping')
         low = sup['base_z'][sup['t'] >= 2.0].min(); facts += f', lowest base {low:.3f} m'
+        if s.no_handover:  # 5a: the feet carried weight in the shadow, and were free again at the Ctrl-C
+            if 'handover' in info or 'controller_seen' in info or 'blend_seen' in info: bad.append('5a a handover happened')
+            if 'act' in info:
+                ta = plant_t(info['act']); feet = sup['fz_left'] + sup['fz_right']
+                fa = np.interp(ta, sup['t'], feet) / WEIGHT; fmax = feet[(sup['t'] > GROUND_AT) & (sup['t'] < 45.0)].max() / WEIGHT
+                facts += f', feet {100 * fmax:.0f} % in the shadow, {100 * fa:.0f} % at the Ctrl-C'
+                if fa > 0.05: bad.append(f'5a the feet still carried {100 * fa:.0f} % at the Ctrl-C')
         if low < 0.45: bad.append(f'H6 the robot fell to {low:.3f} m')
     if r['exit'] != s.expect: bad.append(f"exit {r['exit']} instead of {s.expect}")
     end = re.search(r'supported start: ([^\n]*)', r['output'])

@@ -1,26 +1,32 @@
 #!/usr/bin/env python3
 """Rehearses scripts/lab_session.sh (steps 0 to 4) on loopback against the simulated robot hanging from its hoist, its mode service
 answering "ai" with nobody writing (as in Developer Mode): an operator presses Enter at every step, types each program's code and
-word, and skips step 5 (the supported start has its own test series). Judged from the session's own records; the simulated robot's
-witness is kept beside them. Usage: scripts/lab_session_rehearsal.py
+word, and skips steps 5a and 5b (the supported start has its own test series: scripts/handover_test.py). --only P,Q runs
+only the steps whose titles begin with one of them (the simulated robot then lives 180 s, not 600). Judged from the session's own records; the simulated robot's
+witness is kept beside them. --ctrl-c: Ctrl-C at the first step's prompt (it must not start the step) and during stage 3's hold
+(damping must be the simulated robot's last command; ENDED and the posture log must still be written, through tee -i).
+Usage: scripts/lab_session_rehearsal.py [--only 1.,4.] [--ctrl-c]
 """
 import glob, os, pty, re, select, signal, subprocess, sys, time
 
 sys.dont_write_bytecode = True
-from witness_logs import load_witness_slots
+ONLY = tuple(sys.argv[sys.argv.index('--only') + 1].split(',')) if '--only' in sys.argv else ()  # e.g. 1.,4.: only those steps
+CTRL_C = '--ctrl-c' in sys.argv
+from witness_logs import load_witness_slots, commands, joint_slots
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 base = os.path.join(ROOT, 'bench_results/d75/lab_session_rehearsal')
 os.makedirs(os.path.dirname(base), exist_ok=True)
-plant = subprocess.Popen([os.path.join(ROOT, 'build/robot/apps/g1_dds_plant'), '--robot-stream', '--duration', '600', '--motion-mode', 'ai', '--witness-slots', base,
+plant = subprocess.Popen([os.path.join(ROOT, 'build/robot/apps/g1_dds_plant'), '--robot-stream', '--duration', '180' if ONLY else '600', '--motion-mode', 'ai', '--witness-slots', base,
                           '--set', 'simulation.rope=true', '--set', 'simulation.rope_k=3000', '--set', 'simulation.rope_above_com=0.4', '--set', 'simulation.joint_damping=0.5',
-                          '--set', 'simulation.joint_friction=0.3'], stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
+                          '--set', 'simulation.joint_friction=0.6'], stdout=open(base + '.plant.txt', 'w'), stderr=subprocess.STDOUT, cwd=ROOT)
 time.sleep(1.0)
 env = dict(os.environ, REHEARSAL='1')
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(ROOT); os.execve('/bin/bash', ['bash', 'scripts/lab_session.sh', 'lo'], env)
 out, pos_step, pos_type, t_end = '', 0, 0, time.monotonic() + 1500
+prompt_interrupted, hold_interrupted = False, False
 while time.monotonic() < t_end:
     r, _, _ = select.select([fd], [], [], 0.1)
     if r:
@@ -30,8 +36,12 @@ while time.monotonic() < t_end:
         out += chunk
     m = re.compile(r'================ ([^\n]*)\n[^\n]*\nEnter runs it, s skips it, q ends the session: ').search(out, pos_step)
     if m:
-        pos_step = m.end(); answer = 's' if m.group(1).startswith('5.') else ''
+        pos_step = m.end(); answer = 's' if (m.group(1)[0] == '5' or (ONLY and not m.group(1).startswith(ONLY))) else ''
+        if CTRL_C and not prompt_interrupted:  # Ctrl-C at the prompt: asked again, nothing started
+            prompt_interrupted = True; time.sleep(0.5); os.write(fd, b'\x03'); print('step:', m.group(1)[:60], '-> Ctrl-C', flush=True); time.sleep(1.5)
         time.sleep(0.5); os.write(fd, (answer + '\r').encode()); print('step:', m.group(1)[:60], '->', answer or 'Enter', flush=True)
+    if CTRL_C and not hold_interrupted and out.count('  held: ') >= 3:  # Ctrl-C during stage 3's hold
+        hold_interrupted = True; os.write(fd, b'\x03'); print('   Ctrl-C in the hold', flush=True)
     m = re.compile(r'Type (\d{4}) and Enter, then (.+?) and Enter').search(out, pos_type)
     if m:
         pos_type = m.end(); time.sleep(0.3)
@@ -47,16 +57,27 @@ try:
         if not chunk: break
         out += chunk.decode(errors='replace')
 except OSError: pass
-plant.wait(timeout=1000)  # its witness is written at its regular end (600 s)
+plant.wait(timeout=1000)  # its witness is written at its regular end
 open(base + '.session.txt', 'w').write(out)
 D = sorted(glob.glob(os.path.join(ROOT, 'bench_results/rehearsal_session_*')))[-1]
-checks = {'dry run as found: refused (mode active)': 'the robot\'s motion controller is active' in open(D + '/dryrun_found.txt').read(),
-          'release: RELEASED': 'RELEASED' in open(D + '/release.txt').read(),
-          'dry run after the release: READY': 'DRY RUN, READY' in open(D + '/dryrun_released.txt').read(),
-          'stage 2a: the full time': 'time is up' in open(D + '/stage2a.txt').read()}
+def has(name, text):
+    return os.path.exists(D + '/' + name) and text in open(D + '/' + name).read()
+checks = {k: has(f, t) for k, f, t in (('dry run as found: refused (mode active)', 'dryrun_found.txt', 'the robot\'s motion controller is active'),
+                                        ('release: RELEASED', 'release.txt', 'RELEASED'), ('dry run after the release: READY', 'dryrun_released.txt', 'DRY RUN, READY'),
+                                        ('stage 2a: the full time', 'stage2a.txt', 'time is up')) if os.path.exists(D + '/' + f) or not ONLY}
 for f in sorted(glob.glob(D + '/2b_*.txt')):
     if f.endswith('.observe.txt'): continue
     checks['stage 2b ' + os.path.basename(f)[3:-4] + ': done'] = 'ENDED: done' in open(f).read()
-checks['stage 3: done'] = 'ENDED: done' in open(D + '/stage3.txt').read()
+if os.path.exists(D + '/stage3.txt') or not ONLY:
+    checks['stage 3: done'] = has('stage3.txt', 'ENDED: stopped by the operator' if CTRL_C else 'ENDED: done')
+    checks['stage 3: the hold shown with every joint settled'] = has('stage3.txt', 'settled yes')
+if CTRL_C:
+    first = out.find('Enter runs it'); started = min([i for i in (out.find('# g1_'), out.find('THE ROBOT')) if i >= 0] or [len(out)])
+    checks['Ctrl-C at a prompt: asked again, nothing started before the answer'] = '(interrupted: nothing started)' in out[:started] and \
+        (bool(ONLY and not '0.'.startswith(ONLY)) and not os.path.exists(D + '/dryrun_found.txt') or not ONLY)  # step 0 skipped after it
+    checks['Ctrl-C in the hold: the posture log written'] = os.path.exists(D + '/stage3.posture.csv')
+    names, slots = joint_slots(); c = commands(load_witness_slots(base + '.witness_slots.bin'), slots)
+    last = slice(-5, None)
+    checks['Ctrl-C in the hold: the last 5 commands damping (kp 0, kd > 0, tau 0)'] = bool((c['kp'][last] == 0).all() and (c['kd'][last] > 0).all() and (c['tau'][last] == 0).all())
 for k, v in checks.items(): print(('PASS ' if v else 'FAIL ') + k)
 print('session records in', D)

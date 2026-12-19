@@ -20,12 +20,12 @@ finish() { (cd "$D" && sha256sum -- * > SHA256SUMS 2>/dev/null); echo; echo "eve
 trap 'echo; echo "ended by the operator"; finish 130' INT
 echo "=== the robot as it is (its own controller running, as usual); nobody near it needs to do anything. About 45 s."
 echo; echo "--- 1. listening, 10 s: who writes on rt/lowcmd, and do commands arrive (sends nothing)"
-$B/g1_hw_ownership --interface "$IFACE" --domain "$DOMAIN" --seconds 10 | tee "$D/ownership.txt"
+$B/g1_hw_ownership --interface "$IFACE" --domain "$DOMAIN" --seconds 10 | tee -i "$D/ownership.txt"
 echo; echo "--- 2. the state stream, 10 s (sends nothing)"
 $B/g1_hw_observe --interface "$IFACE" --domain "$DOMAIN" --seconds 10 --raw "$D/states.raw" > "$D/states.txt" 2>&1 || { echo "STOP: no usable states"; finish 1; }
 grep -E "interval between|faults now" "$D/states.txt" | tail -2
 echo; echo "--- 3. the dry run (asks the motion controller's mode; no writer, no command); expected: refused, about 20 s"
-$RB/g1_stage2a_damping --config "$CONF" "${MODE[@]}" --dry-run --log "$D/dryrun" < /dev/null 2>&1 | tee "$D/dryrun.txt"
+$RB/g1_stage2a_damping --config "$CONF" "${MODE[@]}" --dry-run --log "$D/dryrun" < /dev/null 2>&1 | tee -i "$D/dryrun.txt"
 code=${PIPESTATUS[0]}
 echo; case $code in
   0) echo "RESULT: READY (every condition held: no other writer, the motion controller reported released). Nothing was sent." ;;

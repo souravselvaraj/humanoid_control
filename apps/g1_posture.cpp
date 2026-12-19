@@ -319,6 +319,11 @@ int main(int argc, char** argv) try {
   std::atomic<int> announce{-1};
   std::atomic<const char*> announce_reason{""};
   std::atomic<bool> announcer_quit{false};
+  // During the hold, once a second: the joint furthest from the target (settled needs every joint within settled_error): a joint
+  // that friction keeps away from it shows here, by name, before stage 4 depends on it.
+  std::atomic<bool> holding{false}, held_settled{false};
+  std::atomic<double> held_error{0.0};
+  std::atomic<int> held_joint{0};
   std::thread announcer;
   struct Joiner {  // joins the message thread on every way out, also an exception (else: no last damping, D-075 review)
     std::atomic<bool>& quit;
@@ -329,11 +334,18 @@ int main(int argc, char** argv) try {
     }
   } joiner{announcer_quit, announcer};
   announcer = std::thread([&] {
+    std::int64_t next_held = 0;
     while (!announcer_quit.load()) {
       const int a = announce.exchange(-1);
       if (a >= 0) {
         std::printf("%s: %s\n", hw::postureName(static_cast<hw::PosturePhase>(a)), announce_reason.load());
         std::fflush(stdout);
+      }
+      if (holding.load() && hw::monotonicNs() >= next_held) {
+        std::printf("  held: furthest from the target %.3f rad at %s; settled %s (every joint within %.2f rad)\n", held_error.load(),
+                    robot.jointNames()[static_cast<std::size_t>(held_joint.load())].c_str(), held_settled.load() ? "yes" : "NO", ps.settled_error);
+        std::fflush(stdout);
+        next_held = hw::monotonicNs() + 1000000000;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
@@ -364,6 +376,13 @@ int main(int argc, char** argv) try {
     else joint_test->tick(t, have, age, motor_fault, obs.joints, cmd);
     const hw::PosturePhase phase = posture ? posture->phase() : joint_test->phase();
     if (phase == hw::PosturePhase::Ended || t > kMaxRun) break;
+    if (posture) {  // the hold's display (no allocation: a reduction over an expression)
+      Eigen::Index worst = 0;
+      held_error.store((target - obs.joints.q).cwiseAbs().maxCoeff(&worst));
+      held_joint.store(static_cast<int>(worst));
+      held_settled.store(posture->settled());
+      holding.store(phase == hw::PosturePhase::Hold);
+    }
     io.write(cmd);
     if (rows.size() < rows.capacity())
       rows.push_back({t, posture ? posture->maxError() : std::abs(obs.joints.q(js.joint) - cmd.q_des(js.joint)),

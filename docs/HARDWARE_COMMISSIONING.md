@@ -71,7 +71,7 @@ controller's mode (CheckMode), creates no writer, sends no command, and reports 
 controller running it is expected to refuse. It shows the controller's name as CheckMode reports it, its writer as discovery
 names it, and the rate of its commands: what the release must change before stage 2a. The release itself is not authorized.
 
-## The release in Developer Mode (program built 2026-12-19 for review; running it NOT yet authorized)
+## The release in Developer Mode (program built 2026-12-19; run by the owner on 2026-12-19, released at the first attempt)
 Measured: Developer Mode (switched with the remote) stops the robot's controller's commands, but its mode service still answers
 "ai", and every gate refuses. `build/robot/apps/g1_release_mode --hardware --interface IFACE`, run by the operator with the robot
 hanging in its support, feet free, in Developer Mode: checks that nobody writes and no LowCmd arrives, asks for the code and
@@ -130,23 +130,44 @@ gravity compensation explained by the measured friction and zero offsets. **Abor
 ## Stage 4: standing and load transfer, supported (program: the robot build's `g1_dds_control --hardware --supported-start`, D-075)
 **Program:** `scripts/start_controller.sh build/robot/apps/g1_dds_control --hardware --interface IFACE --deployment
 humanoid_examples/humanoid_g1/deployment/laptop_v3 --supported-start --posture-config .../posture.conf --duration 120 --log
-PREFIX`. Typed: the code and the deployment's id (the posture stage starts, the robot hanging, feet free); GROUND once POSTURE HELD
-is shown and the support has been lowered until the feet stand on the floor (GROUND typed earlier is harmless: READY waits for the
-window below);
-HANDOVER once READY FOR HANDOVER is shown, which needs the feet to carry 50 to 90 % of the weight (shown once a second while the
-support is lowered: stop lowering inside that range; with more on the support the controller cannot take over, with less the
-posture stage cannot balance the robot, D-075). Then the controller stands; the support is lowered further in steps towards
-slack. **How a run ends is OPEN (D-075):** every end is damping (warned at 30, 15 and 5 s); with the support slack the robot drops
-by the slack length, and taking the weight back with the support while the controller stands fails in simulation above about half
-the weight (the estimator and the controller lose the robot, the supervisor damps after a jump of up to 98 N m in one tick). A
-reverse handover to the posture stage is needed first; not built. **Stage 4 is therefore not ready for the robot.**
+PREFIX`, in the lab session as steps 5a and 5b of `scripts/lab_session.sh`. Typed: the code and the deployment's id (the posture
+stage starts, the robot hanging, feet free); GROUND once POSTURE HELD is shown and the support has been lowered until the feet
+stand on the floor (GROUND typed earlier is harmless: READY waits for the window below); HANDOVER once READY FOR HANDOVER is shown,
+which needs the feet to carry 50 to 90 % of the weight (stop lowering inside that range; with more on the support the controller
+cannot take over, with less the posture stage cannot balance the robot, D-075). Once a second the terminal shows the joint
+furthest from the standing posture (POSTURE HELD needs every joint within settled_error, 0.08 rad), the feet's share while the
+support is lowered, and after GROUND the readiness condition still missing.
+**How a run ends (decided 2026-12-19 for the lab session, replacing the reverse handover as a prerequisite):** every end is
+damping (warned at 30, 15 and 5 s). So after HANDOVER the support is lowered only until it just carries nothing, and stays
+**nearly taut**; it is **never raised while the controller runs** (taking the weight back with the support while the controller
+stands fails in simulation above about half the weight: the estimator and the controller lose the robot, a jump of up to 98 N m in
+one tick, D-075). Damping at the end then lets the robot sink into the support by its slack plus the support's own stretch under
+the whole weight. Simulated (`g1_commissioning_sim --end-damping-at 50`, seed 5103, hoist 3 000 N/m attached 0.4 m above the
+centre of mass, damping kd 2 as the deployment's certifier, after the controller stood 8 s on its own, the hoist lowered 0.41 to 0.48 m, i.e. just slack (0 N) to about 0.07 m of slack):
+the base sank 0.095 to 0.159 m, growing one to one with the slack; the hoist's peak 281 to 292 N (89 to 93 % of the weight: no load
+above the weight); the largest tilt 0.26 to 0.30 rad. At zero slack the 0.095 m are the hoist's stretch under the weight (292 N at
+3 000 N/m): **the lab support's stiffness sets that part** (unknown). The reverse handover (back to the posture stage before the end) stays the better end; not built.
+**Step 5a, the shadow only (no HANDOVER):** the same run up to READY FOR HANDOVER; then the support raised until the feet are free
+(only the posture stage's joint PD runs: no estimator or controller acts), and Ctrl-C. Recorded beside it (`g1_hw_observe`, host
+monotonic clock as the controller's `ticks.csv` `start_ns`). Checked before 5b: `g1_estimator_replay stage4_shadow.raw
+--deployment .../laptop_v3 --assume standing --from S --until S` over the time the feet stood (the legs' tilt against the IMU's:
+stage 1b's check, which was never run, D-071); the shadow controller's plans accepted (`stage4_shadow.mpc.csv`); the feet's
+share as shown against what the support person saw.
 Readiness, every transition and its abort: `humanoid_hw/handover.hpp`; acceptance on loopback: `docs/POSTURE_HANDOVER_ACCEPTANCE.md`.
-**Prerequisites:** 3; the standing read-only session (stage 1b), which shows the legs' tilt against the IMU and the joints' zeros
-as a whole; the end of a run solved (above). **What:** the feet put on a level floor while the support carries the weight; the
-handover with the feet carrying 50 to 90 % (the controller cannot stand with more than about half the weight on the support,
-D-075); then the support lowered in steps to slack, the controller standing. **Passes if:** at each step the estimated tilt within 0.02 rad of the legs' and the IMU's, no foot gated by the
-estimator, no supervisor fault, the support taking the weight back without a jump. **Abort:** any damping, any foot lifting, a
-tilt over 0.05 rad. **Damping from this state** is tested once on purpose, with the support ready to catch the robot.
+**Prerequisites:** 3 with every joint settled (its hold shows the furthest joint once a second); 5a's checks; Unitree's motor
+limits (OPEN: `laptop_v3` uses the lower ankle limit); **the supervisor's hold gains reduced to what 2b shows safe (OPEN):** after
+HANDOVER a hold-type fault (stale policy, controller failures, a joint at its limit, ...) commands kp 300, kd 5 N m/rad on all 23
+joints, wrists included, the feedforward dropped in one tick (SafetySettings defaults; `certifier.conf` admits kp up to 300
+for it; Unitree's examples use 40 to 100); never run on the robot; 2b and 3 stay at 150 or below. Stage 1b (standing under
+Unitree's controller, never run): its check, the legs' tilt against the IMU, done instead by 5a's replay (PROPOSED).
+**Passes if:** READY FOR HANDOVER reached; at each step the estimated tilt within 0.02 rad of the legs' and the IMU's; no foot
+gated by the estimator; no supervisor fault; the controller standing (CONTROLLER: standing). **Abort:** any damping before the end,
+any foot lifting, a tilt over 0.05 rad. **Damping from this state** happens at every end (above).
+**Changed on 2026-12-19 for the lab session, each the owner's decision (PROPOSED, not approved):** (1) the end of a run: the support
+kept nearly taut and never raised while the controller runs, instead of a reverse handover; this drops the pass criterion "the
+support taking the weight back without a jump", which that rule forbids; (2) stage 1b replaced by 5a's replay; (3) the shadow-only
+run 5a before the first handover; (4) whether the kp 300 hold may act on the robot in 5b, or 5b waits for a hardware fallback
+profile (stage 4 then ends at 5a).
 
 ## Stage 5: stepping in place, supported (no program yet)
 **Prerequisites:** 4, and a review of stages 1 to 4 against the simulation. **What:** stepping in place for 10 s, then 60 s, the

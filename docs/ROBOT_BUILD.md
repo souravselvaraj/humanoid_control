@@ -267,5 +267,37 @@ the tool sent no LowCmd. Not run on the robot.
 damping). In none was a command sent after the freeze. Run 0: the last command arrived 0.036 ms after the test froze the program
 (already on its way; the criterion allows 0). Runs 1 and 2: W5 found two commands 0.85 and 0.97 ms apart, 1.4 s and 2.0 s BEFORE
 the freeze: a tick about 1 ms late followed by the next on the loop's fixed grid; identical damping commands. The criteria are
-kept; these runs count as failures. In the previous round (`2715b5b`) the same scenario passed 3 of 3; the damping loop has not
-changed since, so the jitter is attributed to the laptop at that hour (memory nearly full), not shown by a paired run.
+kept; these runs count as failures. **Cause not established** (an earlier version of this note blamed "the laptop at that hour":
+unsupported). The three ran consecutively, 15:42:28 to 15:43:42, while nothing of mine ran beside them (my compile and four
+simulations had ended at 15:30). The mechanism: a tick more than 1 ms but less than 2 ms late is not a reset (only more than a
+period is), so the next tick on the fixed grid follows it by less than 1 ms. That is the loop's design under scheduling jitter
+beyond 1 ms. In the previous round (`2715b5b`) the scenario passed 3 of 3. Pending: the scenario alone, repeated, on an idle
+laptop.
+
+### The lab session (2026-12-19, for 2026-12-20; `scripts/lab_session.sh`, rehearsal `scripts/lab_session_rehearsal.py`)
+One script, run by the owner, one step at a time (Enter, s skips, q ends), every program behind its own gate and typed
+confirmation: 0 dry run; 1 Developer Mode (remote), `g1_release_mode`, dry run READY; 2 stage 2a and 20 s recorded without
+commands; 3 stage 2b (left knee pulse and step, left ankle pitch pulse and step, left hip pitch pulse), each recorded beside; 4
+stage 3 (20 s hold); 5a stage 4 in the shadow only (no HANDOVER; the support raised, Ctrl-C), recorded beside, replayed before 5b;
+5b stage 4 with HANDOVER, recorded beside. **Display added for it** (no change to any decision, command or gate): `g1_posture`
+prints during the hold, once a second, the joint furthest from the target and whether every joint is within settled_error;
+`g1_dds_control --supported-start` prints, once a second from 5 s on until the blend, the furthest joint, the feet's share while
+the support is lowered, and after GROUND the readiness condition still missing. Values from the 2 ms loop through atomics
+(reductions over Eigen expressions, no allocation); the printing on the existing message threads. Reason: POSTURE HELD (and so the
+request for GROUND) needs every joint within 0.08 rad; a low-gain arm joint held off by friction (wrist kp 10: 0.8 N m of
+friction is 0.08 rad) would otherwise leave the operator without a word until the run's end.
+**Rehearsal on loopback:** steps 0 to 4 against the simulated robot hanging from its hoist (mode service "ai", nobody writing):
+every step started, took its typed words and ended as expected; dry run refused as found, RELEASED, dry run READY, stage 2a the
+full time, the five joint tests done. **Stage 3 refused to start in both full rehearsals** ("a joint is too far from the standing
+posture": both hip yaws at their limits, 2.758 rad): in the simulated robot both hip yaws crept outward, 0.15 rad in the first
+90 s, then about 0.7 rad per minute; unpowered joints moved at the same rates with frictionloss 0.3 and 0.6 N m (the left wrist
+roll about 0.056 rad/s in both). **Why is open:** either the friction is not effective in this plant, or it is MuJoCo's soft
+friction, whose creep below the threshold does not depend on the threshold; a run without friction tells them apart (pending).
+**The real robot's joints did not move:** the hip yaws by less than 0.3 mrad from 14:45 to 15:16 on 2026-12-19, motors off
+(mode 0) from 14:52 (`bench_results/robot_dryrun_20261219_*`); hanging near their gravity equilibrium they carried little load,
+so this says nothing about the size of their friction. The refusal is the gate's check working. Stage 3 from a fresh simulated
+robot through the same script (`--only 1.,4.`): RELEASED, READY, the posture held 20 s, every joint settled (the shoulder
+pitches furthest, 0.039 rad: kp 30 against about 1.3 N m of arm gravity). **This does not show that the posture settles under
+the real robot's static friction** (the simulated friction did nothing measurable): the arm joints' steps in 2b do. Steps 5a and 5b are not rehearsed through
+this script (its simulated robot cannot lower the hoist on cue); the supported start's own series: `scripts/handover_test.py`.
+

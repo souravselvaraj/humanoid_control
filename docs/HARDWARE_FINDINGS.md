@@ -156,4 +156,8 @@ released, every condition of stage 2a's gate holding within 2 s; nothing sent (`
 The recording: every motor in mode 0, all joints still, no fault code, 28 to 39 C, 48.7 V, the stream as before (1 052.6 per s).
 **So on this robot exclusive low-level control takes Developer Mode (the remote) AND the release through the mode service.**
 Back to normal: a reboot (not yet tried; SelectMode's name for the G1 is unknown).
+**Joints with the motors off (from the three dry runs of 2026-12-19, 14:45 to 15:16, the robot hanging, motors in mode 0 from
+14:52):** no joint moved by more than 2 mrad over the 31 minutes; the hip yaws by less than 0.3 mrad. Hanging near their gravity
+equilibrium the joints carried little load: this does not measure their friction (the simulated robot's joints creep instead:
+`docs/ROBOT_BUILD.md`, the lab session).
 

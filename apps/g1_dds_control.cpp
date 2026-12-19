@@ -551,6 +551,11 @@ int main(int argc, char** argv) try {
   apps::FootLoadEstimate feet(robot, q_nominal);  // the feet's share of the weight, from the knees' torques (readiness and display)
   apps::EstimatorReadiness estimator_ready;
   std::atomic<double> feet_share{0.0};
+  // Once a second for the operator, until the blend: the joint furthest from the standing posture (settled needs every joint within
+  // settled_error, else POSTURE HELD never comes) and, after GROUND, the readiness condition that is missing.
+  std::atomic<double> posture_error{0.0};
+  std::atomic<int> posture_joint{0};
+  std::atomic<const char*> waiting_for{""};
   // Nothing in the control loop allocates, blocks or prints for the supported start: the controller is initialized by a thread
   // made here that waits for GROUND; the operator's messages are printed by another one that watches `announce`.
   std::atomic<bool> init_request{false}, init_done{false}, init_quit{false};
@@ -602,6 +607,7 @@ int main(int argc, char** argv) try {
     announcer = std::thread([&] {
       int last = 0, warned = 1000;
       std::int64_t next_share = 0;
+      const std::int64_t show_from = hw::monotonicNs() + 5000000000LL;  // the ramp and the start of the move first
       while (!announcer_quit.load()) {
         // The run's end is damping in every phase: announced, so that the support carries the robot by then (D-075 review).
         const double left = remaining_s.load();
@@ -611,9 +617,18 @@ int main(int argc, char** argv) try {
             std::printf("THE RUN ENDS IN %d s WITH DAMPING: take the robot's weight with the support now (Ctrl-C ends it at once).\n", w);
             std::fflush(stdout);
           }
-        // While the support is being lowered (after POSTURE HELD, before the blend): the feet's estimated share, once a second.
-        if ((last == 1 || last == 2 || last == 10 + static_cast<int>(hw::HandoverPhase::Shadow)) && hw::monotonicNs() >= next_share) {
-          std::printf("  the feet carry about %.0f %% of the weight (estimated from the knees; the handover needs 50 to 90 %%)\n", 100.0 * feet_share.load());
+        // Until POSTURE HELD (after the ramp's 5 s): how far the furthest joint still is. While the support is being lowered (after
+        // POSTURE HELD, before the blend): the feet's estimated share and, after GROUND, what readiness still lacks; once a second.
+        const bool lowering = last == 1 || last == 2 || last == 10 + static_cast<int>(hw::HandoverPhase::Shadow);
+        if ((last == 0 || lowering) && hw::monotonicNs() >= next_share && hw::monotonicNs() >= show_from) {
+          if (lowering)
+            std::printf("  the feet carry about %.0f %% of the weight (estimated from the knees; the handover needs 50 to 90 %%)", 100.0 * feet_share.load());
+          else
+            std::printf("  posture:");
+          std::printf(" | furthest joint %s %.3f rad from the posture (needs %.2f)", robot.jointNames()[static_cast<std::size_t>(posture_joint.load())].c_str(),
+                      posture_error.load(), posture_settings.settled_error);
+          if (last == 2 || last == 10 + static_cast<int>(hw::HandoverPhase::Shadow)) std::printf(" | not ready: %s", waiting_for.load());
+          std::printf("\n");
           std::fflush(stdout);
           next_share = hw::monotonicNs() + 1000000000;
         }
@@ -692,6 +707,11 @@ int main(int argc, char** argv) try {
       const bool motor_fault = (io.link().faults & hw::kStateMotorFault) != 0;
       posture->tick(t, true, age, motor_fault, obs.joints, cmd_posture);
       feet_share.store(feet.update(cmd_posture, obs.joints, 0.002));
+      {  // the operator's display (no allocation: a reduction over an expression)
+        Eigen::Index worst = 0;
+        posture_error.store((posture_settings.target - obs.joints.q).cwiseAbs().maxCoeff(&worst));
+        posture_joint.store(static_cast<int>(worst));
+      }
       obs_c = obs;  // same sizes: no allocation
       obs_c.t_ns -= t_ground_ns;
       if (init_done.load() && !controller_running) {  // the helper thread has finished: the controller is this thread's again
@@ -715,6 +735,7 @@ int main(int argc, char** argv) try {
       in.handover = g_handover.exchange(false) || (handover_when_ready && handover.ready());
       const hw::HandoverPhase before = handover.phase();
       row.w = handover.tick(t, in);
+      waiting_for.store(handover.reason());
       if (handover.initializeNow()) {  // GROUND accepted: the controller and the EKF from the measured state now
         g_ask_ground = false;
         t_ground = t;

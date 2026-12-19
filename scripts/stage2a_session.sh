@@ -27,7 +27,7 @@ $RB/g1_stage2a_damping --config "$CONF" "${MODE[@]}" --dry-run --log "$D/dryrun"
 code=$?; tail -3 "$D/dryrun.txt"
 [ $code -eq 0 ] || { echo "STOP: not READY (see $D/dryrun.txt): nothing will be sent"; finish 1; }
 echo; echo "=== 2. STAGE 2a: damping only. The robot hanging, feet free, the stop holder ready. Type the code, then DAMPING ONLY."
-$RB/g1_stage2a_damping --config "$CONF" "${MODE[@]}" --log "$D/stage2a" 2>&1 | tee "$D/stage2a.txt"
+$RB/g1_stage2a_damping --config "$CONF" "${MODE[@]}" --log "$D/stage2a" 2>&1 | tee -i "$D/stage2a.txt"
 code=${PIPESTATUS[0]}
 echo; echo "=== 3. after the end: 20 s of recording (what the joints do without commands; nothing is sent)"
 $B/g1_hw_observe --interface "$IFACE" --domain "$DOMAIN" --seconds 20 --raw "$D/after.raw" > "$D/after.txt" 2>&1
