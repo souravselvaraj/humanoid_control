@@ -146,7 +146,11 @@ the whole weight. Simulated (`g1_commissioning_sim --end-damping-at 50`, seed 51
 centre of mass, damping kd 2 as the deployment's certifier, after the controller stood 8 s on its own, the hoist lowered 0.41 to 0.48 m, i.e. just slack (0 N) to about 0.07 m of slack):
 the base sank 0.095 to 0.159 m, growing one to one with the slack; the hoist's peak 281 to 292 N (89 to 93 % of the weight: no load
 above the weight); the largest tilt 0.26 to 0.30 rad. At zero slack the 0.095 m are the hoist's stretch under the weight (292 N at
-3 000 N/m): **the lab support's stiffness sets that part** (unknown). The reverse handover (back to the posture stage before the end) stays the better end; not built.
+3 000 N/m): **the lab support's stiffness sets that part** (unknown). Stiffer supports (same run, the handover with the hoist
+carrying about 30 %; `bench_results/d75/end_damping_k*`): 10 000 N/m with 0, 1, 3 cm of slack: sank 3.0, 3.8, 5.9 cm, peak 95 % of
+the weight, tilt up to 0.20 to 0.23 rad; 30 000 N/m: sank 1.2, 2.0, 4.2 cm, peak 95, 95, **116 %** (3 cm of slack on a stiff
+strap catches the robot with more than its weight), tilt 0.18 to 0.21 rad. The controller took over at 31.0 s in every case. The
+handover window (feet 50 to 90 %) is 0.4 W/k of hoist travel plus the legs' own give: 4 mm at 30 000 N/m, 13 mm at 10 000 N/m. The reverse handover (back to the posture stage before the end) stays the better end; not built.
 **Step 5a, the shadow only (no HANDOVER):** the same run up to READY FOR HANDOVER; then the support raised until the feet are free
 (only the posture stage's joint PD runs: no estimator or controller acts), and Ctrl-C. Recorded beside it (`g1_hw_observe`, host
 monotonic clock as the controller's `ticks.csv` `start_ns`). Checked before 5b: `g1_estimator_replay stage4_shadow.raw

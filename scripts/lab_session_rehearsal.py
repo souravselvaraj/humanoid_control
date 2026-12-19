@@ -38,7 +38,9 @@ while time.monotonic() < t_end:
     if m:
         pos_step = m.end(); answer = 's' if (m.group(1)[0] == '5' or (ONLY and not m.group(1).startswith(ONLY))) else ''
         if CTRL_C and not prompt_interrupted:  # Ctrl-C at the prompt: asked again, nothing started
-            prompt_interrupted = True; time.sleep(0.5); os.write(fd, b'\x03'); print('step:', m.group(1)[:60], '-> Ctrl-C', flush=True); time.sleep(1.5)
+            # Ctrl-C, then Enter: the Enter must NOT start the step (asked again); then the scripted answer
+            prompt_interrupted = True; time.sleep(0.5); os.write(fd, b'\x03'); time.sleep(0.5); os.write(fd, b'\r')
+            print('step:', m.group(1)[:60], '-> Ctrl-C, Enter', flush=True); time.sleep(1.5)
         time.sleep(0.5); os.write(fd, (answer + '\r').encode()); print('step:', m.group(1)[:60], '->', answer or 'Enter', flush=True)
     if CTRL_C and not hold_interrupted and out.count('  held: ') >= 3:  # Ctrl-C during stage 3's hold
         hold_interrupted = True; os.write(fd, b'\x03'); print('   Ctrl-C in the hold', flush=True)
@@ -73,7 +75,7 @@ if os.path.exists(D + '/stage3.txt') or not ONLY:
     checks['stage 3: the hold shown with every joint settled'] = has('stage3.txt', 'settled yes')
 if CTRL_C:
     first = out.find('Enter runs it'); started = min([i for i in (out.find('# g1_'), out.find('THE ROBOT')) if i >= 0] or [len(out)])
-    checks['Ctrl-C at a prompt: asked again, nothing started before the answer'] = '(interrupted: nothing started)' in out[:started] and \
+    checks['Ctrl-C then Enter at a prompt: asked again, nothing started'] = '(interrupted: nothing started; asked again)' in out[:started] and \
         (bool(ONLY and not '0.'.startswith(ONLY)) and not os.path.exists(D + '/dryrun_found.txt') or not ONLY)  # step 0 skipped after it
     checks['Ctrl-C in the hold: the posture log written'] = os.path.exists(D + '/stage3.posture.csv')
     names, slots = joint_slots(); c = commands(load_witness_slots(base + '.witness_slots.bin'), slots)

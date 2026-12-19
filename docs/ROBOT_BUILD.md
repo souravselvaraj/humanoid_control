@@ -298,6 +298,36 @@ friction, whose creep below the threshold does not depend on the threshold; a ru
 so this says nothing about the size of their friction. The refusal is the gate's check working. Stage 3 from a fresh simulated
 robot through the same script (`--only 1.,4.`): RELEASED, READY, the posture held 20 s, every joint settled (the shoulder
 pitches furthest, 0.039 rad: kp 30 against about 1.3 N m of arm gravity). **This does not show that the posture settles under
-the real robot's static friction** (the simulated friction did nothing measurable): the arm joints' steps in 2b do. Steps 5a and 5b are not rehearsed through
+the real robot's static friction:** the arm joints' steps in 2b do (added: left shoulder pitch and left wrist roll, steps at the
+joint test's kp 10). A run without friction (20 s, nothing commanded): the hip yaw turned at 0.16 rad/s without friction and
+not at all with 0.6 N m, so the friction is effective; the arms move with either because the simulated robot starts them away
+from their gravity equilibrium (loads above 0.6 N m). Why the hip yaws drifted later, during stage 2a and the joint tests of the
+left leg, both sides alike, is not explained.
+
+**Evening checks, 2026-12-19 (binaries of `4cd37c2`, frozen in `bench_results/d75/robot_bin_lab`):**
+- **The supported start's series (`scripts/handover_test.py`, 21 scenarios): 21 of 21 by the documented criteria
+  (`docs/POSTURE_HANDOVER_ACCEPTANCE.md` H1 to H6) after two corrections of the judge, both re-judged from the saved runs
+  (`handover_lab.first_judge.txt`: 15 of 21; `handover_lab.rejudged.txt`):** (1) the stream lost in the shadow: the simulated
+  robot falls silent at 36.0 s, so no publication at or after it exists and the judge found "no onset"; the event's time now
+  comes from the plant's publication offset: damping 9.9 to 10.4 ms after it (H6: 14). (2) Another writer in the shadow: the
+  simulated robot's own controller acts on the joints at once, so the posture stage's error bound ends the run (exit 2) 13 to
+  27 ms before the writer's first command reaches the witness, not discovery (exit 3); H6 (damping within 200 ms, only damping
+  after) holds; the test now accepts exit 2 or 3 for it (H6 names no exit code). **The kp 300 hold:** entered in the three
+  stream-lost runs for 501 to 1 001 ticks inside the shadow controller, not sent (the posture stage's damping was). After a
+  handover the same loss would send it for up to about 2 s before the end (inferred; not in this series).
+- **5a on loopback (scenario `shadow_only`, new):** GROUND, READY, no HANDOVER, the hoist raised, Ctrl-C: PASS, damping 1.0 ms
+  after the Ctrl-C, the feet 68 % in the shadow and 0 % at the Ctrl-C, no drop. Its first run was judged a failure because the
+  marker for the blend matched "READY FOR HANDOVER:" (no blend happened; fixed, rerun). The replay of the recording beside it over
+  the time the feet stood (`g1_estimator_replay --assume standing --from 36.05 --until 44.98`): 4 464 ticks accepted, no foot
+  gated, the legs' tilt minus the IMU's 0.1 mrad (an ideal simulated robot).
+- **Ctrl-C in the session (`scripts/lab_session_rehearsal.py --only 1.,4. --ctrl-c`), 7 of 7:** a Ctrl-C then Enter at a prompt
+  asks again and starts nothing (bash's read resumes after the trap: a flag set by the trap makes the prompt ask again); a Ctrl-C
+  in stage 3's hold: ENDED written through `tee -i`, the posture log written, the simulated robot's last 5 commands damping. The
+  programs ignore SIGPIPE (`g1_release_mode` does not; harmless, it sends no motor command); every `tee` is `tee -i` now.
+- **Stage 2a, `program_descheduled_30ms` alone, 5 repeats, the laptop otherwise idle: 3 pass, 2 fail** (`stage2a_descheduled_rerun`):
+  W3 (a command received 0.2 ms after the freeze: written before it, in flight) and W5 (two commands 0.9 ms apart: the
+  late-tick mechanism above). Not the hour: the loop and the test. Both are violations of the criteria as written, for
+  identical damping commands. Open: the owner's decision (below in the report) whether to change the loop (a reset when more than
+  half a period late keeps every interval at 1 ms or more) and rerun the series, or to run stage 2a as it is. Steps 5a and 5b are not rehearsed through
 this script (its simulated robot cannot lower the hoist on cue); the supported start's own series: `scripts/handover_test.py`.
 

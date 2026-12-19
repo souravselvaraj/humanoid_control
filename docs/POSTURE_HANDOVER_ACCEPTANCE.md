@@ -61,3 +61,10 @@ each loss model): exit 5, damping on every slot within 700 ms (the mode is asked
 for a fault (A: 2 s of the posture stage's damping; B: the controller's last word at once). The controller's refusals now include
 `--hardware` without `--supported-start`.
 
+
+**Amendments to the test (not to the criteria), 2026-12-19 evening:** (1) H6 for the stream lost in the shadow: the event's time
+from the plant's publication offset (a silenced plant publishes nothing at or after the event: the old judge found no onset). (2)
+Another writer in the shadow: exit 2 accepted besides 3 (the simulated robot's own controller acts on the joints before discovery
+sees its writer; the posture stage's error bound ends the run first; H6 names no exit code). (3) The marker of the blend is its
+own line ("HANDOVER: the commands pass"), not "HANDOVER:", which the READY line contains. (4) New scenario `shadow_only` (step 5a
+of `scripts/lab_session.sh`). Results: `docs/ROBOT_BUILD.md`, evening checks.

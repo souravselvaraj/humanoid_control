@@ -64,7 +64,7 @@ def run(s, k, a):
     answers = [('confirm', r"Type (\d{4}) and Enter, then the deployment's id \(first 8 characters: (\w{8})\)", lambda m: [m.group(1), m.group(2)]),
                ('ground', r'POSTURE HELD', lambda m: ['GROUND'], t_plant + GROUND_AT),
                ('handover', r'READY FOR HANDOVER', lambda m: ['HANDOVER'])][:2 if s.no_handover else 3]
-    actions = [(n, rx, 0.0, 'noop') for n, rx in (('posture_seen', 'POSTURE STAGE'), ('ground_seen', 'GROUND:'), ('blend_seen', 'HANDOVER:'), ('controller_seen', 'CONTROLLER:'))]
+    actions = [(n, rx, 0.0, 'noop') for n, rx in (('posture_seen', 'POSTURE STAGE'), ('ground_seen', 'GROUND:'), ('blend_seen', 'HANDOVER: the commands pass'), ('controller_seen', 'CONTROLLER:'))]
     if s.act: actions.append(('act', s.act[0], s.act[1], 'noop' if s.act[2] == 'mark' else s.act[2]))
     code, out, info = pty_run(['scripts/start_controller.sh'] + cmd, ROOT, answers, actions, timeout=PLANT_S + 30)
     p.wait(timeout=PLANT_S + 60)
@@ -117,7 +117,9 @@ def judge(s, k, a):
         if not (tension < 0.05 * WEIGHT and tilt < 0.1 and feet > 0.9 * WEIGHT): bad.append('H4 not standing on its own')
     else:
         if s.name.startswith('stream_lost') or s.name.startswith('controller_reactivated'):
-            onset = int(pub['planned_ns'][pub['t'] >= GROUND_AT + 1.5][0]) if (pub['t'] >= GROUND_AT + 1.5).any() else None
+            # the plant's event time on the host clock through its publications' offset (a silenced plant publishes nothing at or
+            # after the event, so the first publication after it does not exist: until 2026-12-19 this gave "no onset")
+            onset = int(round((GROUND_AT + 1.5) * 1e9 + off))
         elif s.name.startswith('writer_appears'): onset = int(fo['ns'][0]) if len(fo) else None
         else: onset = info.get('act')
         if onset is None: bad.append('no onset')
@@ -138,7 +140,11 @@ def judge(s, k, a):
                 facts += f', feet {100 * fmax:.0f} % in the shadow, {100 * fa:.0f} % at the Ctrl-C'
                 if fa > 0.05: bad.append(f'5a the feet still carried {100 * fa:.0f} % at the Ctrl-C')
         if low < 0.45: bad.append(f'H6 the robot fell to {low:.3f} m')
-    if r['exit'] != s.expect: bad.append(f"exit {r['exit']} instead of {s.expect}")
+    # Another writer in the shadow: the simulated robot's own controller acts on the joints at once, so the posture stage's error
+    # bound may end the run (exit 2) before discovery sees the writer (exit 3); H6 (damping within 200 ms, only damping after)
+    # judges either; docs/POSTURE_HANDOVER_ACCEPTANCE.md names no exit code for it (2026-12-19: 2 accepted besides 3).
+    allowed = (2, 3) if s.name.startswith('writer_appears') else (s.expect,)
+    if r['exit'] not in allowed: bad.append(f"exit {r['exit']} instead of {s.expect}")
     end = re.search(r'supported start: ([^\n]*)', r['output'])
     facts += ' | ' + (end.group(1).strip()[:100] if end else (r['output'].strip().splitlines() or [''])[-1][:100])
     return not bad, bad, facts

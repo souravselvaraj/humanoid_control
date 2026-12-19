@@ -32,13 +32,16 @@ D=bench_results/$([ -n "${REHEARSAL:-}" ] && echo rehearsal || echo robot)_sessi
 git rev-parse HEAD > "$D/commit.txt"; sha256sum $B/g1_hw_observe $RB/* $C2A $CP $DEP/* 2>/dev/null > "$D/binaries.txt"
 sed 's/^\[posture\]$/[posture]\nhold_s = 20/' $CP > "$D/posture_stage3.conf"  # stage 3: a 20 s hold
 finish() { (cd "$D" && sha256sum -- * > SHA256SUMS 2>/dev/null); echo; echo "everything is in $D"; exit 0; }
-trap 'echo; echo "(Ctrl-C: the program ends; the session goes on with the next question)"' INT
-step() {  # step NAME DESCRIPTION: returns 0 to run, 1 to skip; q ends the session. Only an empty line runs it: a Ctrl-C at the
-          # prompt (read fails) or any other answer asks again, it never starts the step.
+INTERRUPTED=0  # set by a Ctrl-C; a prompt answered after one is asked again (bash's read resumes after the trap)
+trap 'INTERRUPTED=1; echo; echo "(Ctrl-C: a running program ends; the session goes on with the next question)"' INT
+step() {  # step NAME DESCRIPTION: returns 0 to run, 1 to skip; q ends the session. Only an empty line runs it, and only if no
+          # Ctrl-C came while the question was open: after one, or after any other answer, it is asked again.
   echo; echo "================ $1"; echo "$2"
-  local a
+  local a ok
   while true; do
-    if ! read -r -p "Enter runs it, s skips it, q ends the session: " a; then echo; echo "(interrupted: nothing started)"; continue; fi
+    INTERRUPTED=0
+    read -r -p "Enter runs it, s skips it, q ends the session: " a; ok=$?
+    if [ $ok -ne 0 ] || [ $INTERRUPTED -ne 0 ]; then echo "(interrupted: nothing started; asked again)"; continue; fi
     case "$a" in "") return 0 ;; s) return 1 ;; q) finish ;; *) echo "(Enter, s or q)" ;; esac
   done
 }
