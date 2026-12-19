@@ -261,3 +261,11 @@ while another controller commands; nothing to do when released; stopped when a w
 after a wrong code and Ctrl-C; refused without an answer); the simulated service counted no select or silence call in any case, and
 the tool sent no LowCmd. Not run on the robot.
 
+
+**Stage-2a rehearsal series on the current program (binaries of `0468b8a`, `bench_results/d75/stage2a_rehearsal_final`), 2026-12-19:
+69 pass, 3 notes (the killed program: documented), 3 FAIL, all `program_descheduled_30ms`** (the program frozen 30 ms during
+damping). In none was a command sent after the freeze. Run 0: the last command arrived 0.036 ms after the test froze the program
+(already on its way; the criterion allows 0). Runs 1 and 2: W5 found two commands 0.85 and 0.97 ms apart, 1.4 s and 2.0 s BEFORE
+the freeze: a tick about 1 ms late followed by the next on the loop's fixed grid; identical damping commands. The criteria are
+kept; these runs count as failures. In the previous round (`2715b5b`) the same scenario passed 3 of 3; the damping loop has not
+changed since, so the jitter is attributed to the laptop at that hour (memory nearly full), not shown by a paired run.

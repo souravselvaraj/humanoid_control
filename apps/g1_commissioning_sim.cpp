@@ -61,7 +61,7 @@ double tiltWxyz(const Eigen::Vector4d& w) { return std::acos(std::clamp(1.0 - 2.
 int main(int argc, char** argv) try {
   std::string config = std::string(HC_G1_CONFIG_DIR) + "/simulation.conf", deployment_dir, posture_config, log_prefix, tests_arg;
   std::vector<std::string> overrides;
-  double limp_s = 2.0, damping_s = 5.0, ground_at = -1.0, duration = 60.0;
+  double limp_s = 2.0, damping_s = 5.0, ground_at = -1.0, duration = 60.0, end_damping_at = -1.0;
   unsigned seed = 1;
   bool handover_auto = true, print_hold = false;
   for (int i = 1; i < argc; ++i) {
@@ -83,6 +83,7 @@ int main(int argc, char** argv) try {
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--log") log_prefix = next();
     else if (a == "--print-hold-torques") print_hold = true;
+    else if (a == "--end-damping-at") end_damping_at = std::stod(next());  // from then on the run's end: the certifier's damping
     else throw std::runtime_error("unknown option " + a);
   }
   if (deployment_dir.empty() || posture_config.empty()) throw std::runtime_error("--deployment DIR and --posture-config FILE are required");
@@ -180,6 +181,8 @@ int main(int argc, char** argv) try {
   double t_ground = -1.0, t_ready = -1.0, t_blend = -1.0, t_controller = -1.0, t_settled = -1.0, t_damping_start = -1.0, tension_at_blend = -1.0;
   double step_hold = 0.0, step_blend = 0.0, step_controller = 0.0, posture_error_hold = 0.0, worst_tilt_after = 0.0;
   const char* abort_reason = "";
+  double t_end_damping = -1.0, z_before_end = 0.0, z_lowest_after = 1e9, tension_peak_after = 0.0, tilt_peak_after = 0.0;
+  const double end_kd = static_cast<double>(deployment.certifier.damping_kd);
   Eigen::VectorXd tau(robot.kNj), tau_prev = Eigen::VectorXd::Zero(robot.kNj);
   bool have_tau = false;
   const double weight = 9.81 * pinocchio::computeTotalMass(plant_robot.model());
@@ -279,6 +282,14 @@ int main(int argc, char** argv) try {
     if (csv && tick % 5 == 0)
       std::fprintf(csv, "%.3f,%s,%s,%.4f,%.1f,%.1f,%.1f,%.4f,%.4f,%.2f,%.3f,%.4f,%.3f,%.3f,%s\n", t, stageName(stage), hw::handoverName(hp), w, gt.rope_tension, gt.foot_wrench[0](2), gt.foot_wrench[1](2), gt.q(2),
                    tiltOf(gt.q), tau.cwiseAbs().maxCoeff(), dstep, posture ? posture->maxError() : 0.0, feet_share, (gt.foot_wrench[0](2) + gt.foot_wrench[1](2)) / weight, handover.reason());
+    if (end_damping_at >= 0.0 && t >= end_damping_at) {  // the end of a run: damping as DdsRobotIO's last word (the deployment's kd), held
+      for (Eigen::Index j = 0; j < robot.kNj; ++j) out.q_des(j) = obs.joints.q(j), out.dq_des(j) = 0.0, out.kp(j) = 0.0, out.tau_ff(j) = 0.0, out.kd(j) = end_kd;
+      send = &out;
+      if (t_end_damping < 0.0) t_end_damping = t, z_before_end = gt.q(2);
+      z_lowest_after = std::min(z_lowest_after, gt.q(2));
+      tension_peak_after = std::max(tension_peak_after, gt.rope_tension);
+      tilt_peak_after = std::max(tilt_peak_after, tiltOf(gt.q));
+    }
     sim.setCommand(*send);
     sim.advance(0.002);
   }
@@ -293,6 +304,9 @@ int main(int argc, char** argv) try {
               standing ? "STANDING" : fell ? "FELL" : t_controller >= 0.0 ? "NOT STANDING" : "NO HANDOVER", t_settled, t_ground, t_ready, t_blend, t_controller, tension_at_blend,
               100.0 * tension_at_blend / weight, g.rope_tension, 100.0 * fz / weight, g.q(2), tiltOf(g.q), worst_tilt_after, step_hold, step_blend, step_controller, posture_error_hold,
               handover.reverts(), *abort_reason ? " | aborted: " : "", abort_reason);
+  if (t_end_damping >= 0.0)
+    std::printf("end with damping (kd %.1f) at %.2f s: the base sank %.3f m (from %.3f to %.3f), the hoist's peak %.0f N (%.0f %% of the weight), largest tilt %.3f rad\n",
+                end_kd, t_end_damping, z_before_end - z_lowest_after, z_before_end, z_lowest_after, tension_peak_after, 100.0 * tension_peak_after / weight, tilt_peak_after);
   printSafety(supervisor);
   return standing ? 0 : 1;
 } catch (const std::exception& e) {
