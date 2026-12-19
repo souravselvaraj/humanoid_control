@@ -202,3 +202,33 @@ on the robot's path; that was wrong, found by the independent review).
 `low_cmd_channel.*`, `dds_robot_io.*`, `ownership_dds.*`, `damping_session.cpp` (conditions moved, unchanged),
 `apps/g1_stage2a_damping.cpp`, `apps/g1_dds_control.cpp`, the CMake files and `CMakePresets.json`, the tests
 `test_launch_gate.cpp`, `test_robot_link.cpp`, and `scripts/stage2a_matrix.py`, `scripts/robot_gate_test.py`.
+
+## Results of D-075 (stages 2b, 3 and the supported start), 2026-12-18
+**Lockstep simulation (part C of `docs/POSTURE_HANDOVER_ACCEPTANCE.md`, `bench_results/d75/sequence`):** the whole sequence (limp,
+damping, joint tests on the left knee, ankle pitch and elbow, posture, lowering to 0.375 m, GROUND, shadow, HANDOVER, supported
+standing, slack) on 20 seeds with the sensor profile `hardware`: **standing at the end in 20 of 20**, no posture or joint-test
+fault, no revert; the hoist carried 32 to 33 % at the blend. **H3 (the blend adds no jump): 19 of 20, so part C FAILS by its
+criterion:** seed 5106, the blend's largest step 18.3 N m against 16.2 N m of the controller alone, at w = 0.90 (the command 90 %
+the controller's); the controller's own per-tick changes reach 13 to 16.5 N m with the measured sensor noise.
+**Where the controller can take over** (`bench_results/d75/share_probe*`, 2 seeds per lowering): hoist carrying 73 to 100 %: no
+(plans rejected, the supervisor's fallback); 21 to 46 %: standing 4 of 4; lowered further: the posture stage alone cannot balance
+the robot. Hence the READY condition on the feet's estimated share (50 to 90 %); the estimate is within about 5 % of the truth
+once the support stands still.
+**Loopback, final round (binaries of `02a0cda`, `bench_results/d75/robot_bin`), STOPPED by the session's harness at 20:55
+because the laptop ran critically low on memory; not restarted (its rule):**
+- posture matrix: refusals 6 of 6, runs 43 of 43 pass (the posture hold under each command-loss model, Ctrl-C, the stream lost
+  under each loss model and frozen, a motor fault, another writer (damping 48 to 62 ms before its first message arrived),
+  Unitree's controller re-enabled (exit 5), the four refusals at the gate); **not run:** `code_only` (2 of 3), `no_terminal`, the
+  five joint tests.
+- **not run:** the supported start on loopback (21 runs), the controller's gate test, the stage-2a rehearsal matrix (its shared
+  monitor changed), the competing-writer and fallback evaluations.
+- Smoke runs on the same code (not counted): the supported start normal and with Unitree's controller re-enabled in the shadow
+  passed (the handover's largest step 4.4 N m against 7.3 of the controller alone; the hoist slack and the feet carrying 100 %
+  at the end); a joint step test passed.
+**Independent review (a fresh model agent, given the requirements and the code, 2026-12-18):** one blocker (every end is damping,
+also while the controller stands: now announced and part of the procedure), four important findings (the gate's conditions stale
+before the first command and the mode not asked during the run: fixed; the direct `--hardware` start: refused; the fallback's
+dropped feedforward and a false statement here about `hold_feedforward`: corrected, the fallback itself open; two writers for
+about 1 s: open, evaluated), nine minor ones (fixed: threads joined on exceptions, GROUND never kept, discovery known after 1 s,
+exit codes, the joint test's supervision, the start posture after arming, stale documents; known: stage 2a prints in its loop,
+the posture stage's end is an unramped switch to damping).
