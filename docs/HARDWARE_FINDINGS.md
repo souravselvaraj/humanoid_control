@@ -147,3 +147,13 @@ writer; its command log is empty ("sent 0").
   that controller can resume writing is unknown. Unitree's own SDK example for this robot (`g1_ankle_swing_example`) asks the mode
   and calls ReleaseMode until the answer is empty before it starts low-level control.
 
+## 2026-12-19, 15:15: the release in Developer Mode, then the dry run READY (run by the owner)
+`g1_release_mode --hardware --interface enx00e04c771a5d` (binaries of `d92a72e`), the robot in Developer Mode, hanging in its
+support: READY TO RELEASE (no other writer, no LowCmd, 1 000 states per s, CheckMode "ai"); the operator typed the code and
+RELEASE; **ReleaseMode, attempt 1: code 0; CheckMode then: code 0, name "", form "0".** No motor command (the tool has no writer).
+Then `scripts/dry_run_session.sh`: **DRY RUN, READY**: no other writer, no LowCmd (0 in 10 s of listening), the motion controller
+released, every condition of stage 2a's gate holding within 2 s; nothing sent (`bench_results/robot_dryrun_20261219_151525`).
+The recording: every motor in mode 0, all joints still, no fault code, 28 to 39 C, 48.7 V, the stream as before (1 052.6 per s).
+**So on this robot exclusive low-level control takes Developer Mode (the remote) AND the release through the mode service.**
+Back to normal: a reboot (not yet tried; SelectMode's name for the G1 is unknown).
+

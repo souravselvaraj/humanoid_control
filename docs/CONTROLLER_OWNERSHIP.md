@@ -68,4 +68,6 @@ holds, it is the operator's way to release; `ReleaseMode` is the program's.
 - **Measured on the robot, 2026-12-19, 14:52, in Developer Mode:** the `humanoid` writer gone, no LowCmd, the motors in mode 0, but
   CheckMode still `"ai"`. **Developer Mode alone does not satisfy the gate.** Options: a release-only tool (CheckMode and
   ReleaseMode, behind the launch gate, run by the operator: to be built and reviewed), or Unitree's answer (UNITREE_QUESTIONS.md).
+- **Measured on the robot, 2026-12-19, 15:15:** Developer Mode (the remote), then `g1_release_mode` (ReleaseMode, accepted at the first
+  attempt): CheckMode answers an empty name, no writer, no LowCmd; stage 2a's dry run READY. This is the procedure before stage 2a.
 
