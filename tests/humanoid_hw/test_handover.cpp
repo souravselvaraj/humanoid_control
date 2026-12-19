@@ -42,7 +42,9 @@ TEST(Handover, TheBlendIsTheWeightedSumOfTheTorquesAtEveryState) {
     for (int j = 0; j < n; ++j) {  // within what the two ask for
       EXPECT_LE(c.kp(j), std::max(a.kp(j), b.kp(j)) + 1e-12);
       EXPECT_GE(c.kp(j), std::min(a.kp(j), b.kp(j)) - 1e-12);
-      if (c.kp(j) > 0.0) EXPECT_LE(std::abs(c.q_des(j)), std::max(std::abs(a.q_des(j)), std::abs(b.q_des(j))) + 1e-12);
+      if (c.kp(j) > 0.0) {
+        EXPECT_LE(std::abs(c.q_des(j)), std::max(std::abs(a.q_des(j)), std::abs(b.q_des(j))) + 1e-12);
+      }
     }
   }
 }

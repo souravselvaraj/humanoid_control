@@ -37,7 +37,7 @@ void validatePostureSettings(const PostureSettings& s, int n) {
   }
   require(s.kd_damping > 0.0 && s.kd_damping <= 3.0, "posture: kd_damping outside (0, 3]");
   require(s.ramp_s > 0.0 && s.v_ref_max > 0.0 && s.a_ref_max > 0.0 && s.max_travel > 0.0, "posture: ramp_s, v_ref_max, a_ref_max, max_travel must be positive");
-  require(s.e_pause > 0.0 && s.e_abort > s.e_pause, "posture: need 0 < e_pause < e_abort");
+  require(s.e_pause > 0.0 && s.e_abort > s.e_pause && s.lag_speed > 0.0, "posture: need 0 < e_pause < e_abort and lag_speed > 0");
   require(s.v_abort > 0.0 && s.tau_rate_max > 0.0 && s.hold_s > 0.0 && s.abort_damping_s > 0.0 && s.max_state_age > 0.0, "posture: bounds must be positive");
   require(s.settled_error > 0.0 && s.settled_speed > 0.0, "posture: settled bounds must be positive");
 }
@@ -60,6 +60,7 @@ PostureSettings loadPostureSettings(const std::string& path, const std::vector<s
   s.a_ref_max = c.getDouble("posture.a_ref_max", s.a_ref_max);
   s.max_travel = c.getDouble("posture.max_travel", s.max_travel);
   s.e_pause = c.getDouble("posture.e_pause", s.e_pause);
+  s.lag_speed = c.getDouble("posture.lag_speed", s.lag_speed);
   s.e_abort = c.getDouble("posture.e_abort", s.e_abort);
   s.v_abort = c.getDouble("posture.v_abort", s.v_abort);
   s.tau_rate_max = c.getDouble("posture.tau_rate_max", s.tau_rate_max);
@@ -167,9 +168,14 @@ void PostureSession::tick(double t, bool have_state, double state_age, bool moto
     dq_ref_.setZero();
     if (a >= 1.0) phase_ = PosturePhase::Move, t_phase_ = t, tau_ref_ = 0.0, rate_ = 0.0;
   } else if (phase_ == PosturePhase::Move) {
-    // The reference waits for the robot: its rate falls towards 0 while a joint lags by more than e_pause, and rises back
-    // towards 1 otherwise, at most 2 per s either way (so that dq_ref changes smoothly).
-    const bool lagging = (joints.q - q_ref_).cwiseAbs().maxCoeff() > s_.e_pause;
+    // The reference waits for the robot: its rate falls towards 0 while a joint falls further behind (further than e_pause
+    // from the reference and its error growing faster than lag_speed: sign(e) (dq_ref - dq)), and rises back towards 1
+    // otherwise, at most 2 per s either way (so that dq_ref changes smoothly). A steady error does not stop it.
+    bool lagging = false;
+    for (Eigen::Index j = 0; j < q_ref_.size() && !lagging; ++j) {
+      const double e = q_ref_(j) - joints.q(j);
+      lagging = std::abs(e) > s_.e_pause && (e > 0.0 ? 1.0 : -1.0) * (dq_ref_(j) - joints.dq(j)) > s_.lag_speed;
+    }
     rate_ += std::clamp((lagging ? 0.0 : 1.0) - rate_, -2.0 * dt, 2.0 * dt);
     tau_ref_ = std::min(ref_.duration(), tau_ref_ + rate_ * dt);
     ref_.at(tau_ref_, q_ref_, dq_per_tau_);

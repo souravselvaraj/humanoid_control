@@ -13,7 +13,10 @@
 //   Move    | q_ref along a quintic from the start posture to the target, one   | the reference reaches the target
 //           | duration for all joints (each joint within v_ref_max, a_ref_max); |
 //           | its progress slowed smoothly (rate r in [0, 1], |dr/dt| <= 2/s)   |
-//           | while any joint is further than e_pause from its reference        |
+//           | while a joint falls further behind: further than e_pause from its |
+//           | reference AND its error growing faster than lag_speed (the speed  |
+//           | difference along the error). A steady error, as gravity leaves    |
+//           | under a PD hold (load / kp), does not stop the reference.         |
 //   Hold    | q_ref = target                                                    | hold_s elapsed (Ended, time), or the caller ends
 //   Damping | kp 0, dq_ref 0, kd the damping gain: after any fault              | abort_damping_s elapsed (Ended, aborted)
 // Faults (any phase but Damping; checked every tick, in this order): no usable state, or the newest older than max_state_age;
@@ -46,14 +49,16 @@ struct PostureSettings {
   double v_ref_max = 0.25;      // reference speed bound per joint [rad/s]
   double a_ref_max = 0.5;       // reference acceleration bound per joint [rad/s^2]
   double max_travel = 1.2;      // the largest |target - start| of any joint accepted at the start [rad]
-  double e_pause = 0.05;        // reference slowed while a joint is further than this from it [rad]
+  double e_pause = 0.05;        // reference slowed while a joint is further than this from it [rad] ...
+  double lag_speed = 0.1;       // ... and its error grows faster than this [rad/s] (above the measured speed noise)
   double e_abort = 0.20;        // fault beyond this [rad]
   double v_abort = 1.5;         // fault: measured joint speed [rad/s]
   double tau_rate_max = 150.0;  // fault: change of the commanded torque at a fixed state [N m/s]
   double hold_s = 60.0;         // the hold ends after this (stage 3); the controller's supported start ends it itself
   double abort_damping_s = 2.0; // damping after a fault, then the end
   double max_state_age = 0.010; // [s]
-  double settled_error = 0.03;  // "at the target": every joint within this of the target and slower than settled_speed
+  double settled_error = 0.08;  // "at the target": every joint within this of the target and slower than settled_speed (the
+                                // PD hold's steady error under gravity is load / kp; the controller then needs 0.10)
   double settled_speed = 0.05;  // [rad/s]
 };
 // Checks the settings for n joints; throws std::invalid_argument with the reason.

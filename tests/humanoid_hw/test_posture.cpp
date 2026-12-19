@@ -12,12 +12,16 @@ using namespace hc;
 
 namespace {
 constexpr int kN = 4;
-struct Plant {  // independent joints, 1 ms steps
+// Independent joints, 1 ms steps. Gravity as on a hanging limb: zero at its rest position (where a limp joint hangs), g sin(q - rest)
+// away from it; `load` is an extra external torque (an obstacle).
+struct Plant {
   Eigen::VectorXd q = Eigen::VectorXd::Zero(kN), dq = Eigen::VectorXd::Zero(kN), load = Eigen::VectorXd::Zero(kN), torque = Eigen::VectorXd::Zero(kN);
+  Eigen::VectorXd gravity = Eigen::VectorXd::Zero(kN), rest = Eigen::VectorXd::Zero(kN);
   double inertia = 0.2, friction = 0.5;
   void step(const common::MotorCommand& c, double dt) {
     torque = c.tau_ff + c.kp.cwiseProduct(c.q_des - q) + c.kd.cwiseProduct(c.dq_des - dq);
-    dq += dt / inertia * (torque - load - friction * dq);
+    const Eigen::VectorXd g = gravity.cwiseProduct((q - rest).array().sin().matrix());
+    dq += dt / inertia * (torque - g - load - friction * dq);
     q += dt * dq;
   }
 };
@@ -35,16 +39,16 @@ common::JointState state(const Plant& p) {
   j.q = p.q, j.dq = p.dq, j.tau = p.torque;
   return j;
 }
-struct Run {
+struct Outcome {
   double max_step = 0.0, max_dq_ref = 0.0, t_hold = -1.0;
   int ticks = 0;
 };
 // Runs a session against the plant until it ends or `seconds` pass; `before` may change the plant or the state given.
 template <class Before>
-Run run(hw::PostureSession& s, Plant& p, double seconds, Before before) {
+Outcome run(hw::PostureSession& s, Plant& p, double seconds, Before before) {
   common::MotorCommand c;
   c.resize(kN);
-  Run r;
+  Outcome r;
   Eigen::VectorXd last = Eigen::VectorXd::Zero(kN);
   for (int k = 0; k * 0.002 < seconds && s.phase() != hw::PosturePhase::Ended; ++k) {
     const double t = 10.0 + k * 0.002;  // any start time
@@ -88,10 +92,11 @@ TEST(Posture, TheReferenceKeepsItsBounds) {
 
 TEST(Posture, RampMoveHoldWithoutAJump) {
   Plant p;
-  p.load << 3.0, -2.0, 0.0, 5.0;  // gravity on three joints
+  p.gravity << 6.0, -4.0, 0.0, 10.0;  // three joints carry a limb
   p.q << 0.05, 0.1, 0.0, 0.2;
+  p.rest = p.q;  // hanging limp at the start
   hw::PostureSession s(settings(), p.q);
-  const Run r = run(s, p, 30.0, nothing);
+  const Outcome r = run(s, p, 30.0, nothing);
   EXPECT_FALSE(s.aborted()) << s.reason();
   EXPECT_EQ(s.phase(), hw::PosturePhase::Ended);
   EXPECT_STREQ(s.reason(), "the hold time is over");
@@ -99,17 +104,20 @@ TEST(Posture, RampMoveHoldWithoutAJump) {
   EXPECT_LE(r.max_dq_ref, settings().v_ref_max + 1e-9);
   // The torque changes by little per 2 ms anywhere: the gains rise slowly, the reference is smooth.
   EXPECT_LT(r.max_step, 0.5);
-  // The hold's error: what the load asks of the gain (no feedforward).
-  for (int j = 0; j < kN; ++j) EXPECT_NEAR(p.q(j), settings().target(j) - p.load(j) / 60.0, 2e-3) << j;
+  // The hold's error: what gravity asks of the gain (no feedforward), kp e = g sin(q - rest).
+  for (int j = 0; j < kN; ++j) EXPECT_NEAR(60.0 * (settings().target(j) - p.q(j)), p.gravity(j) * std::sin(p.q(j) - p.rest(j)), 0.05) << j;
 }
 
 TEST(Posture, TheReferenceWaitsForALaggingJoint) {
   Plant p;
   hw::PostureSession s(settings(), p.q);
-  // Joint 3 is held back by an obstacle during part of the move: its load rises to 4.5 N m, i.e. 0.075 rad behind at kp 60.
+  // Joint 3 meets an obstacle during part of the move: a load against its motion rising to 8 N m in 0.2 s and held 1 s, i.e.
+  // 0.13 rad behind at kp 60 once settled; while it builds up the joint falls behind and the reference waits.
   double worst = 0.0;
-  const Run r = run(s, p, 12.0, [&](double t, Plant& pl, bool&, double&, bool&) {
-    pl.load(3) = t - 10.0 > 3.0 && t - 10.0 < 4.0 ? 4.5 : 0.0;
+  const Outcome r = run(s, p, 14.0, [&](double t, Plant& pl, bool&, double&, bool&) {
+    const double u = t - 10.0 - 3.0;
+    pl.load(3) = 8.0 * std::clamp(std::min(u / 0.2, (1.4 - u) / 0.2), 0.0, 1.0);  // in over 0.2 s, out over 0.2 s (a sudden release
+                                                                                    // springs the joint past v_abort: a fault, rightly)
     worst = std::max(worst, s.maxError());
   });
   EXPECT_FALSE(s.aborted()) << s.reason();
