@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -57,6 +58,10 @@ class OwnershipMonitor {
   // The newest usable state, as of the last observe() (valid if that set have_state).
   const common::RobotObservation& newest() const { return newest_; }
   long foreignMessages() const { return foreign_messages_.load(std::memory_order_relaxed); }
+  // For an operator's report (a dry run; allocates, takes a lock: never from a control loop): the motion controller's last answer
+  // ("released", "active: NAME (form F)" or "no answer (code C)") and the other writers on rt/lowcmd as discovery names them.
+  std::string modeReport() const;
+  std::string writersReport() const;
   // Ends the two threads and the state and LowCmd callbacks; observe() keeps the last values. Idempotent.
   void stop();
 
@@ -89,6 +94,10 @@ class OwnershipMonitor {
   std::unique_ptr<LowCmdListener> listener_;
   std::unique_ptr<ModeQuery> query_;
   std::thread watcher_, asker_;
+  mutable std::mutex report_mutex_;
+  ModeAnswer last_answer_;
+  std::string writers_;
+  bool asked_ = false;
 };
 
 }  // namespace hc::hw

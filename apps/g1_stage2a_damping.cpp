@@ -20,6 +20,7 @@
 #include "humanoid_hw/low_state_observer.hpp"  // monotonicNs
 #include "humanoid_hw/ownership_dds.hpp"
 #include "humanoid_hw/ownership_monitor.hpp"
+#include "humanoid_hw/state_receiver.hpp"
 #include "humanoid_model/robot_model.hpp"
 
 #include <unistd.h>
@@ -154,6 +155,18 @@ int main(int argc, char** argv) try {
   hw::DampingPhase shown = hw::DampingPhase::Waiting;
   bool dry_run_ready = false;
   std::int64_t next = hw::monotonicNs();
+  // A dry run reports every condition once a second, and at its end (D-075: the first unmet condition alone hid the mode query's
+  // answer while another writer was present). Nothing is sent in a dry run, so its loop may print.
+  const std::int64_t dry_start = next;
+  std::int64_t next_report = next + 1000000000;
+  auto report = [&](const hw::DampingInputs& in) {
+    const char* why = session.notOk(in);
+    std::printf("[dry run %4.1f s] usable states %.0f per s, newest message: %s | other writers on rt/lowcmd: %s | LowCmd messages from others: %ld"
+                " | the robot's motion controller: %s | %s\n",
+                1e-9 * static_cast<double>(in.now_ns - dry_start), in.usable_rate, hw::describeStateFaults(in.state_faults).c_str(), monitor.writersReport().c_str(),
+                monitor.foreignMessages(), monitor.modeReport().c_str(), why != nullptr ? why : "every condition holds");
+    std::fflush(stdout);
+  };
   while (true) {
     next += 2000000;
     apps::sleepUntil(next);
@@ -174,6 +187,10 @@ int main(int argc, char** argv) try {
       next = in.now_ns;     // and the 2 ms schedule starts again here: no catch-up of the ticks spent creating it
     }
     const bool send = session.tick(in);
+    if (dry_run && (in.now_ns >= next_report || session.phase() == hw::DampingPhase::Ended || session.phase() == hw::DampingPhase::Ready)) {
+      next_report += 1000000000;
+      report(in);
+    }
     if (send) {
       if (!sender) throw std::logic_error("send without a writer");
       // the writer's own bound, independent of the session's

@@ -64,6 +64,13 @@ The same observation as in stage 1, nothing sent, while the robot stands on a le
 - [ ] Controller ownership (`docs/CONTROLLER_OWNERSHIP.md`): how the robot's own controller is released and restored on this
   firmware.
 
+## Dry run on the robot, Unitree's controller as it is (AUTHORIZED by the owner on 2026-12-19; run by the owner)
+`scripts/dry_run_session.sh IFACE` (about 45 s; rehearsed on loopback, `bench_results/rehearsal_dryrun_*`): listens 10 s (who writes
+on rt/lowcmd, do commands arrive), records 10 s of states, then `g1_stage2a_damping --hardware --dry-run`: asks the motion
+controller's mode (CheckMode), creates no writer, sends no command, and reports every condition once a second. With Unitree's
+controller running it is expected to refuse. It shows the controller's name as CheckMode reports it, its writer as discovery
+names it, and the rate of its commands: what the release must change before stage 2a. The release itself is not authorized.
+
 ## Stage 2a: damping only, robot fully supported, feet free (program exists, loopback-validated: `scripts/stage2a_matrix.py`)
 **Prerequisites:** the items above; stage 1 repeated for 1 min the same day with the same result; the robot's own controller
 released by its operator (`docs/CONTROLLER_OWNERSHIP.md`); the dry run of step 2 READY.

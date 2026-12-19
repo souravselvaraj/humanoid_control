@@ -23,10 +23,20 @@ OwnershipMonitor::OwnershipMonitor(const std::vector<std::string>& joints, const
     const std::int64_t t0 = monotonicNs();
     while (run_.load()) {
       int n = 0;
+      std::string names;
       try {
-        for (const Publisher& p : watch_->publishers("rt/lowcmd")) n += !p.own;
-      } catch (const std::exception&) {
+        for (const Publisher& p : watch_->publishers("rt/lowcmd"))
+          if (!p.own) {
+            ++n;
+            names += (names.empty() ? "" : "; ") + (p.process.empty() ? std::string("an unnamed process") : p.process) + " (participant " + p.participant + ")";
+          }
+      } catch (const std::exception& e) {
         n = 1;  // cannot tell: somebody
+        names = std::string("discovery failed: ") + e.what();
+      }
+      {
+        const std::lock_guard<std::mutex> lock(report_mutex_);
+        writers_ = names;
       }
       // Discovery needs a moment after joining: an empty answer in the first second is not "nobody" (stays unknown, -1).
       if (n > 0 || monotonicNs() - t0 >= 1000000000) foreign_writers_.store(n);
@@ -35,7 +45,13 @@ OwnershipMonitor::OwnershipMonitor(const std::vector<std::string>& joints, const
   });
   asker_ = std::thread([this] {
     while (run_.load()) {
-      mode_released_.store(query_->check().released());
+      const ModeAnswer a = query_->check();
+      mode_released_.store(a.released());
+      {
+        const std::lock_guard<std::mutex> lock(report_mutex_);
+        last_answer_ = a;
+        asked_ = true;
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>(1e3 * s_.mode_period_s)));
     }
   });
@@ -48,6 +64,19 @@ OwnershipMonitor::Link OwnershipMonitor::sized(std::size_t joints) {
 }
 
 OwnershipMonitor::~OwnershipMonitor() { stop(); }
+
+std::string OwnershipMonitor::modeReport() const {
+  const std::lock_guard<std::mutex> lock(report_mutex_);
+  if (!asked_) return "not asked yet";
+  if (last_answer_.code != 0) return "no answer (code " + std::to_string(last_answer_.code) + ")";
+  if (last_answer_.name.empty()) return "released (no motion controller active; form \"" + last_answer_.form + "\")";
+  return "ACTIVE: \"" + last_answer_.name + "\" (form \"" + last_answer_.form + "\")";
+}
+
+std::string OwnershipMonitor::writersReport() const {
+  const std::lock_guard<std::mutex> lock(report_mutex_);
+  return writers_.empty() ? "none seen" : writers_;
+}
 
 void OwnershipMonitor::stop() {
   if (!run_.exchange(false)) return;
