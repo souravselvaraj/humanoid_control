@@ -48,8 +48,12 @@ holds, it is the operator's way to release; `ReleaseMode` is the program's.
   control, each PASS, FAIL or UNKNOWN; unknown is never counted as satisfied. Listening works on any interface. **The query
   transmits a request; it is limited to loopback until its use on the robot is authorized.** The query client registers CheckMode
   alone: the SDK refuses any other call before sending (code 3103), tested against a simulated service that counts every call.
-- **Releasing is never done by our programs.** Neither tool contains a call that could release or select a controller. A release is
-  the operator's action, with the robot fully supported, after explicit authorization.
+- **Releasing is the operator's action, never automatic.** Since 2026-12-19 one program can release, at the owner's request:
+  `g1_release_mode` (D-075; for review; run only by the operator, the robot hanging in its support). It registers CheckMode and
+  ReleaseMode only (select and silence are refused by the SDK before sending), contains no motor-command writer, and releases only
+  when the robot's controller has already stopped commanding (Developer Mode: no writer, no LowCmd), after the typed code and
+  RELEASE; at most 5 attempts as in Unitree's example; it stops if commands or a writer appear. No other program releases or
+  selects a controller.
 - **A release does not by itself prove exclusive ownership.** Stage 2a requires all three: the controller reported released, no
   other writer known, and no LowCmd message from anybody else. Any of them failing, or unknown, means no command.
 - **The robot build's launch gates (D-074, `docs/ROBOT_BUILD.md`)** apply the same three conditions in both programs that may

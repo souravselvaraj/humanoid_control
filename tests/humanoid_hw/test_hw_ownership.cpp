@@ -2,6 +2,7 @@
 // but damping; the listener sees what arrives on rt/lowcmd. One process, one DDS participant (domain 79, loopback).
 #include "humanoid_hw/low_cmd_channel.hpp"
 #include "humanoid_hw/low_state_observer.hpp"
+#include "humanoid_hw/mode_release.hpp"
 #include "humanoid_hw/ownership_sim.hpp"
 #include "humanoid_model/robot_model.hpp"
 
@@ -84,3 +85,22 @@ TEST(HwOwnership, TheDampingSenderSendsDampingAndNothingElse) {
   EXPECT_GE(damping.load(), 45);  // best-effort delivery on loopback: nearly all
   EXPECT_EQ(listener.received(), damping.load() + other.load());
 }
+
+TEST(HwOwnership, TheReleaseClientReleasesAndCanDoNothingElse) {
+  EXPECT_THROW(hw::ModeRelease(kDomain, "eth0", 2.0, nullptr), std::invalid_argument);  // without a permission: loopback only
+  EXPECT_THROW(hw::ModeRelease(0, "lo", 2.0, nullptr), std::invalid_argument);
+  hw::SimulatedMotionSwitcher service(kDomain, "lo", "0", "ai");
+  hw::ModeRelease r(kDomain, "lo", 2.0, nullptr);
+  hw::ModeAnswer a;
+  for (int i = 0; i < 20 && a.code != 0; ++i, sleepMs(100)) a = r.check();
+  ASSERT_EQ(a.code, 0);
+  EXPECT_EQ(a.name, "ai");
+  // Select, set and get silent: refused by the SDK before anything is sent.
+  for (std::int32_t api : {hw::kModeApiSelect, hw::kModeApiSetSilent, hw::kModeApiGetSilent}) EXPECT_EQ(r.probeOtherApi(api), hw::kSdkApiNotRegistered) << api;
+  EXPECT_EQ(r.release(), 0);
+  sleepMs(200);
+  EXPECT_EQ(r.check().name, "");
+  EXPECT_EQ(service.calls(hw::kModeApiRelease), 1);
+  for (std::int32_t api : {hw::kModeApiSelect, hw::kModeApiSetSilent, hw::kModeApiGetSilent}) EXPECT_EQ(service.calls(api), 0) << api;
+}
+
