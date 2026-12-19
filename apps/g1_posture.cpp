@@ -334,9 +334,10 @@ int main(int argc, char** argv) try {
     }
     if (!io.writerStatus().armed && ++dead > 500) break;  // the certifier replaced everything by damping for 1 s: over
   }
+  io.stop();  // damping is the last word, at once: before anything that may take time (the certifier would otherwise see the last
+              // command age and turn it into damping itself, latching a fault)
   announcer_quit = true;
   announcer.join();
-  io.stop();  // damping is the last word
   const bool aborted = posture ? posture->aborted() : joint_test->aborted();
   const hw::WriterStatus w = io.writerStatus();
   std::printf("ENDED: %s | commands certified %ld, damped %ld (%s) | reason: %s\n", aborted ? "aborted" : stopped ? "stopped by the operator" : "done", w.certified, w.damped,

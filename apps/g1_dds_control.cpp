@@ -752,10 +752,13 @@ int main(int argc, char** argv) try {
       break;
     }
   }
-  init_quit = true;
-  if (init_thread.joinable()) init_thread.join();
-  announcer_quit = true;
-  if (announcer.joinable()) announcer.join();
+  if (supported) {  // the writer first: damping as the last word at once (joining the helpers can take up to 20 ms)
+    io.stop();
+    init_quit = true;
+    if (init_thread.joinable()) init_thread.join();
+    announcer_quit = true;
+    if (announcer.joinable()) announcer.join();
+  }
   if (supported) std::printf("supported start: %s, posture %s (%s), reverts %d\n", hw::handoverName(handover.phase()), hw::postureName(posture->phase()), posture->reason(), handover.reverts());
   if (kill_at >= 0.0) {
     std::printf("# control thread stopped at %.3f s\n", kill_at);
