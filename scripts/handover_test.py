@@ -97,8 +97,11 @@ def judge(s, k, a):
             if bl > max(pre, post) + 1e-6: bad.append(f'H3 the blend adds a jump: {bl:.2f} N m')
             tension_blend = np.interp(plant_t(h), sup['t'], sup['tension'])
             facts += f', hoist at HANDOVER {100 * tension_blend / WEIGHT:.0f} % of the weight'
-        first_end = int(ours['ns'][np.argmax(damp)]) if damp.any() else int(ours['ns'][-1])
-        if damp.any() and (ours['ns'][damp] < ours['ns'][-1] - 20_000_000).any(): bad.append('H4 damping before the end')
+        # the final damping block (the posture stage's gain ramp starts at kp 0, which is damping too: not counted)
+        live = np.where(~damp)[0]
+        end_i = live[-1] + 1 if len(live) and live[-1] + 1 < n else n - 1
+        first_end = int(ours['ns'][end_i])
+        if len(live) and damp[live[0]:end_i].any(): bad.append('H4 damping before the end')
         te = plant_t(first_end); last = (sup['t'] >= te - 5.0) & (sup['t'] < te)
         tension, tilt, feet = sup['tension'][last].max(), sup['tilt'][last].max(), (sup['fz_left'] + sup['fz_right'])[last].min()
         facts += f' | last 5 s: hoist {100 * tension / WEIGHT:.1f} %, tilt {tilt:.3f}, feet {100 * feet / WEIGHT:.0f} %'
@@ -109,7 +112,8 @@ def judge(s, k, a):
         else: onset = info.get('act')
         if onset is None: bad.append('no onset')
         else:
-            d = np.where(damp & (ours['ns'] >= onset - 1_000_000))[0]
+            live = np.where(~damp)[0]  # the final damping block (it may begin before the event: discovery first)
+            d = [live[-1] + 1] if len(live) and live[-1] + 1 < n else []
             if not len(d): bad.append('H6 no damping after the event')
             else:
                 ms = 1e-6 * (int(ours['ns'][d[0]]) - onset); facts += f', damping {ms:+.1f} ms after the event'

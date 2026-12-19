@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -289,10 +290,25 @@ int main(int argc, char** argv) try {
   int dead = 0;
   bool stopped = false;
   hw::PosturePhase shown = hw::PosturePhase::Ramp;
+  // The operator's messages come from another thread: the 2 ms loop neither prints nor blocks.
+  std::atomic<int> announce{-1};
+  std::atomic<const char*> announce_reason{""};
+  std::atomic<bool> announcer_quit{false};
+  std::thread announcer([&] {
+    while (!announcer_quit.load()) {
+      const int a = announce.exchange(-1);
+      if (a >= 0) {
+        std::printf("%s: %s\n", hw::postureName(static_cast<hw::PosturePhase>(a)), announce_reason.load());
+        std::fflush(stdout);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  });
   while (true) {
     next += 2000000;
     apps::sleepUntil(next);
     const std::int64_t now = hw::monotonicNs();
+    if (now - next > 2000000) next = now;  // fallen behind by more than a tick: the schedule starts again here, no catch-up
     const double t = 1e-9 * static_cast<double>(now - epoch);
     const bool have = io.read(obs);
     const double age = have ? 1e-9 * static_cast<double>(now - io.stateInfo().receive_ns) : 1e9;
@@ -313,11 +329,13 @@ int main(int argc, char** argv) try {
                       static_cast<int>(phase), io.lastCommand(), hw::monotonicNs()});
     if (phase != shown) {
       shown = phase;
-      std::printf("%s: %s%s%s\n", hw::postureName(phase), posture ? posture->reason() : joint_test->reason(), "", "");
-      std::fflush(stdout);
+      announce_reason.store(posture ? posture->reason() : joint_test->reason());
+      announce.store(static_cast<int>(phase));
     }
     if (!io.writerStatus().armed && ++dead > 500) break;  // the certifier replaced everything by damping for 1 s: over
   }
+  announcer_quit = true;
+  announcer.join();
   io.stop();  // damping is the last word
   const bool aborted = posture ? posture->aborted() : joint_test->aborted();
   const hw::WriterStatus w = io.writerStatus();

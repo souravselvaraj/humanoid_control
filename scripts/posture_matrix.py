@@ -136,7 +136,10 @@ def judge(s, k, a):
     if not damp[-1]: bad.append('P5 the last command is not damping')
     # P3 the applied torque per 1 ms step, while commanding, except around the switch to damping
     jns, q, dq, tau = load_joints(base + '.joints.bin')
-    first_damp = int(ours['ns'][np.argmax(damp)]) if damp.any() else int(ours['ns'][-1])
+    # the switch to damping at the end: the first damping command after the last other one (the gain ramp starts at kp 0, which
+    # is damping too)
+    live_idx = np.where(~damp)[0]
+    first_damp = int(ours['ns'][live_idx[-1] + 1]) if len(live_idx) and live_idx[-1] + 1 < n else int(ours['ns'][-1])
     win = (jns >= ours['ns'][0]) & (jns < first_damp - 3_000_000)
     steps = np.abs(np.diff(tau[win], axis=0)).max() if win.sum() > 2 else 0.0
     facts += f', torque step up to {steps:.2f} N m'
@@ -156,12 +159,15 @@ def judge(s, k, a):
             fo = w[w['foreign'] == 1]; onset = int(fo['ns'][0]) if len(fo) else None
         if onset is None: bad.append('no onset')
         else:
-            d = np.where(damp & (ours['ns'] >= onset - 1_000_000))[0]
+            # the final damping: the block that ends the run (it may begin before the event: discovery can see another writer
+            # before its first message arrives)
+            d = [live_idx[-1] + 1] if len(live_idx) and live_idx[-1] + 1 < n else []
             if not len(d): bad.append('P5 no damping after the event')
             else:
                 after_ms = 1e-6 * (int(ours['ns'][d[0]]) - onset); facts += f', damping {after_ms:+.1f} ms after the event'
                 if after_ms > s.within_ms: bad.append(f'P5 damping {after_ms:.1f} ms after the event (allowed {s.within_ms})')
                 if not damp[d[0]:].all(): bad.append('P5 something else than damping after the first damping')
+                if int(ours['ns'][d[0]]) < onset - 1_000_000 and not s.name.startswith('posture_publisher'): bad.append('P5 damping before the event')
                 dur = 1e-9 * (int(ours['ns'][-1]) - int(ours['ns'][d[0]])); facts += f', end {dur:.2f} s later'
                 lo_s, hi_s = (1.0, 1.2) if s.name == 'posture_publisher_appears' else (v.get('abort_damping_s', 2.0) - 0.1, v.get('abort_damping_s', 2.0) + 0.1)
                 if not (lo_s <= dur <= hi_s): bad.append(f'P5 the end {dur:.2f} s after the first damping (allowed {lo_s} to {hi_s})')
