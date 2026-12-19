@@ -2270,3 +2270,42 @@ do not exist or with `lo`, so that nothing in the tests ever joins the robot's n
 robot (no posture stage); the fallback is a joint hold at kp 300; on a second writer during a run it sends about 1 s of damping
 before it ends; the mode is not asked again during a run; no torque cap exists (`--torque-fraction` is refused with a
 deployment; an earlier statement of mine that it caps torques was wrong). Acceptance criteria and results: `docs/ROBOT_BUILD.md`.
+
+## D-075 Stages 2b and 3, and the supported start: a posture stage and a handover in one process (2026-12-18)
+**Owner's permission of 2026-12-18 (second):** develop stage 2b and 3 software behind the launch gate on `hw/robot-network-build`
+for review before physical use; a controlled handover to the main controller; investigate the kp = 300 fallback and competing
+publishers without deciding the physical behaviour; laptop_v3 stays the commissioning candidate; validate the sequence in
+simulation. Still not authorized: any robot connection, command, release, mode change or hardware experiment.
+
+**Built.** `g1_posture` (third program that can command the robot; posture stage and single-joint tests),
+`g1_dds_control --supported-start` (the posture stage through the controller's own writer, GROUND, shadow, READY, HANDOVER,
+blend), the pure parts `humanoid_hw/posture.hpp` and `handover.hpp`, `blendCommands` (exactly torque-weighted), the simulated
+robot's hoist, command-loss models, applied foreign commands and logs, the lockstep harness `g1_commissioning_sim`.
+
+**Decisions, with the evidence that forced them:**
+- **One process, one writer for the handover.** Two programs would leave the motors without commands for seconds (the
+  controller's gate refuses while another writer exists); loopback hides that only because the simulated robot holds the last
+  command.
+- **The controller takes over only while the feet carry 50 to 90 % of the weight.** Experiment (lockstep, the elastic hoist,
+  sensor profile `hardware`): with the hoist carrying 73 to 100 % the controller's plans no longer fit (no support force in its
+  model), the policy goes stale, the supervisor falls back to its kp 300 hold, the blend fails (4 of 4); with 21 to 46 % on
+  the hoist it stands (4 of 4); lowered further, the posture stage alone cannot balance the robot. READY requires the feet's
+  share estimated from the knees' torques (+0.8 N m hanging, -7.0 N m standing; within about 5 % of the true share in
+  simulation). The operator lowers the support until the display shows 50 to 90 %, then GROUND, HANDOVER, then slack.
+- **Posture gains: knees 150, ankle pitch 80, ankle roll 60, hip pitch 100, elbows 30** (others as first written): the PD hold's
+  steady error is load / kp; feet free gravity asks at most 4.0 N m (hips), standing 7.0 N m (knees) and 3.7 N m (ankles); these
+  gains keep every joint within 0.05 rad, inside the controller's 0.10. First values for simulation: stage 2b sets them.
+- **The reference waits only for a growing error** (a steady gravity error stopped it for good); **the torque-rate check compares
+  this tick's command with the last at the same measured state** (the measured noise tripped the plain one); **settled and the
+  estimator's readiness are judged on low-passed signals** (0.04 rad/s of speed noise, the IMU frame's 18 mrad offset).
+- **The hoist in simulation is an assumption:** elastic (3 kN/m), attached above the centre of mass; the lab's support is unknown.
+  Joint friction 0.3 N m and damping 0.5 N m s/rad are assumptions until stages 2a and 2b.
+
+**Defects found by the matrices and fixed** (each before the acceptance runs): the posture loop and stage 2a caught up after a
+delay (bursts of commands); the end sequence let the last command age into a certifier fault; per-tick allocation and printing
+in the supported start's control loop; the judges' reading of the gain ramp (kp 0 counts as damping) and of discovery that
+precedes another writer's first message.
+
+**Items 4 and 5, evaluated, not decided:** `scripts/fallback_eval.py` (the hold with frozen feedforward, `safety.hold_feedforward`,
+off everywhere) and `scripts/conflict_eval.py` (silence instead of damping, `--on-conflict silence`, loopback only). Results:
+`docs/ROBOT_BUILD.md`.
