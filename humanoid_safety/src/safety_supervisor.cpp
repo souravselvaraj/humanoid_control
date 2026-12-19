@@ -108,6 +108,7 @@ SafetySupervisor::SafetySupervisor(const Eigen::VectorXd& effort, const Eigen::V
     : effort_(effort), q_min_(q_min), q_max_(q_max), v_max_(v_max), s_(settings) {
   q_hold_.setZero(effort_.size());
   last_tau_ff_.setZero(effort_.size());
+  hold_ff_.setZero(effort_.size());  // sized here: the transition must not allocate
 }
 
 void SafetySupervisor::reset() {
@@ -133,6 +134,7 @@ void SafetySupervisor::escalate(double now, Mode m, std::uint32_t cause, const c
   if (m == Mode::Fallback) {  // hold the posture at the transition (the newest valid joints if this packet is not valid)
     const bool valid = obs.joints.q.size() == q_hold_.size() && obs.joints.q.allFinite();
     q_hold_ = valid ? obs.joints.q : (last_valid_q_.size() == q_hold_.size() ? last_valid_q_ : q_hold_);
+    hold_ff_ = last_tau_ff_;  // the last feedforward sent (rate-limited, nominal or degraded); used only with hold_feedforward
   }
   st_.mode = m;
   st_.latched |= cause;
@@ -286,7 +288,8 @@ void SafetySupervisor::apply(double now, const common::RobotObservation& obs, co
     if (sensors_ok) cmd.q_des = obs.joints.q;
     else cmd.q_des.setZero(nj);
   } else if (st_.mode == Mode::Fallback) {
-    cmd.tau_ff.setZero(nj);
+    if (s_.hold_feedforward && hold_ff_.size() == nj) cmd.tau_ff = hold_ff_;
+    else cmd.tau_ff.setZero(nj);
     cmd.q_des = q_hold_;
     cmd.dq_des.setZero(nj);
     cmd.kp.setConstant(nj, s_.kp_hold);

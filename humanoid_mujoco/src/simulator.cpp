@@ -88,6 +88,14 @@ Simulator::Simulator(const std::string& mjcf, const std::string& mesh_dir, const
     for (int j = 0; j < kNj; ++j) bias_dq_(j) = opt_.bias_dq * n(drng);
   }
   if (opt_.fixed_base && m_->jnt_type[0] != mjJNT_FREE) throw std::invalid_argument("Simulator: fixed_base needs the base's free joint first");
+  if (opt_.rope) {
+    if (opt_.fixed_base) throw std::invalid_argument("Simulator: rope and fixed_base exclude each other");
+    rope_body_ = mj_name2id(m_.get(), mjOBJ_BODY, opt_.rope_body.c_str());
+    if (rope_body_ < 0) throw std::invalid_argument("Simulator: rope body " + opt_.rope_body + " not found");
+    if (!(opt_.rope_k > 0.0 && opt_.rope_c >= 0.0 && opt_.rope_max_tension > 0.0 && opt_.rope_anchor_height > 0.0)) throw std::invalid_argument("Simulator: rope parameters");
+    for (std::size_t i = 1; i < opt_.rope_lowering.size(); ++i)
+      if (!(opt_.rope_lowering[i].first > opt_.rope_lowering[i - 1].first)) throw std::invalid_argument("Simulator: rope_lowering times must increase");
+  }
   if (opt_.imu_noise_window < 1 || opt_.imu_noise_window > 100) throw std::invalid_argument("Simulator: imu_noise_window must be 1 to 100");
   if (!(opt_.torque_scale > 0.0)) throw std::invalid_argument("Simulator: torque_scale must be > 0");
   effort_ *= opt_.torque_scale;  // the plant's actuators (the controllers keep the URDF limits)
@@ -113,6 +121,13 @@ void Simulator::reset(const Eigen::VectorXd& q, const Eigen::VectorXd& v) {
   if (q.size() == 30 && v.size() == 29) map_.toMujoco(q, v, d_->qpos, d_->qvel);
   mj_forward(m_.get(), d_.get());
   for (int i = 0; i < 7; ++i) base_q0_[static_cast<std::size_t>(i)] = d_->qpos[i];
+  if (opt_.rope) {  // the anchor above the attachment point; the taut length carries the whole weight here
+    const Eigen::Vector3d p = ropePoint();
+    rope_anchor_ = p + Eigen::Vector3d(0.0, 0.0, opt_.rope_anchor_height);
+    rope_taut_ = opt_.rope_anchor_height - mj_getTotalmass(m_.get()) * -m_->opt.gravity[2] / opt_.rope_k;
+    rope_d_prev_ = -1.0;
+    rope_tension_ = 0.0;
+  }
   steps_ = 0;
   cmd_head_ = cmd_count_ = 0;
   active_.resize(kNj);  // zero torque, zero gains until the first command arrives
@@ -192,9 +207,37 @@ void Simulator::step() {
       x[3 + i] += 2e3 * rot(i) - 100.0 * w_world(i);
     }
   }
+  double rope_user[6] = {0, 0, 0, 0, 0, 0};
+  if (opt_.rope) {  // the hoist (see SimulatorOptions::rope): a force at the attachment point, as force and torque about the body's CoM
+    double* x = d_->xfrc_applied + 6 * rope_body_;
+    for (int i = 0; i < 6; ++i) rope_user[i] = x[i];
+    double lowering = 0.0;
+    const auto& s = opt_.rope_lowering;
+    if (!s.empty()) {
+      if (d_->time <= s.front().first) lowering = s.front().second;
+      else if (d_->time >= s.back().first) lowering = s.back().second;
+      else
+        for (std::size_t i = 1; i < s.size(); ++i)
+          if (d_->time < s[i].first) {
+            const double a = (d_->time - s[i - 1].first) / (s[i].first - s[i - 1].first);
+            lowering = (1.0 - a) * s[i - 1].second + a * s[i].second;
+            break;
+          }
+    }
+    rope_lowering_now_ = lowering;
+    const Eigen::Vector3d p = ropePoint(), r = rope_anchor_ - p;
+    const double dist = r.norm(), rate = rope_d_prev_ < 0.0 ? 0.0 : (dist - rope_d_prev_) / m_->opt.timestep;
+    rope_d_prev_ = dist;
+    rope_tension_ = std::clamp(opt_.rope_k * (dist - (rope_taut_ + lowering)) + opt_.rope_c * rate, 0.0, opt_.rope_max_tension);
+    const Eigen::Vector3d f = rope_tension_ * r / dist, com(d_->xipos[3 * rope_body_], d_->xipos[3 * rope_body_ + 1], d_->xipos[3 * rope_body_ + 2]);
+    const Eigen::Vector3d tq = (p - com).cross(f);
+    for (int i = 0; i < 3; ++i) x[i] += f(i), x[3 + i] += tq(i);
+  }
   mj_step2(m_.get(), d_.get());
   if (opt_.fixed_base)
     for (int i = 0; i < 6; ++i) d_->xfrc_applied[6 * base_body + i] = user_wrench[i];
+  if (opt_.rope)
+    for (int i = 0; i < 6; ++i) d_->xfrc_applied[6 * rope_body_ + i] = rope_user[i];
   for (int i = 0; i < 3; ++i) o.imu.accel(i) = d_->sensordata[accel_adr_ + i];
   o.joints.tau = tau_;
   o.t_ns = static_cast<int64_t>(std::llround(t * 1e9));
@@ -291,9 +334,19 @@ const RobotObservation& Simulator::observe() const {
   return obs_ring_[idx];
 }
 
+Eigen::Vector3d Simulator::ropePoint() const {
+  const double* x = d_->xpos + 3 * rope_body_;
+  const double* R = d_->xmat + 9 * rope_body_;  // row-major
+  Eigen::Vector3d p(x[0], x[1], x[2]);
+  for (int i = 0; i < 3; ++i) p(i) += R[3 * i] * opt_.rope_offset(0) + R[3 * i + 1] * opt_.rope_offset(1) + R[3 * i + 2] * opt_.rope_offset(2);
+  return p;
+}
+
 GroundTruth Simulator::groundTruth() const {
   GroundTruth g;
   g.t = d_->time;
+  g.rope_tension = rope_tension_;
+  g.rope_lowering = rope_lowering_now_;
   map_.toPinocchio(d_->qpos, d_->qvel, g.q, g.v);
   // Contact wrench on each foot from the ground, about the foot's sole reference point (world axes).
   // The contact normal points from geom[0] to geom[1]; the force on geom[1] is +frame^T f.
@@ -364,6 +417,11 @@ std::string Simulator::describe() const {
      << ", torque scale " << opt_.torque_scale << ", biases q " << opt_.bias_q << " gyro " << opt_.bias_gyro << " accel " << opt_.bias_accel
      << " orientation " << opt_.bias_orientation << "; biases in effect (IMU frame): gyro (" << bias_gyro_.transpose() << ") rad/s, accel ("
      << bias_accel_.transpose() << ") m/s^2, IMU triads rotated by (" << opt_.imu_rotation_offset.transpose() << ") rad, noise window " << opt_.imu_noise_window << ", joint velocities " << opt_.bias_dq << " rad/s, orientation (" << bias_ori_.transpose() << ") rad, joints max |" << bias_q_.cwiseAbs().maxCoeff() << "| rad";
+  if (opt_.rope) {
+    os << "; HOIST on " << opt_.rope_body << " at (" << opt_.rope_offset.transpose() << ") m, anchor " << opt_.rope_anchor_height << " m above it, k " << opt_.rope_k
+       << " N/m, c " << opt_.rope_c << " N s/m, tension at most " << opt_.rope_max_tension << " N, lowering";
+    for (const auto& [t, l] : opt_.rope_lowering) os << " " << t << " s: " << l << " m";
+  }
   return os.str();
 }
 

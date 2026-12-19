@@ -114,7 +114,47 @@ each); the simulated services only in `g1_dds_plant` in both builds (`bench_resu
 - **Stage-2a matrix, rehearsal (1): 72 of 72 pass + 3 notes** (the killed program: documented); `normal_end` 3 000 commands in
   5.998 s; the code alone never confirms (3 of 3).
 - **Stage-2a matrix, default mode on the robot build (2): 69 of 69 pass + 3 notes.**
-- **The controller's acceptance on the robot build's binary (6):** (running)
+- **The controller's acceptance on the robot build's binary (6), 2026-12-18 17:25 to 19:30: FAIL.** `laptop_v2` 128 of 134
+  (6 failures), `laptop_v3` 124 of 134 (10), the old robot 7 of 7. Every failure attributed:
+  - `every_3rd_missing` 3 + 3: the obsolete scenario, criterion kept (as in every acceptance since D-073).
+  - Refused at the start by the memory check (stalls 4.1 to 4.8 %): `walk_10min` of both, one `allocation_churn` of v3. The
+    laptop was swapping beside the owner's programs.
+  - N7 (commands written but not received, more than 3) and once N4 (an 11.6 ms gap): `cpu_load` 2 + 3, `allocation_churn` 2
+    of v3. No page fault in the control or writer thread of any of them; the control thread was preempted 84 to 277 times per
+    run against 8 to 20 in the same scenarios of the fourth acceptance (same controller code), and 7 to 15 commands per run were
+    lost between the DDS write and the simulated robot's receiving thread against none then. Cause: competition for the CPU
+    from outside the test (D-070), at a busier hour; not a property of the robot build, whose controller path is the same code.
+
+## Stages 2b and 3, and the supported start (D-075; the owner's second permission of 2026-12-18)
+**Built:** a third program that can command the robot, `g1_posture` (stages 2b and 3), and `g1_dds_control --supported-start`.
+Same launch gate, same permissions, the same rule: built and tested on loopback only, for the owner's review; not run on the robot.
+- **`g1_posture --deployment DIR --config posture.conf (--posture | --joint NAME --test pulse|step)`**, the robot hanging in its
+  support, feet free. The posture stage (`humanoid_hw/posture.hpp`): from the measured posture, the gains rise for 2 s with no
+  motion; a quintic reference with one duration for all joints (each within 0.25 rad/s and 0.5 rad/s²) brings every joint to the
+  deployment's standing posture, slowed smoothly while a joint lags by more than 0.05 rad; then a hold. PD only, no feedforward.
+  Supervised every 2 ms: state age, motor faults, joint speed, tracking error (0.20 rad), the predicted torque per joint, and the
+  rate of change of the commanded torque at a fixed state. Every fault: damping for 2 s, then the end. Single-joint tests
+  (stage 2b): a torque pulse (0.5 N m, 0.2 s, both signs) or a position step (0.05 rad at kp 10), every other joint damped. The
+  gate's typed second line is POSTURE or the joint's name. The certifier is set to this program's bounds plus 25 %.
+- **`g1_dds_control --supported-start --posture-config posture.conf`** (stand only): the posture stage above through the
+  controller's own writer; GROUND typed once the posture is held and the feet stand on the floor: the controller and its EKF are
+  initialized from the measured state (on a helper thread; the control loop does not touch the controller meanwhile) and run in
+  the shadow; READY FOR HANDOVER after every readiness condition held for 2 s; HANDOVER typed: the commands pass to the
+  controller in 1 s by `blendCommands` (gains and targets blended so that the motor torque is exactly the weighted sum of the
+  two commands' torques at every state); a controller or estimator failure during the blend reverts to the posture stage in
+  0.2 s. State table: `humanoid_hw/handover.hpp`.
+- **Why the handover is inside one process:** with two programs, the controller's gate would refuse while the posture
+  program's writer exists, so the motors would go without commands for seconds. On loopback that passes only because the
+  simulated robot holds the last command forever; what the real firmware does is unknown.
+
+**The simulated robot, made stricter for this (`g1_dds_plant`, test rig):** a hoist that only pulls and can be lowered during a
+run (`simulation.rope`, an assumption); three models of what the motors do when commands stop (`--command-loss
+hold|limp|damp MS`); a foreign controller whose commands act (`--foreign-applies`) and can hold a posture; a per-slot witness of
+every command and a joint log of the applied torque.
+
+**Evaluation options, not decisions (loopback only, refused on the robot's path):** the hold with the controller's last
+feedforward frozen (`safety.hold_feedforward`, off in every deployment); silence instead of damping when another writer appears
+(`--on-conflict silence`).
 
 ## What the owner must know before using it
 1. **The controller cannot be started from a limp robot.** After the release of Unitree's controller, nothing holds the legs, and

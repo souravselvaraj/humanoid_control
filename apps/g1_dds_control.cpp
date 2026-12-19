@@ -13,6 +13,15 @@
 //     No --config, --set, --torque-fraction, fault injection, --mpc-cpus or --domain; at most 120 s; stdin a terminal.
 //     --dry-run: the gate up to READY, then the end; no writer is ever created. Only for the stages of
 //     docs/HARDWARE_COMMISSIONING.md that name this program, the robot in its support.
+//   SUPPORTED START (D-075; stand only): ... --supported-start --posture-config posture.conf
+//     The robot hangs in its support, feet free. The gate checks the posture stage's start conditions instead of the standing
+//     posture. After the confirmation the posture stage (humanoid_hw/posture.hpp) brings the joints to the standing posture
+//     through this program's one writer; the operator lowers the support until the feet stand and types GROUND: the controller
+//     and its EKF are initialized from the measured state and computed in the shadow (not sent); when READY FOR HANDOVER is shown
+//     (every readiness condition held for 2 s: humanoid_hw/handover.hpp), the operator types HANDOVER and the commands pass from
+//     the posture stage to the controller in 1 s, exactly torque-blended. Then the controller stands. Any fault of the posture
+//     stage: damping, then the end; a controller fault during the blend: back to the posture stage.
+//     On loopback without --rehearsal (tests): --ground-at T and --handover-when-ready take the operator's two steps.
 //   g1_dds_control [--wbc-config F] [--mpc-config F] [--config simulation.conf] [--set section.key=value ...]
 //                  [--torque-fraction 1.0] [task] [run]
 // task: [--vx V --vy V --wz V | --step] [--walk-at T] [--stop-at T]   stands until walk-at, stops walking at stop-at
@@ -30,13 +39,16 @@
 #include "humanoid_controllers/mpc_wbc_controller.hpp"
 #include "humanoid_hw/dds_robot_io.hpp"
 #include "humanoid_hw/deployment.hpp"
+#include "humanoid_hw/handover.hpp"
 #include "humanoid_hw/launch_gate.hpp"
+#include "humanoid_hw/posture.hpp"
 #if HC_ROBOT_NETWORK
 #include "humanoid_hw/ownership_monitor.hpp"
 #endif
 #include "humanoid_hw/tick_pacer.hpp"
 #include "humanoid_model/robot_model.hpp"
 #include "safety_app.hpp"
+#include "start_conditions.hpp"
 
 #include <pinocchio/algorithm/frames.hpp>
 
@@ -52,7 +64,10 @@
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <chrono>
 #include <exception>
+#include <fstream>
+#include <sstream>
 #include <iostream>
 #include <optional>
 #include <random>
@@ -70,13 +85,13 @@ struct TickRow {  // --log, written after the run
   std::int64_t start_ns = 0, done_ns = 0;
   hw::StateRecord state;
   std::uint64_t new_states = 0, command = 0;  // new_states: usable states received since the last tick (0: none new, 1, more: overwritten)
-  int mode = 0, armed = 0, wbc_ok = 0;
+  int mode = 0, armed = 0, wbc_ok = 0, handover = -1;  // handover: HandoverPhase (supported start), -1 otherwise
+  double w = 0.0;                                      // the controller's share of the command sent (supported start)
   unsigned supervisor_faults = 0, certifier_faults = 0;
   long late_policies = 0, rejected_policies = 0;
   hw::ThreadCounters thread;
 };
-// Start conditions [rad, rad, rad/s]: what the acceptance runs start from, with room for their sensor noise and biases.
-constexpr double kStartPosture = 0.10, kStartTilt = 0.10, kStartVelocity = 0.5;
+// Start conditions: apps/start_conditions.hpp (what the acceptance runs start from, with room for their sensor noise and biases).
 constexpr double kMaxCpuPressure = 2.0;  // [%]
 constexpr double kMaxMemoryPressure = 2.0;  // [%] not calibrated by a measurement yet: the same bound as the CPU's (D-073)
 // The share of the last 10 s in which some task waited for a CPU, or stalled on memory (Linux pressure stall information).
@@ -91,6 +106,8 @@ double pressure(const char* path) {
 volatile std::sig_atomic_t interrupted = 0;  // SIGINT, SIGTERM: leave the loop; DdsRobotIO then ends with damping
 // The operator's confirmation (--hardware, --rehearsal): read by a thread that is never joined (blocked in getline).
 std::atomic<bool> g_asked{false}, g_confirmed{false};
+// The supported start's two later steps (typed after the confirmation; the same reader thread).
+std::atomic<bool> g_ask_ground{false}, g_ground{false}, g_ask_handover{false}, g_handover{false};
 std::vector<std::string> g_lines;  // written before the reader starts
 }  // namespace
 
@@ -103,6 +120,10 @@ int main(int argc, char** argv) try {
   double duration = 20.0, vx = 0.0, vy = 0.0, wz = 0.0, torque_fraction = 1.0, kill_at = -1.0, stall_at = -1.0, stall_ms = 0.0, inject_at = -1.0, walk_at = 0.0, stop_at = -1.0;
   bool walk = false, step = false, lock_memory = false, configured = false;  // configured: a configuration file or an override was given
   bool hardware = false, rehearsal = false, dry_run = false, domain_given = false, faults_given = false, iface_given = false;
+  bool supported = false, handover_when_ready = false;
+  std::string posture_config;
+  double ground_at = -1.0, fail_controller_at = -1.0;
+  std::string on_conflict = "damping";
   std::string iface = "lo";
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -115,6 +136,12 @@ int main(int argc, char** argv) try {
     else if (a == "--rehearsal") rehearsal = true;
     else if (a == "--interface") iface = next(), iface_given = true;
     else if (a == "--dry-run") dry_run = true;
+    else if (a == "--supported-start") supported = true;
+    else if (a == "--posture-config") posture_config = next();
+    else if (a == "--ground-at") ground_at = std::stod(next());          // loopback tests only: GROUND at this time
+    else if (a == "--handover-when-ready") handover_when_ready = true;    // loopback tests only: HANDOVER once READY
+    else if (a == "--on-conflict") on_conflict = next();  // D-075 evaluation on loopback: damping (as accepted) | silence
+    else if (a == "--fail-controller-at") fail_controller_at = std::stod(next()), faults_given = true;  // tests: the controller reported failed for 0.1 s
     else if (a == "--duration") duration = std::stod(next());
     else if (a == "--vx") vx = std::stod(next()), walk = true;
     else if (a == "--vy") vy = std::stod(next()), walk = true;
@@ -155,6 +182,12 @@ int main(int argc, char** argv) try {
   if (hardware && !iface_given) throw std::runtime_error("--hardware needs --interface IFACE: there is no default");
   if (!hardware && iface_given) throw std::runtime_error("--interface only with --hardware: a simulation uses lo");
   if (dry_run && !(hardware || rehearsal)) throw std::runtime_error("--dry-run only with --hardware or --rehearsal");
+  if (supported && posture_config.empty()) throw std::runtime_error("--supported-start needs --posture-config FILE");
+  if (on_conflict != "damping" && on_conflict != "silence") throw std::runtime_error("--on-conflict damping|silence");
+  if (on_conflict != "damping" && (hardware || rehearsal)) throw std::runtime_error("--on-conflict silence is an evaluation on loopback, not decided for the robot");
+  if (!supported && (!posture_config.empty() || ground_at >= 0.0 || handover_when_ready)) throw std::runtime_error("--posture-config, --ground-at, --handover-when-ready only with --supported-start");
+  if (supported && (walk || step || walk_at > 0.0 || stop_at >= 0.0)) throw std::runtime_error("--supported-start: the controller stands only (no --vx, --vy, --wz, --step, --walk-at, --stop-at)");
+  if (supported && (hardware || rehearsal) && (ground_at >= 0.0 || handover_when_ready)) throw std::runtime_error("--ground-at and --handover-when-ready are for loopback tests: the operator types GROUND and HANDOVER");
   {
     hw::ControllerRequest request;
     request.hardware = hardware || rehearsal;
@@ -233,39 +266,38 @@ int main(int argc, char** argv) try {
   if (deployed) io_settings.certifier = deployment.certifier;
   io_settings.receiver.mode_machine = io_settings.certifier.mode_machine;
   io_settings.interface = iface;
+  io_settings.conflict_silence = on_conflict == "silence";
 
-  // Start conditions: only the standing posture has been tested as a start (upright, still, joints near it, both soles at one
-  // height, no motor fault). From a state: the base orientation from the IMU, the joints from the encoders, the height from the
-  // soles on z = 0. Used by the launch gate and again just before arming.
-  pinocchio::Data start_data(robot.model());
-  auto startState = [&](const common::RobotObservation& o, common::RobotState& st) {
-    st.valid = true;
-    st.q = pinocchio::neutral(robot.model());
-    st.v = Eigen::VectorXd::Zero(robot.model().nv);
-    st.q.segment<4>(3) << o.imu.quat_wxyz(1), o.imu.quat_wxyz(2), o.imu.quat_wxyz(3), o.imu.quat_wxyz(0);
-    st.q.tail(robot.kNj) = o.joints.q;
-    pinocchio::framesForwardKinematics(robot.model(), start_data, st.q);
-    const double left = start_data.oMf[robot.soleFrame(model::Side::Left)].translation().z(), right = start_data.oMf[robot.soleFrame(model::Side::Right)].translation().z();
-    st.q(2) = -0.5 * (left + right);
-    return std::abs(left - right);
-  };
-  char start_detail[200] = "";
-  auto startProblem = [&](const common::RobotObservation& o, bool motor_fault) -> const char* {
-    common::RobotState st;
-    const double soles = startState(o, st);
-    if (soles > 0.02) {
-      std::snprintf(start_detail, sizeof start_detail, "the soles differ by %.0f mm in height", 1e3 * soles);
-      return "not standing on both feet";
-    }
+  // Start conditions (apps/start_conditions.hpp): used by the launch gate and again just before arming.
+  apps::StartConditions start_conditions(robot, q_nominal);
+  const char* start_detail = start_conditions.detail();
+  auto startState = [&](const common::RobotObservation& o, common::RobotState& st) { return start_conditions.startState(o, st); };
+  auto startProblem = [&](const common::RobotObservation& o, bool motor_fault) { return start_conditions.problem(o, motor_fault); };
+
+  // Supported start (D-075): the posture stage's settings and start conditions (joints still, within range, within its reach).
+  hw::PostureSettings posture_settings;
+  if (supported) {
+    posture_settings = hw::loadPostureSettings(posture_config, robot.jointNames(), q_nominal.tail(robot.kNj));
+    posture_settings.hold_s = duration + 10.0;  // ended by the handover, or by the end of the run
+    std::ifstream f(posture_config, std::ios::binary);
+    std::stringstream bytes;
+    bytes << f.rdbuf();
+    std::printf("# supported start: posture configuration %s, sha256 %s\n", posture_config.c_str(), hw::sha256(bytes.str()).c_str());
+  }
+  char supported_detail[200] = "";
+  auto supportedProblem = [&](const common::RobotObservation& o, bool motor_fault) -> const char* {
     Eigen::Index worst = 0;
-    const double off = (o.joints.q - q_nominal.tail(robot.kNj)).cwiseAbs().maxCoeff(&worst), moving_joint = o.joints.dq.cwiseAbs().maxCoeff();
-    const double tilt = std::acos(std::clamp(1.0 - 2.0 * (st.q(3) * st.q(3) + st.q(4) * st.q(4)), -1.0, 1.0));
-    std::snprintf(start_detail, sizeof start_detail, "largest joint offset %.3f rad at %s, tilt %.3f rad, fastest joint %.2f rad/s", off,
-                  robot.jointNames()[static_cast<std::size_t>(worst)].c_str(), tilt, moving_joint);
-    return off > kStartPosture ? "not in the standing posture" : tilt > kStartTilt ? "not upright" : moving_joint > kStartVelocity ? "joints are moving"
+    const double fastest = o.joints.dq.cwiseAbs().maxCoeff();
+    const double beyond = std::max((o.joints.q - lim.q_max).maxCoeff(), (lim.q_min - o.joints.q).maxCoeff());
+    const double travel = (q_nominal.tail(robot.kNj) - o.joints.q).cwiseAbs().maxCoeff(&worst);
+    std::snprintf(supported_detail, sizeof supported_detail, "fastest joint %.2f rad/s, furthest from the standing posture %.3f rad at %s", fastest, travel,
+                  robot.jointNames()[static_cast<std::size_t>(worst)].c_str());
+    return fastest > apps::kStartVelocity ? "joints are moving" : beyond > 0.05 ? "a joint is outside its range" : travel > posture_settings.max_travel ? "a joint is too far from the standing posture"
            : motor_fault ? "a motor reports a fault code" : nullptr;
   };
-
+  auto gateProblem = [&](const common::RobotObservation& o, bool motor_fault) { return supported ? supportedProblem(o, motor_fault) : startProblem(o, motor_fault); };
+  const char* gate_detail = supported ? supported_detail : start_detail;
+  const char* gate_name = supported ? "the posture stage's start conditions" : "standing posture";
   std::optional<hw::RobotLink> robot_link;  // the permission, granted at the end of the launch gate (robot build only)
 #if HC_ROBOT_NETWORK
   if (network) {
@@ -287,17 +319,22 @@ int main(int argc, char** argv) try {
       std::thread reader([] {
         hw::Confirmation confirmation(g_lines);
         std::string line;
-        while (std::getline(std::cin, line))
-          if (confirmation.feed(line, g_asked.load())) {
-            g_confirmed.store(true);
-            return;
+        while (std::getline(std::cin, line)) {
+          if (!g_confirmed.load()) {
+            if (confirmation.feed(line, g_asked.load())) g_confirmed.store(true);
+            continue;
           }
+          // The supported start's later steps: each word only once it has been asked for (nothing typed ahead counts).
+          while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+          if (line == "GROUND" && g_ask_ground.load()) g_ground.store(true);
+          if (line == "HANDOVER" && g_ask_handover.load()) g_handover.store(true);
+        }
       });
       reader.detach();
     }
     std::printf("# launch gate: %s; deployment %s; task %s%s; at most %.0f s%s\n",
                 network->rehearsal() ? ("REHEARSAL on loopback, domain " + std::to_string(domain)).c_str() : ("THE ROBOT: interface " + iface + ", domain 0").c_str(),
-                deployment.id.c_str(), walk ? "walk" : step ? "step in place" : "stand", walk ? (" vx " + std::to_string(vx) + " vy " + std::to_string(vy) + " wz " + std::to_string(wz)).c_str() : "",
+                deployment.id.c_str(), supported ? "SUPPORTED START: posture stage, then stand" : walk ? "walk" : step ? "step in place" : "stand", walk ? (" vx " + std::to_string(vx) + " vy " + std::to_string(vy) + " wz " + std::to_string(wz)).c_str() : "",
                 duration, dry_run ? "; DRY RUN: no writer will be created" : "");
     std::fflush(stdout);
     const std::int64_t gate_start = hw::monotonicNs();
@@ -313,7 +350,7 @@ int main(int argc, char** argv) try {
       in.signal = interrupted != 0;
       bad = hw::ownershipNotOk(in, bounds.max_state_age_s, bounds.min_rate);
       bool from_start = false;  // the reason is one of this controller's start conditions (then start_detail has the numbers)
-      if (bad == nullptr) bad = startProblem(monitor.newest(), (in.state_faults & hw::kStateMotorFault) != 0), from_start = bad != nullptr;
+      if (bad == nullptr) bad = gateProblem(monitor.newest(), (in.state_faults & hw::kStateMotorFault) != 0), from_start = bad != nullptr;
       const double since_start = 1e-9 * static_cast<double>(in.now_ns - gate_start);
       if (in.signal) {
         std::printf("not started: stopped by the operator (%s)\n", ready_ns < 0 ? "before READY" : "before confirmation");
@@ -323,7 +360,7 @@ int main(int argc, char** argv) try {
         if (bad != nullptr) {
           ok_since = -1;
           if (since_start > bounds.wait_s) {
-            std::printf("not started: %s%s%s%s, refusing to start\n", bad, from_start ? " (" : "", from_start ? start_detail : "", from_start ? ")" : "");
+            std::printf("not started: %s%s%s%s, refusing to start\n", bad, from_start ? " (" : "", from_start ? gate_detail : "", from_start ? ")" : "");
             return 1;
           }
           continue;
@@ -332,20 +369,20 @@ int main(int argc, char** argv) try {
         if (1e-9 * static_cast<double>(in.now_ns - ok_since) < bounds.settle_s) continue;
         ready_ns = in.now_ns;
         if (dry_run) {
-          std::printf("\nDRY RUN, READY: stream, revision, ankle mode, nobody else on rt/lowcmd, the motion controller released, standing posture (%s).\n"
-                      "No writer was created and nothing was sent.\n", start_detail);
+          std::printf("\nDRY RUN, READY: stream, revision, ankle mode, nobody else on rt/lowcmd, the motion controller released, %s (%s).\n"
+                      "No writer was created and nothing was sent.\n", gate_name, gate_detail);
           return 0;
         }
         g_asked = true;
-        std::printf("\nREADY: stream, revision, ankle mode, nobody else on rt/lowcmd, the motion controller released, standing posture (%s).\n"
+        std::printf("\nREADY: stream, revision, ankle mode, nobody else on rt/lowcmd, the motion controller released, %s (%s).\n"
                     "The robot in its support, the support ready to take the weight, emergency stop in hand?\n"
-                    "Type %s and Enter, then the deployment's id (first 8 characters: %s) and Enter, to start this controller (Ctrl-C stops).\n",
-                    start_detail, code.c_str(), id8.c_str());
+                    "Type %s and Enter, then the deployment's id (first 8 characters: %s) and Enter, to start %s (Ctrl-C stops).\n",
+                    gate_name, gate_detail, code.c_str(), id8.c_str(), supported ? "the POSTURE STAGE (the controller follows only after GROUND and HANDOVER)" : "this controller");
         std::fflush(stdout);
         continue;
       }
       if (bad != nullptr) {  // READY: everything must keep holding until the confirmation
-        std::printf("not started: %s%s%s%s after READY, refusing to start\n", bad, from_start ? " (" : "", from_start ? start_detail : "", from_start ? ")" : "");
+        std::printf("not started: %s%s%s%s after READY, refusing to start\n", bad, from_start ? " (" : "", from_start ? gate_detail : "", from_start ? ")" : "");
         return 1;
       }
       if (!in.confirmed) {
@@ -386,12 +423,19 @@ int main(int argc, char** argv) try {
   std::printf("# state stream: %.1f messages per s, tick rate %.1f per s\n", 1e3 / io.link().timing.mean_interval_ms, io.link().timing.ticks_per_second);
   common::RobotState init;
   startState(obs, init);
-  if (const char* why = startProblem(obs, (io.link().faults & hw::kStateMotorFault) != 0)) {
-    if (std::strcmp(why, "not standing on both feet") == 0) std::printf("%s: not standing on both feet, refusing to start\n", start_detail);
-    else std::printf("%s (%s), refusing to start\n", why, start_detail);
-    return 1;
+  if (supported) {  // the posture stage starts from here; the controller only at GROUND
+    if (const char* why = supportedProblem(obs, (io.link().faults & hw::kStateMotorFault) != 0)) {
+      std::printf("%s (%s), refusing to start\n", why, supported_detail);
+      return 1;
+    }
+  } else {
+    if (const char* why = startProblem(obs, (io.link().faults & hw::kStateMotorFault) != 0)) {
+      if (std::strcmp(why, "not standing on both feet") == 0) std::printf("%s: not standing on both feet, refusing to start\n", start_detail);
+      else std::printf("%s (%s), refusing to start\n", why, start_detail);
+      return 1;
+    }
+    ctl.initialize(init);
   }
-  ctl.initialize(init);
   // The schedule follows from the USABLE states per second (the tick advanced, all checks passed), not from the messages: the
   // physical robot sends 1052 messages per second, of which 1000 carry a new tick. Judged on half a second of the stream,
   // because the first messages can arrive in a burst; up to 5 s for a stream that settles.
@@ -480,7 +524,65 @@ int main(int argc, char** argv) try {
   const std::int64_t epoch = obs.t_ns + pacer.settings().period_ns;  // host time of slot 0: t = 0
   std::uint64_t used_seq = obs.seq;
   obs.t_ns -= epoch;
-  ekf.reset(init.q.head<3>(), Eigen::Vector3d::Zero(), obs);
+  if (!supported) ekf.reset(init.q.head<3>(), Eigen::Vector3d::Zero(), obs);
+  // Supported start (D-075): the posture stage from the measured posture; the controller is initialized at GROUND on a helper
+  // thread (it allocates), during which this thread does not touch it; its time and the EKF's start at GROUND.
+  std::unique_ptr<hw::PostureSession> posture;
+  hw::HandoverSession handover;
+  if (supported) posture = std::make_unique<hw::PostureSession>(posture_settings, obs.joints.q);
+  // Nothing in the control loop allocates, blocks or prints for the supported start: the controller is initialized by a thread
+  // made here that waits for GROUND; the operator's messages are printed by another one that watches `announce`.
+  std::atomic<bool> init_request{false}, init_done{false}, init_quit{false};
+  bool controller_running = false, asked_ground = false;
+  double t_ground = 0.0;
+  std::int64_t t_ground_ns = 0;
+  common::RobotState ground_state;
+  ground_state.q.setZero(robot.model().nq);
+  ground_state.v.setZero(robot.model().nv);
+  common::RobotObservation obs_c;  // the observation on the controller's clock (from GROUND)
+  obs_c.joints.resize(robot.kNj);
+  common::MotorCommand cmd_posture, cmd_out;
+  cmd_posture.resize(robot.kNj);
+  cmd_out.resize(robot.kNj);
+  wbc::WbcOutput idle;
+  std::thread init_thread, announcer;
+  // announce: 0 nothing new; 1 posture held; 2 GROUND accepted; 3..: 10 + HandoverPhase; the reason a static string.
+  std::atomic<int> announce{0};
+  std::atomic<const char*> announce_reason{""};
+  std::atomic<bool> announcer_quit{false};
+  if (supported) {
+    init_thread = std::thread([&] {
+      while (!init_request.load() && !init_quit.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (init_quit.load()) return;
+      ctl.initialize(ground_state);  // allocates (WBC prewarm): off the control thread, which does not touch ctl meanwhile
+      init_done.store(true);
+    });
+    announcer = std::thread([&] {
+      int last = 0;
+      while (!announcer_quit.load()) {
+        const int a = announce.exchange(0);
+        if (a != 0 && a != last) {
+          last = a;
+          const char* why = announce_reason.load();
+          if (a == 1) std::printf("POSTURE HELD. Lower the support until both feet stand on the floor, then type GROUND and Enter.\n");
+          else if (a == 2) std::printf("GROUND: the controller is initialized from the measured state and computed in the shadow (not sent)\n");
+          else if (a == 10 + static_cast<int>(hw::HandoverPhase::Ready)) std::printf("READY FOR HANDOVER: posture settled, standing posture, estimator and controller ready for 2 s. Type HANDOVER and Enter.\n");
+          else if (a == 10 + static_cast<int>(hw::HandoverPhase::Shadow)) std::printf("not ready any more: %s\n", why);
+          else if (a == 10 + static_cast<int>(hw::HandoverPhase::Blend)) std::printf("HANDOVER: the commands pass to the controller in 1 s\n");
+          else if (a == 10 + static_cast<int>(hw::HandoverPhase::Reverting)) std::printf("REVERTING to the posture stage: %s\n", why);
+          else if (a == 10 + static_cast<int>(hw::HandoverPhase::Controller)) std::printf("CONTROLLER: standing\n");
+          else if (a == 10 + static_cast<int>(hw::HandoverPhase::Damping)) std::printf("DAMPING: the posture stage: %s\n", why);
+          std::fflush(stdout);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+    });
+  }
+  hw::HandoverPhase shown_phase = hw::HandoverPhase::Posture;
+  auto tiltQ = [](const Eigen::VectorXd& q) { return std::acos(std::clamp(1.0 - 2.0 * (q(3) * q(3) + q(4) * q(4)), -1.0, 1.0)); };
+  auto tiltImu = [](const Eigen::Vector4d& w) { return std::acos(std::clamp(1.0 - 2.0 * (w(1) * w(1) + w(2) * w(2)), -1.0, 1.0)); };
+  if (supported) std::printf("POSTURE STAGE: the joints go to the standing posture (about %.0f s)\n", posture_settings.ramp_s + hw::PostureReference(obs.joints.q, posture_settings.target, posture_settings.v_ref_max, posture_settings.a_ref_max).duration());
+  std::fflush(stdout);
   std::int64_t previous = 0;
   while (!interrupted) {
     const std::int64_t accept = pacer.acceptFrom(), not_before = pacer.notBefore(), until = pacer.waitUntil();
@@ -513,7 +615,65 @@ int main(int argc, char** argv) try {
     consistency.add(1e3 * std::abs(t - row.now));
     if (walk_at > 0.0 && t >= walk_at) ctl.setGait(moving, vx, vy, wz), walk_at = 0.0;
     if (stop_at >= 0.0 && t >= stop_at) ctl.setGait(planning::GaitMode::Stand), stop_at = -1.0;
-    const wbc::WbcOutput& out = loop.tick(t, row.now, obs, nullptr, cmd);
+    const wbc::WbcOutput* outp = &idle;
+    const common::MotorCommand* send = &cmd;
+    if (!supported) {
+      outp = &loop.tick(t, row.now, obs, nullptr, cmd);
+    } else {
+      const double age = 1e-9 * static_cast<double>(row.start_ns - row.state.receive_ns);
+      const bool motor_fault = (io.link().faults & hw::kStateMotorFault) != 0;
+      posture->tick(t, true, age, motor_fault, obs.joints, cmd_posture);
+      obs_c = obs;  // same sizes: no allocation
+      obs_c.t_ns -= t_ground_ns;
+      if (init_done.load() && !controller_running) {  // the helper thread has finished: the controller is this thread's again
+        ekf.reset(ground_state.q.head<3>(), Eigen::Vector3d::Zero(), obs_c);
+        controller_running = true;
+      }
+      hw::HandoverInputs in;
+      if (controller_running) {  // the shadow (and later the controller itself), on its own clock from GROUND
+        const bool fail = fail_controller_at >= 0.0 && t >= fail_controller_at && t < fail_controller_at + 0.1;
+        outp = &loop.tick(t - t_ground, row.now - t_ground, obs_c, nullptr, cmd, fail);
+        const auto& st = loop.state();
+        in.estimator_ok = std::abs(tiltQ(st.q) - tiltImu(obs.imu.quat_wxyz)) <= 0.02 && st.v.head<3>().norm() <= 0.1;
+        in.controller_ok = ctl.status().wbc_ok && ctl.status().policy_ok && std::strcmp(ctl.status().phase, "mpc") == 0 && supervisor.status().mode == safety::Mode::Nominal;
+      }
+      in.posture_settled = posture->settled();
+      in.posture_fault = posture->aborted() || (posture->phase() == hw::PosturePhase::Ended && handover.phase() != hw::HandoverPhase::Controller);
+      in.posture_ended = posture->phase() == hw::PosturePhase::Ended;
+      in.start_ok = startProblem(obs, motor_fault) == nullptr;
+      in.ground = g_ground.load() || (ground_at >= 0.0 && t >= ground_at);
+      in.handover = g_handover.exchange(false) || (handover_when_ready && handover.ready());
+      const hw::HandoverPhase before = handover.phase();
+      row.w = handover.tick(t, in);
+      if (handover.initializeNow()) {  // GROUND accepted: the controller and the EKF from the measured state now
+        g_ask_ground = false;
+        t_ground = t;
+        t_ground_ns = static_cast<std::int64_t>(std::llround(t * 1e9));
+        startState(obs, ground_state);  // sized before the loop: no allocation
+        init_request.store(true);
+        announce.store(2);
+      }
+      if (posture->settled() && handover.phase() == hw::HandoverPhase::Posture && !asked_ground) {
+        asked_ground = true;
+        g_ask_ground = true;
+        announce.store(1);
+      }
+      const hw::HandoverPhase now_phase = handover.phase();
+      if (now_phase != shown_phase) {
+        g_ask_handover = now_phase == hw::HandoverPhase::Ready;
+        if (now_phase == hw::HandoverPhase::Controller) posture->end("handed over to the controller");
+        announce_reason.store(now_phase == hw::HandoverPhase::Damping ? posture->reason() : handover.reason());
+        if (!(now_phase == hw::HandoverPhase::Shadow && shown_phase != hw::HandoverPhase::Ready)) announce.store(10 + static_cast<int>(now_phase));
+        shown_phase = now_phase;
+      }
+      (void)before;
+      if (now_phase == hw::HandoverPhase::Controller) send = &cmd;
+      else if (now_phase == hw::HandoverPhase::Blend || now_phase == hw::HandoverPhase::Reverting) common::blendCommands(cmd_posture, cmd, row.w, cmd_out), send = &cmd_out;
+      else send = &cmd_posture;  // the posture stage's (its damping after a fault)
+      row.handover = static_cast<int>(now_phase);
+      if (now_phase == hw::HandoverPhase::Ended) break;
+    }
+    const wbc::WbcOutput& out = *outp;
     if (inject_at >= 0.0 && t >= inject_at) {  // after the supervisor: only the certifier stands between this and the robot
       const Eigen::Index knee = 3;
       if (inject == "nan") cmd.tau_ff(knee) = std::nan("");
@@ -523,7 +683,7 @@ int main(int argc, char** argv) try {
       else throw std::runtime_error("--inject expects nan, torque, gain or position");
       inject_at = -1.0;
     }
-    io.write(cmd);
+    io.write(*send);
     row.done_ns = hw::monotonicNs();
     row.work_us = 1e-3 * static_cast<double>(row.done_ns - row.start_ns);
     row.wbc_us = out.total_us;
@@ -532,8 +692,8 @@ int main(int argc, char** argv) try {
     wbc_time.add(row.wbc_us);
     if (row.done_ns > row.start_ns + 2000000) ++overruns;
     ++ticks;
-    common::motorTorque(cmd, obs.joints.q, obs.joints.dq, no_limit, tau);
-    if (io.writerStatus().armed && supervisor.status().mode <= safety::Mode::Degraded) {
+    common::motorTorque(*send, obs.joints.q, obs.joints.dq, no_limit, tau);
+    if (io.writerStatus().armed && supervisor.status().mode <= safety::Mode::Degraded && (!supported || handover.phase() == hw::HandoverPhase::Controller)) {
       peak.torque = peak.torque.cwiseMax(tau.cwiseAbs());
       if (have_before) peak.step = peak.step.cwiseMax((tau - tau_before).cwiseAbs());
       peak.feedforward = peak.feedforward.cwiseMax(cmd.tau_ff.cwiseAbs());
@@ -582,6 +742,11 @@ int main(int argc, char** argv) try {
       break;
     }
   }
+  init_quit = true;
+  if (init_thread.joinable()) init_thread.join();
+  announcer_quit = true;
+  if (announcer.joinable()) announcer.join();
+  if (supported) std::printf("supported start: %s, posture %s (%s), reverts %d\n", hw::handoverName(handover.phase()), hw::postureName(posture->phase()), posture->reason(), handover.reverts());
   if (kill_at >= 0.0) {
     std::printf("# control thread stopped at %.3f s\n", kill_at);
     apps::sleepUntil(hw::monotonicNs() + 1000000000);  // the writer is on its own
@@ -598,15 +763,15 @@ int main(int argc, char** argv) try {
     };
     auto ns = [](std::int64_t x) { return static_cast<long long>(x); };
     std::FILE* f = open(".ticks.csv", "k,t,now,skipped,on_time,behind_ms,start_ns,done_ns,wake_us,work_us,wbc_us,seq,new_states,robot_tick,receive_ns,sent_ns,command,tilt,height,"
-                                      "torque_ratio,mode,armed,wbc_ok,supervisor_faults,certifier_faults,late,rejected,majflt,minflt,nivcsw");
+                                      "torque_ratio,mode,armed,wbc_ok,supervisor_faults,certifier_faults,late,rejected,majflt,minflt,nivcsw,handover,w");
     for (const TickRow& x : rows) {
       std::int64_t sent = 0;
       apps::readStamp(x.state.reserve, sent);
-      std::fprintf(f, "%ld,%.6f,%.6f,%ld,%d,%.3f,%lld,%lld,%.1f,%.1f,%.1f,%llu,%llu,%u,%lld,%lld,%llu,%.4f,%.4f,%.3f,%d,%d,%d,0x%x,0x%x,%ld,%ld,%ld,%ld,%ld\n", x.tick.k, x.tick.t, x.now,
+      std::fprintf(f, "%ld,%.6f,%.6f,%ld,%d,%.3f,%lld,%lld,%.1f,%.1f,%.1f,%llu,%llu,%u,%lld,%lld,%llu,%.4f,%.4f,%.3f,%d,%d,%d,0x%x,0x%x,%ld,%ld,%ld,%ld,%ld,%d,%.4f\n", x.tick.k, x.tick.t, x.now,
                    x.tick.skipped, x.tick.on_time, x.tick.behind_ms, ns(x.start_ns), ns(x.done_ns), x.wake_us, x.work_us, x.wbc_us,
                    static_cast<unsigned long long>(x.state.seq), static_cast<unsigned long long>(x.new_states), x.state.tick, ns(x.state.receive_ns), ns(sent),
                    static_cast<unsigned long long>(x.command), x.tilt, x.height, x.torque_ratio, x.mode, x.armed, x.wbc_ok, x.supervisor_faults, x.certifier_faults, x.late_policies,
-                   x.rejected_policies, x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches);
+                   x.rejected_policies, x.thread.major_faults, x.thread.minor_faults, x.thread.involuntary_switches, x.handover, x.w);
     }
     std::fclose(f);
     f = open(".mpc.csv", "seq,arrival,request_ns,request_published_ns,worker_start_ns,solve_done_ns,output_published_ns,received_ns,cpu_start,cpu_end");
@@ -661,6 +826,10 @@ int main(int argc, char** argv) try {
   mpc_solve.print("  of it computing", "ms");
   mpc_pickup.print("MPC, publication to use by the control thread", "ms");
   std::printf("write() to the return of the DDS write: longest %.0f us | writes refused by DDS %ld\n", 1e-3 * static_cast<double>(w.max_write_to_wire_ns), w.write_failures);
+  if (supported) {  // D-075: 130 stopped by the operator, 2 a fault of the posture stage, 3 the certifier ended it, 0 the run's end
+    if (interrupted) return 130;
+    if (handover.phase() == hw::HandoverPhase::Damping || handover.phase() == hw::HandoverPhase::Ended) return 2;
+  }
   return t_not_armed >= 0.0 ? 3 : 0;
 } catch (const std::exception& e) {
   std::fprintf(stderr, "%s: %s\n", argv[0], e.what());

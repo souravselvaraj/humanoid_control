@@ -1,7 +1,7 @@
 # Unitree G1 hardware interface (M12).
 #
 # humanoid_hw: message images, checksum, slot map, state decoding, command certification. No SDK, no DDS, no network.
-add_library(humanoid_hw src/command_certifier.cpp src/damping_session.cpp src/deployment.cpp src/launch_gate.cpp src/state_receiver.cpp src/wire.cpp)
+add_library(humanoid_hw src/command_certifier.cpp src/damping_session.cpp src/deployment.cpp src/handover.cpp src/launch_gate.cpp src/posture.cpp src/state_receiver.cpp src/wire.cpp)
 target_include_directories(humanoid_hw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(humanoid_hw PUBLIC humanoid_common PRIVATE humanoid_warnings)
 

@@ -30,6 +30,7 @@ DdsRobotIO::DdsRobotIO(const std::vector<std::string>& joints, const Eigen::Vect
     : joints_(joints), slots_(slotsOf(joints)), s_(settings), receiver_(joints, q_min, q_max, settings.receiver), received_(sized(joints.size())), observations_(StateForControl{received_, {}}), certifier_(settings.certifier) {
   requireCommandChannel(s_.domain, s_.interface, s_.link);  // loopback, or exactly the network of a granted RobotLink (D-074)
   if (s_.link != nullptr && !s_.refuse_conflicts) throw std::invalid_argument("DdsRobotIO: on the robot's network, conflicts are always refused");
+  if (s_.link != nullptr && s_.conflict_silence) throw std::invalid_argument("DdsRobotIO: conflict_silence is an evaluation on loopback, not decided for the robot");
   if (sem_init(&wake_, 0, 0) != 0 || sem_init(&state_wake_, 0, 0) != 0) throw std::runtime_error("DdsRobotIO: sem_init failed");
   state_log_.reserve(s_.record);
   wire_log_.reserve(s_.record);
@@ -137,7 +138,7 @@ void DdsRobotIO::writerLoop() {
     }
     if (!run_.load(std::memory_order_acquire)) {
       // The last word is damping, repeated because a single message can be lost. (A killed process cannot say it.)
-      for (int i = 0; started && i < 5; ++i) {
+      for (int i = 0; started && !silenced_ && i < 5; ++i) {
         LowCmdImage out = certifier_.dampingCommand();
         channel_->send(out, {}, monotonicNs());
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -150,7 +151,10 @@ void DdsRobotIO::writerLoop() {
     if (states_.update()) certifier_.observe(states_.front().image, states_.front().receive_ns);
     const std::int64_t now = monotonicNs();
     const int foreign = s_.refuse_conflicts ? foreign_.load(std::memory_order_acquire) : 0;
-    if (foreign > 0) certifier_.disarm(kCmdConflict);
+    if (foreign > 0) {
+      certifier_.disarm(kCmdConflict);
+      if (s_.conflict_silence) silenced_ = true;  // evaluation (D-075): nothing more from here on
+    }
     if (disarm_request_.exchange(false, std::memory_order_acq_rel)) {
       arm_request_.store(false, std::memory_order_relaxed);
       certifier_.disarm();
@@ -160,7 +164,7 @@ void DdsRobotIO::writerLoop() {
     started = started || new_command;
     const CommandForWriter& c = commands_.front();
     // Between commands there is nothing to say until the last one is too old; then the certifier turns it into damping.
-    if (started && (new_command || 1e-9 * static_cast<double>(now - c.stamp.t_ns) > s_.certifier.max_command_age_s)) {
+    if (started && !silenced_ && (new_command || 1e-9 * static_cast<double>(now - c.stamp.t_ns) > s_.certifier.max_command_age_s)) {
       LowCmdImage out = c.image;
       std::int64_t certified_ns = 0;
       const Certificate r = channel_->send(out, c.stamp, now, &certified_ns);

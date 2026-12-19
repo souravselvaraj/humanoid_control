@@ -13,6 +13,22 @@
 //                [--own-controller T0 T1]  the robot's own controller, simulated: a second writer on rt/lowcmd from T0 to T1 s
 //                                       after the start (wall clock), sending damping; the simulated robot itself ignores it
 //                [--witness PREFIX]     every command received from the start, with what it asks for: PREFIX.witness.csv
+//                [--witness-slots PREFIX]  every command received, whole (each slot): PREFIX.witness_slots.bin (D-075; header HCWITSL1,
+//                                       then per message int64 receive ns, int32 foreign, int32 image size, the LowCmd image)
+//                [--command-loss hold|limp|damp MS]  what the simulated motors do MS ms after the last command (D-075; the real
+//                                       firmware's behaviour is unknown): hold the last command (default, as before), limp (no
+//                                       torque, no gains), damp (kd 1, nothing else). Every handover and abort is run under all three.
+//                [--log-joints PREFIX]  every physics step while running: PREFIX.joints.bin (D-075; header HCJOINT1, the joint count
+//                                       as int32, then per step int64 host ns, float32 q, dq and the applied torque per joint, model order)
+//                [--foreign-applies]    commands of the simulated foreign controller act on the robot too, the last one received
+//                                       winning (D-075; without it they are only witnessed)
+//                [--own-controller-hold KP KD]  the simulated foreign controller holds the standing posture (KP, KD) instead of
+//                                       sending damping
+//                [--rope-standing]      with simulation.rope: the robot starts standing as without a hoist (held still until released),
+//                                       the hoist beside it (slack by its lowering); for supported standing (D-075)
+//                With simulation.rope = true (--set): the robot hangs from a hoist (humanoid_mujoco SimulatorOptions::rope; D-075),
+//                                       0.3 m above the floor at the start, physics running from the start like --hang; --log also
+//                                       writes PREFIX.support.csv (100 Hz: lowering, tension, base height, tilt, foot forces)
 //                [--push T0 DUR FX FY FZ] [--mode-machine 4] [--mode-pr 0] [--clock-ppm P] [--cpu C] [--mlock] [--log PREFIX]
 //                [--show-joints T0 S]   while held still: each joint in slot order moves once in S seconds, from T0 after the
 //                                       start (to rehearse g1_hw_observe --guide)
@@ -67,8 +83,10 @@ int main(int argc, char** argv) try {
   double push[5] = {-1, 0, 0, 0, 0}, clock_ppm = 0.0, show[2] = {-1, 0};
   int cpu = -1;
   bool lock_memory = false, robot_stream = false, fixed_rate = false, hang = false;
-  std::string motion_mode = "-", witness_prefix;
-  double own_controller[2] = {-1, -1};
+  std::string motion_mode = "-", witness_prefix, witness_slots_prefix, loss_kind = "hold";
+  double own_controller[2] = {-1, -1}, own_hold[2] = {-1, -1}, loss_ms = 0.0;
+  bool foreign_applies = false, rope_standing = false;
+  std::string joints_prefix;
   std::string log_prefix;
   struct Fault {
     std::string kind;
@@ -101,6 +119,16 @@ int main(int argc, char** argv) try {
     else if (a == "--motion-mode") motion_mode = next();
     else if (a == "--witness") witness_prefix = next();
     else if (a == "--own-controller") many(own_controller, 2);
+    else if (a == "--own-controller-hold") many(own_hold, 2);
+    else if (a == "--witness-slots") witness_slots_prefix = next();
+    else if (a == "--foreign-applies") foreign_applies = true;
+    else if (a == "--rope-standing") rope_standing = true;
+    else if (a == "--log-joints") joints_prefix = next();
+    else if (a == "--command-loss") {
+      loss_kind = next();
+      loss_ms = std::stod(next());
+      if (loss_kind != "hold" && loss_kind != "limp" && loss_kind != "damp") throw std::runtime_error("--command-loss hold|limp|damp MS");
+    }
     else if (a == "--fault") {
       Fault f;
       f.kind = next();
@@ -126,9 +154,10 @@ int main(int argc, char** argv) try {
   const model::RobotModel robot(desc + "/" + cfg.getString("robot.urdf"), cfg.getDouble("robot.armature"));
   sim::SimulatorOptions sim_options = simulatorOptions(cfg);
   sim_options.fixed_base = hang;
+  const bool suspended = hang || (sim_options.rope && !rope_standing);  // physics running from the start, the feet 0.3 m above the floor
   sim::Simulator sim(desc + "/" + cfg.getString("robot.mjcf"), HC_G1_MESH_DIR, robot.model(), robot.limits().effort, sim_options);
   Eigen::VectorXd q0 = robot.standingConfiguration(cfg.getDouble("standing.hip_pitch"), cfg.getDouble("standing.knee"), cfg.getDouble("standing.shoulder_roll"));
-  q0(2) += cfg.getDouble("standing.clearance") + (hang ? 0.3 : 0.0);  // hanging: the feet 0.3 m above the floor
+  q0(2) += cfg.getDouble("standing.clearance") + (suspended ? 0.3 : 0.0);  // hanging: the feet 0.3 m above the floor
   sim.reset(q0, Eigen::VectorXd::Zero(robot.model().nv));
   if (std::abs(sim.model().opt.timestep - 0.001) > 1e-12) throw std::runtime_error("g1_dds_plant: 1 ms physics steps expected");
   const std::vector<int> slots = hw::slotsOf(robot.jointNames());
@@ -167,10 +196,18 @@ int main(int argc, char** argv) try {
   };
   std::vector<Witnessed> witness;
   if (!witness_prefix.empty()) witness.reserve(static_cast<std::size_t>(1100.0 * (duration + wait_s)) + 20000);
+  struct WitnessedSlots {
+    std::int64_t ns = 0;
+    std::int32_t foreign = 0, size = static_cast<std::int32_t>(sizeof(hw::LowCmdImage));
+    hw::LowCmdImage image;
+  };
+  std::vector<WitnessedSlots> witness_slots;
+  if (!witness_slots_prefix.empty()) witness_slots.reserve(static_cast<std::size_t>(1100.0 * (duration + wait_s)) + 20000);
   std::vector<bool> used_slot(hw::kSlots, false);
   for (int k : slots) used_slot[static_cast<std::size_t>(k)] = true;
   auto channel = std::make_unique<hw::SimulatedRobotChannel>(domain, "lo", [&](const hw::LowCmdImage& c, std::int64_t t) {  // SDK thread
     const bool foreign = c.reserve[3] == hw::kForeignMarker;
+    if (witness_slots.size() < witness_slots.capacity()) witness_slots.push_back({t, foreign ? 1 : 0, static_cast<std::int32_t>(sizeof(hw::LowCmdImage)), c});
     if (witness.size() < witness.capacity()) {
       Witnessed w;
       w.ns = t;
@@ -195,7 +232,13 @@ int main(int argc, char** argv) try {
       }
       witness.push_back(w);
     }
-    if (foreign) return;  // the simulated robot's own controller: not obeyed here
+    if (foreign) {  // the simulated robot's own controller: obeyed only with --foreign-applies, the last command received winning
+      if (foreign_applies) {
+        commands.back() = {c, t};
+        commands.publish();
+      }
+      return;
+    }
     ++received;
     if (hw::crcOf(c) != c.crc) {
       ++bad_checksum;
@@ -221,7 +264,14 @@ int main(int argc, char** argv) try {
       std::unique_ptr<hw::ForeignCommandPublisher> own;  // created at T0: before, nobody can see it as a writer
       hw::DampingSettings d;
       for (int k : slots) d.used[static_cast<std::size_t>(k)] = true, d.kd[static_cast<std::size_t>(k)] = 1.0f;
-      const hw::LowCmdImage damping = hw::dampingImage(d);
+      hw::LowCmdImage damping = hw::dampingImage(d);
+      if (own_hold[0] >= 0.0)  // --own-controller-hold: a position hold of the standing posture instead
+        for (std::size_t j = 0; j < slots.size(); ++j) {
+          auto& m = damping.motor[static_cast<std::size_t>(slots[j])];
+          m.q = static_cast<float>(q0(7 + static_cast<Eigen::Index>(j)));
+          m.kp = static_cast<float>(own_hold[0]);
+          m.kd = static_cast<float>(own_hold[1]);
+        }
       const std::int64_t t0 = hw::monotonicNs();
       for (std::int64_t next = t0; plant_running.load(); next += 2000000) {
         const double since = 1e-9 * static_cast<double>(hw::monotonicNs() - t0);
@@ -257,7 +307,20 @@ int main(int argc, char** argv) try {
   std::uint32_t tick = 0;
   std::int64_t next = hw::monotonicNs();
   const std::int64_t wait_end = next + static_cast<std::int64_t>(1e9 * wait_s);
-  bool have_command = false, damping = true, fell = false;
+  bool have_command = false, damping = true, fell = false, lost = false;
+  double t_lost = -1.0;
+  struct SupportRow {
+    double t, lowering, tension, base_z, tilt, fz_left, fz_right;
+    int lost;
+  };
+  std::vector<SupportRow> support_log;
+  std::vector<std::int64_t> joint_ns;
+  std::vector<float> joint_log;  // per step: q, dq, tau
+  if (!joints_prefix.empty()) {
+    joint_ns.reserve(static_cast<std::size_t>(1000.0 * (duration + wait_s)) + 1000);
+    joint_log.reserve(joint_ns.capacity() * 3 * static_cast<std::size_t>(robot.kNj));
+  }
+  if (!log_prefix.empty() && suspended) support_log.reserve(static_cast<std::size_t>(110.0 * (duration + wait_s)) + 100);
   double t_fall = -1.0, t_damping = -1.0, max_tilt = 0.0, t = 0.0;
   long overruns = 0, not_finite = 0, beyond_limits = 0;
   Eigen::VectorXd asked(robot.kNj);
@@ -356,8 +419,15 @@ int main(int argc, char** argv) try {
         if (((asked.array().abs() - robot.limits().effort.array()) > 1e-3).any()) ++beyond_limits;
       }
       have_command = true;
+      lost = false;
     }
-    if (hang || (released && have_command)) {
+    // Command loss (--command-loss): the simulated motors' own reaction MS ms after the last command (none by default).
+    if (have_command && loss_kind != "hold" && !lost && static_cast<double>(hw::monotonicNs() - commands.front().ns) > 1e6 * loss_ms) {
+      lost = true;
+      t_lost = sim.time();
+      for (Eigen::Index j = 0; j < robot.kNj; ++j) cmd.kp(j) = 0.0, cmd.tau_ff(j) = 0.0, cmd.dq_des(j) = 0.0, cmd.kd(j) = loss_kind == "damp" ? 1.0 : 0.0;
+    }
+    if (suspended || (released && have_command)) {
       t = sim.time();
       Eigen::Matrix<double, 6, 1> w = Eigen::Matrix<double, 6, 1>::Zero();
       if (push[0] >= 0.0 && t >= push[0] && t < push[0] + push[1]) w.head<3>() << push[2], push[3], push[4];
@@ -365,6 +435,12 @@ int main(int argc, char** argv) try {
       sim.setCommand(cmd);
       sim.step();
       t = sim.time();
+      if (!joints_prefix.empty() && joint_ns.size() < joint_ns.capacity()) {
+        const auto& o = sim.observe();
+        joint_ns.push_back(hw::monotonicNs());
+        for (const Eigen::VectorXd* v : {&o.joints.q, &o.joints.dq, &o.joints.tau})
+          for (Eigen::Index j = 0; j < robot.kNj; ++j) joint_log.push_back(static_cast<float>((*v)(j)));
+      }
     }
     if (!robot_stream) {
       if (step % publish_ms == 0) publishState(next, step);
@@ -377,8 +453,13 @@ int main(int argc, char** argv) try {
         message_due = std::max(message_due + step_ns / 4, t_start + static_cast<std::int64_t>(kMessagePeriod * static_cast<double>(messages) * static_cast<double>(step_ns) + jitter_ns));
       }
     }
-    if ((released || hang) && t >= duration - 1e-9) break;
-    if (!released && !hang && hw::monotonicNs() > wait_end) {
+    if (suspended && step % 10 == 0 && support_log.size() < support_log.capacity()) {
+      const auto g = sim.groundTruth();
+      const double tilt = std::acos(std::clamp(1.0 - 2.0 * (g.q(3) * g.q(3) + g.q(4) * g.q(4)), -1.0, 1.0));
+      support_log.push_back({t, g.rope_lowering, g.rope_tension, g.q(2), tilt, g.foot_wrench[0](2), g.foot_wrench[1](2), lost ? 1 : 0});
+    }
+    if ((released || suspended) && t >= duration - 1e-9) break;
+    if (!released && !suspended && hw::monotonicNs() > wait_end) {
       std::printf("no command within %.0f s\n", wait_s);
       std::fflush(stdout);
       plant_running = false;  // the simulated foreign controller's thread ends first (a joinable thread at exit aborts)
@@ -407,6 +488,39 @@ int main(int argc, char** argv) try {
   }
   const auto g = sim.groundTruth();
   const double heading = std::atan2(2.0 * (g.q(6) * g.q(5) + g.q(3) * g.q(4)), 1.0 - 2.0 * (g.q(4) * g.q(4) + g.q(5) * g.q(5)));
+  if (!witness_slots_prefix.empty()) {
+    std::FILE* f = std::fopen((witness_slots_prefix + ".witness_slots.bin").c_str(), "wb");
+    if (!f) throw std::runtime_error("cannot write " + witness_slots_prefix + ".witness_slots.bin");
+    std::fwrite("HCWITSL1", 1, 8, f);
+    for (const WitnessedSlots& w : witness_slots) {
+      std::fwrite(&w.ns, sizeof w.ns, 1, f);
+      std::fwrite(&w.foreign, sizeof w.foreign, 1, f);
+      std::fwrite(&w.size, sizeof w.size, 1, f);
+      std::fwrite(&w.image, sizeof w.image, 1, f);
+    }
+    std::fclose(f);
+  }
+  if (!joints_prefix.empty()) {
+    std::FILE* f = std::fopen((joints_prefix + ".joints.bin").c_str(), "wb");
+    if (!f) throw std::runtime_error("cannot write " + joints_prefix + ".joints.bin");
+    std::fwrite("HCJOINT1", 1, 8, f);
+    const std::int32_t n = static_cast<std::int32_t>(robot.kNj);
+    std::fwrite(&n, sizeof n, 1, f);
+    for (std::size_t k = 0; k < joint_ns.size(); ++k) {
+      std::fwrite(&joint_ns[k], sizeof(std::int64_t), 1, f);
+      std::fwrite(&joint_log[3 * static_cast<std::size_t>(n) * k], sizeof(float), 3 * static_cast<std::size_t>(n), f);
+    }
+    std::fclose(f);
+  }
+  if (!support_log.empty()) {
+    std::FILE* f = std::fopen((log_prefix + ".support.csv").c_str(), "w");
+    if (!f) throw std::runtime_error("cannot write " + log_prefix + ".support.csv");
+    std::fprintf(f, "t,lowering,tension,base_z,tilt,fz_left,fz_right,lost\n");
+    for (const SupportRow& r : support_log)
+      std::fprintf(f, "%.3f,%.4f,%.2f,%.4f,%.4f,%.2f,%.2f,%d\n", r.t, r.lowering, r.tension, r.base_z, r.tilt, r.fz_left, r.fz_right, r.lost);
+    std::fclose(f);
+  }
+  if (loss_kind != "hold") std::printf("command loss (%s after %.0f ms): %s\n", loss_kind.c_str(), loss_ms, t_lost >= 0.0 ? ("first at " + std::to_string(t_lost) + " s").c_str() : "never");
   std::printf("plant result: %s", fell ? "FELL" : "upright");
   if (fell) std::printf(" at %.3f s", t_fall);
   std::printf(" | %.2f s simulated | final position x %.3f y %.3f z %.3f m, heading %.3f rad | largest tilt %.3f rad | %s", sim.time(), g.q(0), g.q(1), g.q(2), heading, max_tilt,

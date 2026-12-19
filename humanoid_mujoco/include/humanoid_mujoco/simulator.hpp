@@ -30,6 +30,8 @@
 #include <cstdio>
 #include <random>
 #include <string>
+#include <limits>
+#include <utility>
 #include <vector>
 
 namespace hc::sim {
@@ -77,6 +79,19 @@ struct SimulatorOptions {
   // Plant joint-range limits (D-051 experiments): MuJoCo enforces the MJCF ranges with a SOFT constraint (solref,
   // solimp), not a rigid stop. false disables them (does the controller's recovery rely on the plant's limit reaction?).
   bool joint_limits = true;
+  // A HOIST (D-075; an assumption, the lab's support is unknown): a rope from an anchor to a point on a body. It only pulls:
+  // tension = clamp(k (d - L) + c d', 0, max_tension), d the distance anchor to attachment. The anchor is rope_anchor_height
+  // above the attachment point at reset(); L(t) = L_taut + lowering(t), L_taut the length at which the rope carries the whole
+  // weight at reset (k (d0 - L_taut) = m g). Lowering the support = a positive lowering. max_tension = s m g: a counterweight
+  // that carries at most the share s; infinite: a plain rope. Its horizontal pull is a pendulum's (the rope's angle); the
+  // attachment above the CoM makes the hanging robot upright by itself. Not with fixed_base.
+  bool rope = false;
+  std::string rope_body = "torso_link";
+  Eigen::Vector3d rope_offset = Eigen::Vector3d(0.0, 0.0, 0.25);  // in the body frame [m]
+  double rope_anchor_height = 1.5;   // [m]
+  double rope_k = 2e4, rope_c = 400; // [N/m], [N s/m]
+  double rope_max_tension = std::numeric_limits<double>::infinity();  // [N]
+  std::vector<std::pair<double, double>> rope_lowering;  // (t [s], lowering [m]) piecewise linear, constant after the last
 };
 
 struct GroundTruth {
@@ -86,6 +101,8 @@ struct GroundTruth {
                                                  // about that foot's sole reference point (RobotModel)
   int foot_contacts[2] = {0, 0};                 // active sphere contacts per foot
   int other_contacts = 0;                        // every other contact (self-collision, knee/hand/torso on the floor)
+  double rope_tension = 0.0;                     // [N] the hoist's (0 without one)
+  double rope_lowering = 0.0;                    // [m] its lowering in effect
 };
 
 class Simulator {
@@ -152,6 +169,10 @@ class Simulator {
   Eigen::Vector3d bias_gyro0_ = Eigen::Vector3d::Zero(), bias_accel0_ = Eigen::Vector3d::Zero();  // biases at reset
   Eigen::VectorXd bias_q_, bias_dq_;
   std::array<double, 7> base_q0_{};  // MuJoCo free joint at reset (fixed_base)
+  int rope_body_ = -1;
+  Eigen::Vector3d rope_anchor_ = Eigen::Vector3d::Zero();
+  double rope_taut_ = 0.0, rope_d_prev_ = -1.0, rope_tension_ = 0.0, rope_lowering_now_ = 0.0;
+  Eigen::Vector3d ropePoint() const;  // the attachment point in world coordinates
   Eigen::Vector3d bias_gyro_ = Eigen::Vector3d::Zero(), bias_accel_ = Eigen::Vector3d::Zero(), bias_ori_ = Eigen::Vector3d::Zero();
   void applyBiases(common::RobotObservation& o) const;
   void rotateImu(common::RobotObservation& o) const;

@@ -22,6 +22,7 @@ inline safety::SafetySettings safetySettings(const common::Config& c) {
   s.max_torque_rate = c.getDouble("safety.max_torque_rate", s.max_torque_rate);
   s.kp_hold = c.getDouble("safety.kp_hold", s.kp_hold);
   s.kd_hold = c.getDouble("safety.kd_hold", s.kd_hold);
+  s.hold_feedforward = c.getBool("safety.hold_feedforward", s.hold_feedforward);
   s.kd_damp = c.getDouble("safety.kd_damp", s.kd_damp);
   s.bridge_observation_faults = c.getBool("safety.bridge_observation_faults", s.bridge_observation_faults);
   s.max_observation_gap = c.getDouble("safety.max_observation_gap", s.max_observation_gap);

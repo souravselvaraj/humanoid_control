@@ -52,6 +52,21 @@ inline sim::SimulatorOptions simulatorOptions(const common::Config& c) {
   if (c.has("simulation.bias_q_offset")) o.bias_q_offset = c.getVector("simulation.bias_q_offset");
   o.imu_noise_window = static_cast<int>(c.getDouble("simulation.imu_noise_window", 1.0));
   o.joint_limits = c.getBool("simulation.joint_limits", true);
+  // The hoist (D-075): simulation.rope = true; rope_lowering = t0, l0, t1, l1, ... [s, m]; rope_share = s (max tension s m g).
+  o.rope = c.getBool("simulation.rope", false);
+  if (o.rope) {
+    if (c.has("simulation.rope_body")) o.rope_body = c.getString("simulation.rope_body");
+    if (c.has("simulation.rope_offset")) o.rope_offset = vec3("simulation.rope_offset");
+    o.rope_anchor_height = c.getDouble("simulation.rope_anchor_height", o.rope_anchor_height);
+    o.rope_k = c.getDouble("simulation.rope_k", o.rope_k);
+    o.rope_c = c.getDouble("simulation.rope_c", o.rope_c);
+    if (c.has("simulation.rope_max_tension")) o.rope_max_tension = c.getDouble("simulation.rope_max_tension");
+    if (c.has("simulation.rope_lowering")) {
+      const Eigen::VectorXd v = c.getVector("simulation.rope_lowering");
+      if (v.size() % 2 != 0) throw std::runtime_error("simulation.rope_lowering: pairs of time and lowering");
+      for (Eigen::Index i = 0; i + 1 < v.size(); i += 2) o.rope_lowering.emplace_back(v(i), v(i + 1));
+    }
+  }
   return o;
 }
 

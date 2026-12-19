@@ -94,6 +94,10 @@ struct SafetySettings {
   double max_torque_rate = 5.0e4;        // |d tau_ff / dt| [N m/s] (rate-limited, Degraded). Not a hardware value:
                                          // 2x the largest measured in nominal MPC walking (2.5e4, touchdowns; D-035)
   double kp_hold = 300.0, kd_hold = 5.0; // Fallback joint hold (the WBC demos' fallback gains)
+  // D-075 (evaluation; off in every deployment): the hold keeps the controller's last feedforward torque, frozen at the
+  // transition, instead of dropping it to zero. Without it the joints that carry the weight lose their gravity torque in one
+  // tick and sag until kp_hold times the error replaces it (a step of the feedforward's size at the switch).
+  bool hold_feedforward = false;
   double kd_damp = 5.0;                  // Damping [N m s/rad]
   // Observation faults (D-050; owner decision 2026-12-13). true: an invalid (corrupt), missing (repeated), out-of-order or
   // late packet is bridged - Degraded, the controller runs on the estimator's bounded extrapolation from the last valid
@@ -192,7 +196,7 @@ class SafetySupervisor {
   Eigen::VectorXd effort_, q_min_, q_max_, v_max_;
   SafetySettings s_;
   SafetyStatus st_;
-  Eigen::VectorXd q_hold_, last_tau_ff_;
+  Eigen::VectorXd q_hold_, last_tau_ff_, hold_ff_;
   bool have_last_ = false;
   std::int64_t last_obs_t_ns_ = 0;  // previous tick's observation time stamp (out-of-order detection)
   bool have_obs_ = false;

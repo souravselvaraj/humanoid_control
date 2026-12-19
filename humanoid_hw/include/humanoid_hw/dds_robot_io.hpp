@@ -44,6 +44,9 @@ struct DdsRobotIOSettings {
   // The permission to command the robot's network (launch_gate.hpp, D-074; robot build only). nullptr: loopback only, as before.
   // With one, domain and interface must be its network's, and refuse_conflicts must stay true.
   const RobotLink* link = nullptr;
+  // D-075, EVALUATION ONLY (loopback): on another writer, send nothing more at once (no damping, no last word) instead of
+  // damping. Not decided for the robot: that depends on what its firmware does when commands stop, which is unknown.
+  bool conflict_silence = false;
   std::size_t record = 0;           // keep the timing of this many messages each way (preallocated; stateLog, wireLog)
 };
 
@@ -160,6 +163,7 @@ class DdsRobotIO final : public common::RobotIO {
   std::atomic<long> certified_{0}, damped_{0};
   std::atomic<std::int64_t> last_wire_ns_{0}, max_wire_ns_{0}, last_sent_ns_{0};
   std::atomic<long> write_failures_{0};
+  bool silenced_ = false;  // the writer thread's (conflict_silence)
   std::unique_ptr<LowCmdChannel> channel_;
   std::unique_ptr<LowStateObserver> observer_;
   std::thread writer_, watch_thread_;
