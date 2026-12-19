@@ -247,3 +247,17 @@ dropped feedforward and a false statement here about `hold_feedforward`: correct
 about 1 s: open, evaluated), nine minor ones (fixed: threads joined on exceptions, GROUND never kept, discovery known after 1 s,
 exit codes, the joint test's supervision, the start posture after arming, stale documents; known: stage 2a prints in its loop,
 the posture stage's end is an unramped switch to damping).
+
+## The release tool (2026-12-19; at the owner's request, for review)
+`g1_release_mode` (`apps/g1_release_mode.cpp`, `humanoid_hw/mode_release.hpp`): the robot's motion controller released through its
+mode service, as Unitree's own example does, ONLY after Developer Mode has stopped that controller's commands (no writer, no LowCmd
+arriving; otherwise refused). CheckMode and ReleaseMode registered, nothing else; each sent exactly as Unitree's client sends it
+(an empty parameter: read from the compiled SDK). The same launch gate (robot build, `--hardware --interface`, the address checked
+before DDS), the typed code and RELEASE, at most 5 attempts 5 s apart, stops if commands or a writer appear. **No motor-command code
+in the program** (`nm`, `bench_results/d75/symbols_release.txt`): the damping sender was moved to its own object file for this, which
+also removed it from `g1_hw_ownership`, the read-only diagnostic (it had carried the unused writer code since D-073). Loopback
+(`bench_results/d75/release_mode`, `scripts/release_mode_test.py`): 6 of 6 pass (released in Developer Mode with one call; refused
+while another controller commands; nothing to do when released; stopped when a writer appeared during the wait; nothing released
+after a wrong code and Ctrl-C; refused without an answer); the simulated service counted no select or silence call in any case, and
+the tool sent no LowCmd. Not run on the robot.
+

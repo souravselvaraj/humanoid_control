@@ -71,6 +71,13 @@ controller's mode (CheckMode), creates no writer, sends no command, and reports 
 controller running it is expected to refuse. It shows the controller's name as CheckMode reports it, its writer as discovery
 names it, and the rate of its commands: what the release must change before stage 2a. The release itself is not authorized.
 
+## The release in Developer Mode (program built 2026-12-19 for review; running it NOT yet authorized)
+Measured: Developer Mode (switched with the remote) stops the robot's controller's commands, but its mode service still answers
+"ai", and every gate refuses. `build/robot/apps/g1_release_mode --hardware --interface IFACE`, run by the operator with the robot
+hanging in its support, feet free, in Developer Mode: checks that nobody writes and no LowCmd arrives, asks for the code and
+RELEASE, calls ReleaseMode (at most 5 times, 5 s apart) until the mode service answers no mode. Then the dry run again: READY
+expected. Back to normal: a reboot. Loopback test: `scripts/release_mode_test.py` (6 situations, 6 pass).
+
 ## Stage 2a: damping only, robot fully supported, feet free (program exists, loopback-validated: `scripts/stage2a_matrix.py`)
 **Prerequisites:** the items above; stage 1 repeated for 1 min the same day with the same result; the robot's own controller
 released by its operator (`docs/CONTROLLER_OWNERSHIP.md`); the dry run of step 2 READY.

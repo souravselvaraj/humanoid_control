@@ -15,7 +15,7 @@ if(HC_WITH_SDK2)
   target_link_libraries(humanoid_hw_command PUBLIC humanoid_hw_observer PRIVATE unitree_sdk2 humanoid_warnings)
   # Ownership (D-073, D-074): the mode query (CheckMode only), a LowCmd listener, the damping-only sender of stage 2a, the
   # launch gate's observations (OwnershipMonitor). Everything that transmits is loopback only without a RobotNetwork/RobotLink.
-  add_library(humanoid_hw_ownership src/mode_release.cpp src/ownership_dds.cpp src/ownership_monitor.cpp)
+  add_library(humanoid_hw_ownership src/damping_sender.cpp src/mode_release.cpp src/ownership_dds.cpp src/ownership_monitor.cpp)
   target_link_libraries(humanoid_hw_ownership PUBLIC humanoid_hw_command PRIVATE unitree_sdk2 humanoid_warnings)
   # The simulated motion_switcher service and foreign controller: g1_dds_plant and the tests only, never a program that may
   # command the robot (D-074). Loopback only.

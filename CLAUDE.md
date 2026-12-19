@@ -48,7 +48,7 @@ scripts/fetch_cuda_redist.sh   # laptop only, user space; then use the release-c
   - Never SSH to or run commands on the robot or its Jetson unless the user explicitly asks for that specific action.
   - Benchmark binaries must not link Unitree SDK2.
   - The robot build (preset `robot`, `HC_ROBOT_NETWORK=ON`, D-074, D-075) can command the robot. Never run its
-    `g1_stage2a_damping`, `g1_posture` or `g1_dds_control` with `--hardware`, not even to test a refusal (use `--rehearsal`, or an interface that does not exist); check
+    `g1_stage2a_damping`, `g1_posture`, `g1_dds_control` or `g1_release_mode` with `--hardware`, not even to test a refusal (use `--rehearsal`, or an interface that does not exist); check
     that the robot link is down before running anything from `build/robot`.
 - **Ask before:**
   - consequential architecture changes;
