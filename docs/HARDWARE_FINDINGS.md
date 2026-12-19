@@ -137,3 +137,13 @@ writer; its command log is empty ("sent 0").
   discovery with no LowCmd arriving. Whether the release removes the writer is still unknown; it is the next physical question,
   and the release is not authorized.
 
+## 2026-12-19, 14:52: the dry run again, the robot in Developer Mode (switched by the owner)
+`bench_results/robot_dryrun_20261219_145244`, binaries of `350ac40`. **Nothing was sent** ("sent 0", no writer).
+- **The `humanoid` writer is gone from discovery and no LowCmd message arrives** (0 in 10 s of listening and 0 in the dry run).
+- **Every motor reports mode 0 (disabled)** instead of 1. The joints stayed still (under 5 mrad), torque estimates at most
+  0.35 N m, the base's tilt as before; the stream unchanged (1 052.7 messages per s, revision 4, PR mode, no fault code).
+- **CheckMode still answers `ACTIVE: "ai"` (form "0").** The gate therefore refuses ("the robot's motion controller is active"),
+  as it must: Developer Mode stops the writer but the motion_switcher service still reports its controller selected. Whether
+  that controller can resume writing is unknown. Unitree's own SDK example for this robot (`g1_ankle_swing_example`) asks the mode
+  and calls ReleaseMode until the answer is empty before it starts low-level control.
+

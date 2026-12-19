@@ -61,4 +61,7 @@ holds, it is the operator's way to release; `ReleaseMode` is the program's.
 - **Measured on the robot, 2026-12-19 (dry run):** CheckMode answers `"ai"` (form `"0"`) while Unitree's controller runs; its writer is
   `humanoid` on the robot, about 1 000 commands per second. The release should make CheckMode answer an empty name and remove that
   writer; to be seen.
+- **Measured on the robot, 2026-12-19, 14:52, in Developer Mode:** the `humanoid` writer gone, no LowCmd, the motors in mode 0, but
+  CheckMode still `"ai"`. **Developer Mode alone does not satisfy the gate.** Options: a release-only tool (CheckMode and
+  ReleaseMode, behind the launch gate, run by the operator: to be built and reviewed), or Unitree's answer (UNITREE_QUESTIONS.md).
 

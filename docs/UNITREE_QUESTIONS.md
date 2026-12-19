@@ -24,3 +24,10 @@ reads 0.0). Low-level control over `rt/lowcmd` with unitree_sdk2 (commit 21d0a3b
 8. **Joint zeros.** The ankle roll joints move to about −0.26 and +0.28 rad (mirrored between left and right), beyond the URDF's
    ±0.2618. Is that the mechanism, and how precisely are the joint zeros calibrated at the factory?
 9. **Damping.** Which damping gains (kd) does Unitree recommend for a hanging robot whose built-in controller is released?
+
+**Added 2026-12-19 (measured on our robot):** In Developer Mode the `humanoid` process stops writing on rt/lowcmd and every motor
+reports mode 0, but `MotionSwitcherClient::CheckMode` still returns name "ai", form "0". (a) Does "ai" mean that a motion controller
+can still command the motors in Developer Mode? (b) Is `ReleaseMode()` required (or allowed) in Developer Mode before low-level
+control, as in `g1_ankle_swing_example`? (c) After ReleaseMode, how is the normal controller restored on the G1: `SelectMode` with
+which name, or a reboot?
+
